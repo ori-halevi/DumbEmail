@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
 import { getSessionAccount } from "@/lib/auth/session";
+import { isAdminEmail } from "@/lib/auth/admin";
 import { ContactsScreen } from "@/components/screens/ContactsScreen";
 import { PendingNotice } from "@/components/PendingNotice";
 
@@ -13,5 +14,12 @@ export default async function ChatsPage() {
   // server-side, so show the waiting state instead of an empty, broken app.
   if (account.status !== "active")
     return <PendingNotice status={account.status} email={account.email} />;
-  return <ContactsScreen accountEmail={account.email} lastSyncAt={account.last_sync_at} />;
+  return (
+    <ContactsScreen
+      accountEmail={account.email}
+      displayName={account.display_name}
+      isAdmin={isAdminEmail(account.email)}
+      lastSyncAt={account.last_sync_at}
+    />
+  );
 }

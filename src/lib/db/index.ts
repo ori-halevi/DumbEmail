@@ -46,6 +46,14 @@ function migrate(db: Database.Database): void {
   // Per-account UI preferences (language, theme, …) as a JSON blob — synced
   // across the user's devices so the app looks the same everywhere.
   addColumn(db, "accounts", "prefs_json", "TEXT");
+
+  // One-time data fix: an earlier build stamped consumer-webmail favicons (the
+  // Google "G", etc.) onto personal contacts. Drop those cached photos and the
+  // negatives so the freemail-aware resolver re-runs for everyone.
+  if ((db.pragma("user_version", { simple: true }) as number) < 1) {
+    db.exec(`DELETE FROM avatar_cache WHERE source IN ('favicon', 'none')`);
+    db.pragma("user_version = 1");
+  }
 }
 
 function addColumn(

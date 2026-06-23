@@ -8,13 +8,31 @@ export interface AccountDTO {
   status: string;
 }
 
-/** One account row for the admin approval panel (no secrets). */
+/** One account row for the admin dashboard (no secrets) — with cached-data
+ *  counts used across the Users / Storage / Activity tabs. */
 export interface AdminAccountDTO {
   id: string;
   email: string;
   status: string; // "active" | "pending" | "suspended" | "error"
   createdAt: number;
   lastSyncAt: number | null;
+  messages: number;
+  contacts: number;
+  attachments: number;
+  attachmentBytes: number;
+}
+
+/** System-wide counters for the admin Overview tab. */
+export interface AdminOverviewDTO {
+  totalUsers: number;
+  active: number;
+  pending: number;
+  suspended: number;
+  messages: number;
+  contacts: number;
+  attachments: number;
+  attachmentBytes: number;
+  dbBytes: number;
 }
 
 export interface ContactDTO {

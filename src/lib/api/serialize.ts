@@ -12,9 +12,11 @@ import { displayNameFor } from "../utils";
 import { sanitizeEmailHtml } from "../mail/html";
 import { splitQuotedHtml, splitQuotedText } from "../mail/quote";
 import { extractOtp, extractReceiptTotal, extractTracking, isVerified } from "../mail/inspect";
+import type { AccountStatsRow, AdminOverview } from "../db/queries";
 import type {
   AccountDTO,
   AdminAccountDTO,
+  AdminOverviewDTO,
   AddressDTO,
   AttachmentDTO,
   CalendarEventDTO,
@@ -64,13 +66,31 @@ export function accountDTO(a: AccountRow): AccountDTO {
   };
 }
 
-export function adminAccountDTO(a: AccountRow): AdminAccountDTO {
+export function adminAccountDTO(a: AccountStatsRow): AdminAccountDTO {
   return {
     id: a.id,
     email: a.email,
     status: a.status,
     createdAt: a.created_at,
     lastSyncAt: a.last_sync_at,
+    messages: a.messages,
+    contacts: a.contacts,
+    attachments: a.attachments,
+    attachmentBytes: a.attachment_bytes,
+  };
+}
+
+export function adminOverviewDTO(o: AdminOverview): AdminOverviewDTO {
+  return {
+    totalUsers: o.totalUsers,
+    active: o.active,
+    pending: o.pending,
+    suspended: o.suspended,
+    messages: o.messages,
+    contacts: o.contacts,
+    attachments: o.attachments,
+    attachmentBytes: o.attachmentBytes,
+    dbBytes: o.dbBytes,
   };
 }
 

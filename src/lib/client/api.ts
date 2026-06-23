@@ -2,6 +2,7 @@
 import type {
   AccountDTO,
   AdminAccountDTO,
+  AdminOverviewDTO,
   ContactDTO,
   GroupThreadDTO,
   LinkPreviewDTO,
@@ -10,6 +11,12 @@ import type {
   SearchResultDTO,
   ThreadDTO,
 } from "../api/dto";
+
+/** A maintenance action for the admin dashboard. */
+export type AdminMaintenance =
+  | { action: "vacuum" }
+  | { action: "purgeSuspended" }
+  | { action: "clearCache"; accountId: string };
 
 export type AdminStatus = "active" | "pending" | "suspended";
 
@@ -26,7 +33,14 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  me: () => req<{ account: AccountDTO | null }>("/api/me"),
+  me: () => req<{ account: AccountDTO | null; isAdmin?: boolean }>("/api/me"),
+
+  // Edit own profile (display name). Returns the refreshed account.
+  updateProfile: (patch: { displayName?: string }) =>
+    req<{ ok: true; account: AccountDTO; isAdmin: boolean }>("/api/me", {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
 
   login: (email: string, password: string, imapHost?: string, imapPort?: number) =>
     req<{ ok: true; account: AccountDTO }>("/api/auth/login", {
@@ -49,9 +63,20 @@ export const api = {
     req<{ accounts: AdminAccountDTO[] }>("/api/admin/accounts"),
 
   adminSetStatus: (id: string, status: AdminStatus) =>
-    req<{ ok: true; account: AdminAccountDTO }>(`/api/admin/accounts/${id}`, {
+    req<{ ok: true; account: AdminAccountDTO | null }>(`/api/admin/accounts/${id}`, {
       method: "POST",
       body: JSON.stringify({ status }),
+    }),
+
+  adminDeleteAccount: (id: string) =>
+    req<{ ok: true }>(`/api/admin/accounts/${id}`, { method: "DELETE" }),
+
+  adminStats: () => req<{ overview: AdminOverviewDTO }>("/api/admin/stats"),
+
+  adminMaintenance: (input: AdminMaintenance) =>
+    req<{ ok: true; removed?: number }>("/api/admin/maintenance", {
+      method: "POST",
+      body: JSON.stringify(input),
     }),
 
   sync: () => req<{ ok: true; newCount: number }>("/api/sync", { method: "POST" }),

@@ -51,6 +51,7 @@ import type {
 import { Avatar } from "@/components/Avatar";
 import { Header } from "@/components/Header";
 import { ContactTooltip } from "@/components/ContactTooltip";
+import { usePrefs } from "@/components/prefs/PrefsProvider";
 import { useCallbackRef } from "@/components/util/useCallbackRef";
 import { useOnEscape } from "@/components/util/useOnEscape";
 import { useFloating } from "@/components/util/useFloating";
@@ -93,6 +94,7 @@ export function ChatScreen({
   threadId: string;
   accountEmail: string;
 }) {
+  const { prefs } = usePrefs();
   const [thread, setThread] = useState<ThreadDTO | null>(null);
   const [contact, setContact] = useState<ContactDTO | null>(null);
   const [messages, setMessages] = useState<MessageDTO[]>([]);
@@ -657,7 +659,7 @@ export function ChatScreen({
           isGroup ? (
             <GroupAvatar />
           ) : contact ? (
-            <Avatar name={contact.name} color={contact.avatarColor} size={38} />
+            <Avatar name={contact.name} color={contact.avatarColor} email={contact.email} size={38} />
           ) : undefined
         }
         title={headerTitleNode}
@@ -1046,10 +1048,11 @@ export function ChatScreen({
                 scheduleDraftSave();
               }}
               onKeyDown={(e) => {
-                // Enter sends; Shift+Enter is a newline. Skip while an IME is
-                // composing (e.g. Enter confirming a candidate) so we don't
-                // fire off a half-typed message.
-                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                // Enter sends (when the "Enter to send" preference is on);
+                // Shift+Enter is always a newline. Skip while an IME is composing
+                // (e.g. Enter confirming a candidate) so we don't fire off a
+                // half-typed message.
+                if (prefs.enterToSend && e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
                   void send();
                 }
@@ -1618,7 +1621,7 @@ function PersonRow({ name, email }: { name: string; email: string }) {
       className="flex items-center gap-3 py-2"
       style={{ borderBottom: "1px solid var(--border)" }}
     >
-      <Avatar name={name} color={avatarColor(email)} size={36} />
+      <Avatar name={name} color={avatarColor(email)} email={email} size={36} />
       <div className="min-w-0 flex-1">
         <div className="truncate text-sm font-medium" dir="auto">
           {name}

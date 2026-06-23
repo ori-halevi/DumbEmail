@@ -144,6 +144,16 @@ export interface AttachmentMeta {
   contentId: string | null;
 }
 
+/** A resolved contact photo, cached instance-wide. source 'none' = a negative
+ *  (we looked and found nothing) so we don't re-probe the network every render. */
+export interface AvatarCacheRow {
+  email: string;
+  source: string; // "bimi" | "gravatar" | "favicon" | "none"
+  content_type: string | null;
+  data: Buffer | null;
+  fetched_at: number; // epoch ms — drives TTL re-resolution
+}
+
 export interface SyncStateRow {
   account_id: string;
   mailbox: string;

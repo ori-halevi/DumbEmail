@@ -18,8 +18,11 @@ import { Header } from "@/components/Header";
 import { ContactTooltip } from "@/components/ContactTooltip";
 import { useOnEscape } from "@/components/util/useOnEscape";
 import { formatListStamp } from "@/lib/client/format";
+import { useT } from "@/components/prefs/PrefsProvider";
 
 export function ThreadsScreen({ contactId }: { contactId: string }) {
+  // `tr` (not `t`) — the threads map below already binds `t` to a thread.
+  const tr = useT();
   const [contact, setContact] = useState<ContactDTO | null>(null);
   const [threads, setThreads] = useState<ThreadDTO[]>([]);
   const [loading, setLoading] = useState(true);
@@ -39,7 +42,7 @@ export function ThreadsScreen({ contactId }: { contactId: string }) {
           setThreads(threads);
         }
       } catch (e) {
-        if (alive) setError(e instanceof Error ? e.message : "טעינה נכשלה");
+        if (alive) setError(e instanceof Error ? e.message : tr("common.loadFailed"));
       } finally {
         if (alive) setLoading(false);
       }
@@ -56,7 +59,7 @@ export function ThreadsScreen({ contactId }: { contactId: string }) {
         backHref="/chats"
         start={
           contact ? (
-            <Avatar name={contact.name} color={contact.avatarColor} size={38} />
+            <Avatar name={contact.name} color={contact.avatarColor} email={contact.email} size={38} />
           ) : undefined
         }
         title={
@@ -65,7 +68,7 @@ export function ThreadsScreen({ contactId }: { contactId: string }) {
               {contact.name}
             </ContactTooltip>
           ) : (
-            "טוען…"
+            tr("common.loading")
           )
         }
         subtitle={contact?.email}
@@ -73,8 +76,8 @@ export function ThreadsScreen({ contactId }: { contactId: string }) {
           <button
             onClick={() => setShowGallery(true)}
             className="flex h-9 w-9 items-center justify-center rounded-full active:bg-black/10"
-            aria-label="מדיה משותפת"
-            title="מדיה משותפת"
+            aria-label={tr("threads.sharedMedia")}
+            title={tr("threads.sharedMedia")}
           >
             <ImageIcon className="h-5 w-5" />
           </button>
@@ -99,13 +102,13 @@ export function ThreadsScreen({ contactId }: { contactId: string }) {
               className="rounded-lg px-4 py-2 text-sm font-medium"
               style={{ border: "1px solid var(--border)", color: "var(--accent)" }}
             >
-              נסה שוב
+              {tr("common.retry")}
             </button>
           </Center>
         ) : threads.length === 0 ? (
           <Center>
             <MessageSquare className="h-10 w-10" />
-            <p className="text-sm">אין שרשורים עם איש קשר זה.</p>
+            <p className="text-sm">{tr("threads.empty")}</p>
           </Center>
         ) : (
           <ul className="p-2">
@@ -129,7 +132,7 @@ export function ThreadsScreen({ contactId }: { contactId: string }) {
                   <div className="min-w-0 flex-1">
                     <div className="flex items-baseline justify-between gap-2">
                       <span className="truncate text-[15px] font-semibold" dir="auto">
-                        {t.subject?.trim() || "(ללא נושא)"}
+                        {t.subject?.trim() || tr("common.noSubject")}
                       </span>
                       <span className="shrink-0 text-[11px]" style={{ color: "var(--muted)" }}>
                         {formatListStamp(t.lastMessageAt)}
@@ -138,7 +141,7 @@ export function ThreadsScreen({ contactId }: { contactId: string }) {
                     <div className="flex items-center justify-between gap-2">
                       <span className="truncate text-[13px]" style={{ color: "var(--muted)" }} dir="auto">
                         {t.isGroup ? `👥 ${t.participants.length + 1} · ` : ""}
-                        {t.snippet || `${t.messageCount} הודעות`}
+                        {t.snippet || tr("common.messages", { count: t.messageCount })}
                       </span>
                       {t.unreadCount > 0 && (
                         <span
@@ -170,6 +173,7 @@ function formatSize(bytes: number): string {
 // Everything shared with this contact, gathered into one place — the "shared
 // media" view every messenger has, here aggregated across all their threads.
 function MediaGallery({ contactId, onClose }: { contactId: string; onClose: () => void }) {
+  const t = useT();
   const [media, setMedia] = useState<MediaItemDTO[] | null>(null);
   useOnEscape(onClose);
 
@@ -193,10 +197,10 @@ function MediaGallery({ contactId, onClose }: { contactId: string; onClose: () =
         className="flex items-center gap-3 px-3 py-3"
         style={{ background: "var(--chat-header)", borderBottom: "1px solid var(--border)" }}
       >
-        <button onClick={onClose} aria-label="סגירה">
+        <button onClick={onClose} aria-label={t("common.close")}>
           <X className="h-5 w-5" />
         </button>
-        <span className="font-semibold">מדיה משותפת</span>
+        <span className="font-semibold">{t("threads.sharedMedia")}</span>
       </div>
 
       <div className="scroll-area flex-1 overflow-y-auto p-3">
@@ -208,7 +212,7 @@ function MediaGallery({ contactId, onClose }: { contactId: string; onClose: () =
           <Center>
             <ImageIcon className="h-10 w-10" />
             <p className="text-sm">
-              אין עדיין מדיה. קבצים מופיעים כאן אחרי שפותחים את השיחות שמכילות אותם.
+              {t("threads.noMedia")}
             </p>
           </Center>
         ) : (
@@ -227,7 +231,7 @@ function MediaGallery({ contactId, onClose }: { contactId: string; onClose: () =
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
                       src={`${m.url}?inline=1`}
-                      alt={m.filename ?? "תמונה"}
+                      alt={m.filename ?? t("threads.image")}
                       loading="lazy"
                       className="h-full w-full object-cover"
                     />
@@ -249,7 +253,7 @@ function MediaGallery({ contactId, onClose }: { contactId: string; onClose: () =
                       <FileIcon className="h-5 w-5 shrink-0" style={{ color: "var(--accent)" }} />
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-[13px] font-medium" dir="auto">
-                          {m.filename || "קובץ"}
+                          {m.filename || t("threads.file")}
                         </div>
                         <div className="text-[11px]" style={{ color: "var(--muted)" }}>
                           {formatSize(m.size)} · {formatListStamp(m.date)}

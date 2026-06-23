@@ -10,6 +10,10 @@ export const runtime = "nodejs";
 const schema = z.object({
   lang: z.enum(["system", "en", "he"]).optional(),
   theme: z.enum(["midnight", "forest", "plum", "light"]).optional(),
+  autoSync: z.boolean().optional(),
+  syncIntervalSec: z.union([z.literal(30), z.literal(60), z.literal(180), z.literal(300)]).optional(),
+  enterToSend: z.boolean().optional(),
+  signature: z.string().max(2000).optional(),
 });
 
 export async function GET() {

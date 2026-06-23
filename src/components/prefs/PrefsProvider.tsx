@@ -32,6 +32,8 @@ interface PrefsCtx {
   t: TFunction;
   setLang: (lang: LangPref) => void;
   setTheme: (theme: ThemeKey) => void;
+  /** Patch one or more preference fields (persisted to the DB, debounced). */
+  update: (patch: Partial<Prefs>) => void;
 }
 
 const Ctx = createContext<PrefsCtx | null>(null);
@@ -116,30 +118,23 @@ export function PrefsProvider({
     }, 400);
   }, []);
 
-  const setLang = useCallback(
-    (lang: LangPref) =>
+  const update = useCallback(
+    (patch: Partial<Prefs>) =>
       setPrefs((p) => {
-        const next = { ...p, lang };
+        const next = { ...p, ...patch };
         persist(next);
         return next;
       }),
     [persist],
   );
 
-  const setTheme = useCallback(
-    (theme: ThemeKey) =>
-      setPrefs((p) => {
-        const next = { ...p, theme };
-        persist(next);
-        return next;
-      }),
-    [persist],
-  );
+  const setLang = useCallback((lang: LangPref) => update({ lang }), [update]);
+  const setTheme = useCallback((theme: ThemeKey) => update({ theme }), [update]);
 
   const t = useMemo(() => makeT(locale), [locale]);
   const value = useMemo<PrefsCtx>(
-    () => ({ prefs, locale, t, setLang, setTheme }),
-    [prefs, locale, t, setLang, setTheme],
+    () => ({ prefs, locale, t, setLang, setTheme, update }),
+    [prefs, locale, t, setLang, setTheme, update],
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

@@ -4,6 +4,7 @@ import { db } from "./index";
 import type {
   AccountRow,
   AttachmentRow,
+  AvatarCacheRow,
   ContactRow,
   ContactListRow,
   ContactStateRow,
@@ -101,6 +102,17 @@ export function setAccountStatus(id: string, status: string): void {
   db.prepare(`UPDATE accounts SET status = ? WHERE id = ?`).run(status, id);
 }
 
+/** Update the account's display name (the name shown on mail the user sends). */
+export function setAccountDisplayName(id: string, displayName: string | null): void {
+  const name = displayName?.trim() || null;
+  db.prepare(`UPDATE accounts SET display_name = ? WHERE id = ?`).run(name, id);
+}
+
+/** Delete an account and (via ON DELETE CASCADE) all of its cached data. */
+export function deleteAccount(id: string): void {
+  db.prepare(`DELETE FROM accounts WHERE id = ?`).run(id);
+}
+
 /** Read the account's stored UI preferences (language/theme/…), or {} if none. */
 export function getAccountPrefs(id: string): Record<string, unknown> {
   const row = db.prepare(`SELECT prefs_json FROM accounts WHERE id = ?`).get(id) as
@@ -174,6 +186,41 @@ export function getContact(accountId: string, contactId: string): ContactRow | u
   return db
     .prepare(`SELECT * FROM contacts WHERE account_id = ? AND id = ?`)
     .get(accountId, contactId) as ContactRow | undefined;
+}
+
+// ── Avatar cache (the 🟡 contact-photo layer; not account-scoped) ─────────────
+
+const AVATAR_TTL_OK_MS = 30 * 24 * 60 * 60 * 1000; // re-check a found photo monthly
+const AVATAR_TTL_NONE_MS = 7 * 24 * 60 * 60 * 1000; // re-probe a miss weekly
+
+/** A cached photo for `email`, or undefined if absent OR past its TTL (so the
+ *  caller knows to re-resolve). A 'none' row that's still fresh IS returned — it
+ *  means "we recently looked and found nothing", which the route serves as a 404. */
+export function getFreshAvatar(email: string): AvatarCacheRow | undefined {
+  const row = db
+    .prepare(`SELECT * FROM avatar_cache WHERE email = ?`)
+    .get(normalizeEmail(email)) as AvatarCacheRow | undefined;
+  if (!row) return undefined;
+  const ttl = row.source === "none" ? AVATAR_TTL_NONE_MS : AVATAR_TTL_OK_MS;
+  return Date.now() - row.fetched_at > ttl ? undefined : row;
+}
+
+/** Store a resolved photo, or a negative (`source='none'`, data null). */
+export function putAvatar(
+  email: string,
+  source: string,
+  contentType: string | null,
+  data: Buffer | null,
+): void {
+  db.prepare(
+    `INSERT INTO avatar_cache (email, source, content_type, data, fetched_at)
+       VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(email) DO UPDATE SET
+       source = excluded.source,
+       content_type = excluded.content_type,
+       data = excluded.data,
+       fetched_at = excluded.fetched_at`,
+  ).run(normalizeEmail(email), source, contentType, data, Date.now());
 }
 
 export interface MediaRow {
@@ -949,4 +996,90 @@ export function upsertSyncState(s: {
 /** Run a function inside a single write transaction. */
 export function transaction<T>(fn: () => T): T {
   return db.transaction(fn)();
+}
+
+// ── Admin dashboard (operator-only aggregates + maintenance) ────────────────
+
+export interface AdminOverview {
+  totalUsers: number;
+  active: number;
+  pending: number;
+  suspended: number;
+  messages: number;
+  contacts: number;
+  attachments: number;
+  attachmentBytes: number;
+  dbBytes: number;
+}
+
+/** System-wide counters for the admin Overview tab. */
+export function getAdminOverview(): AdminOverview {
+  const one = (sql: string): number =>
+    ((db.prepare(sql).get() as { n: number } | undefined)?.n ?? 0);
+  const page = db.prepare(`PRAGMA page_count`).get() as { page_count: number };
+  const size = db.prepare(`PRAGMA page_size`).get() as { page_size: number };
+  return {
+    totalUsers: one(`SELECT COUNT(*) n FROM accounts`),
+    active: one(`SELECT COUNT(*) n FROM accounts WHERE status = 'active'`),
+    pending: one(`SELECT COUNT(*) n FROM accounts WHERE status = 'pending'`),
+    suspended: one(`SELECT COUNT(*) n FROM accounts WHERE status = 'suspended'`),
+    messages: one(`SELECT COUNT(*) n FROM messages`),
+    contacts: one(`SELECT COUNT(*) n FROM contacts`),
+    attachments: one(`SELECT COUNT(*) n FROM attachments`),
+    attachmentBytes: one(`SELECT COALESCE(SUM(size), 0) n FROM attachments`),
+    dbBytes: (page?.page_count ?? 0) * (size?.page_size ?? 0),
+  };
+}
+
+/** Per-account row with cached-data counts, for the Users + Storage tabs. */
+export interface AccountStatsRow {
+  id: string;
+  email: string;
+  status: string;
+  created_at: number;
+  last_sync_at: number | null;
+  messages: number;
+  contacts: number;
+  attachments: number;
+  attachment_bytes: number;
+}
+
+export function listAccountStats(): AccountStatsRow[] {
+  return db
+    .prepare(
+      `SELECT a.id, a.email, a.status, a.created_at, a.last_sync_at,
+              (SELECT COUNT(*)            FROM messages    m  WHERE m.account_id  = a.id) AS messages,
+              (SELECT COUNT(*)            FROM contacts    c  WHERE c.account_id  = a.id) AS contacts,
+              (SELECT COUNT(*)            FROM attachments at WHERE at.account_id = a.id) AS attachments,
+              (SELECT COALESCE(SUM(size),0) FROM attachments at WHERE at.account_id = a.id) AS attachment_bytes
+         FROM accounts a
+        ORDER BY a.created_at DESC`,
+    )
+    .all() as AccountStatsRow[];
+}
+
+/** Wipe one account's cached mail (messages/threads/contacts/state/sync), keeping
+ *  the account itself so it simply re-syncs from scratch on next sync. */
+export function clearAccountCache(accountId: string): void {
+  db.transaction(() => {
+    // contacts cascade to threads/messages/contact_state/attachments; the rest
+    // are cleared explicitly so a full re-sync starts clean.
+    db.prepare(`DELETE FROM contacts WHERE account_id = ?`).run(accountId);
+    db.prepare(`DELETE FROM messages WHERE account_id = ?`).run(accountId);
+    db.prepare(`DELETE FROM threads WHERE account_id = ?`).run(accountId);
+    db.prepare(`DELETE FROM drafts WHERE account_id = ?`).run(accountId);
+    db.prepare(`DELETE FROM sync_state WHERE account_id = ?`).run(accountId);
+    db.prepare(`UPDATE accounts SET last_sync_at = NULL WHERE id = ?`).run(accountId);
+  })();
+}
+
+/** Permanently delete every suspended account (and its data). Returns the count. */
+export function purgeSuspendedAccounts(): number {
+  const res = db.prepare(`DELETE FROM accounts WHERE status = 'suspended'`).run();
+  return res.changes;
+}
+
+/** Compact the database file, reclaiming freed pages. Cannot run in a transaction. */
+export function vacuumDb(): void {
+  db.exec(`VACUUM`);
 }

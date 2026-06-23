@@ -4,37 +4,45 @@ import { useCallbackRef } from "@/components/util/useCallbackRef";
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { RefreshCw, Search, LogOut, Loader2, Mail, History, AlertCircle, MessageSquare, Megaphone, Bot, MoreVertical, Pin, BellOff, Archive, ArchiveRestore, Clock, X, MailX, Bookmark, Users, Pencil, UserPlus, Send } from "lucide-react";
+import { RefreshCw, Search, Loader2, Mail, History, AlertCircle, MessageSquare, Megaphone, Bot, MoreVertical, Pin, BellOff, Archive, ArchiveRestore, Clock, X, MailX, Bookmark, Users, Pencil, UserPlus, Send } from "lucide-react";
 import { api } from "@/lib/client/api";
 import type { ContactDTO, GroupThreadDTO, SearchResultDTO } from "@/lib/api/dto";
 import { Avatar } from "@/components/Avatar";
 import { Header } from "@/components/Header";
-import { ThemePicker } from "@/components/ThemePicker";
+import { LanguageButton } from "@/components/LanguageButton";
+import { ProfileSheet } from "@/components/ProfileSheet";
 import { ContactTooltip } from "@/components/ContactTooltip";
 import { useOnEscape } from "@/components/util/useOnEscape";
+import { usePrefs } from "@/components/prefs/PrefsProvider";
 import { formatListStamp } from "@/lib/client/format";
-import { displayNameFor } from "@/lib/utils";
+import { avatarColor, displayNameFor } from "@/lib/utils";
 
 // The inbox split into messenger-style buckets. People/channels/bots are
-// contacts; groups (2+ participants) get their own tab, listed by topic.
+// contacts; groups (2+ participants) get their own tab, listed by topic. Labels
+// are i18n keys, resolved at render so the tabs follow the active language.
 const TABS = [
-  { key: "all", label: "הכול" },
-  { key: "person", label: "אנשים" },
-  { key: "group", label: "קבוצות" },
-  { key: "channel", label: "ערוצים" },
-  { key: "bot", label: "בוטים" },
+  { key: "all", labelKey: "chats.tab.all" },
+  { key: "person", labelKey: "chats.tab.person" },
+  { key: "group", labelKey: "chats.tab.group" },
+  { key: "channel", labelKey: "chats.tab.channel" },
+  { key: "bot", labelKey: "chats.tab.bot" },
 ] as const;
 
 type TabKey = (typeof TABS)[number]["key"];
 
 export function ContactsScreen({
   accountEmail,
+  displayName,
+  isAdmin,
   lastSyncAt,
 }: {
   accountEmail: string;
+  displayName: string | null;
+  isAdmin: boolean;
   lastSyncAt: number | null;
 }) {
   const router = useRouter();
+  const { prefs, t } = usePrefs();
   const [contacts, setContacts] = useState<ContactDTO[]>([]);
   const [groups, setGroups] = useState<GroupThreadDTO[]>([]);
   const [search, setSearch] = useState("");
@@ -52,6 +60,7 @@ export function ContactsScreen({
   }
   const [menuContact, setMenuContact] = useState<ContactDTO | null>(null);
   const [showSaved, setShowSaved] = useState(false);
+  const [showProfile, setShowProfile] = useState(false);
   // New-conversation flow: a FAB → a tiny menu → the compose overlay. "direct"
   // opens a 1:1 (with a new or existing contact); "group" starts a group chat.
   const [compose, setCompose] = useState<null | "menu" | "direct" | "group">(null);
@@ -76,10 +85,10 @@ export function ContactsScreen({
     try {
       const { newCount } = await api.sync();
       await reload();
-      setStatus(newCount > 0 ? `נוספו ${newCount} הודעות` : "הכול מעודכן");
+      setStatus(newCount > 0 ? t("chats.added", { count: newCount }) : t("chats.allUpToDate"));
     } catch (e) {
       setStatusError(true);
-      setStatus(e instanceof Error ? e.message : "סנכרון נכשל");
+      setStatus(e instanceof Error ? e.message : t("chats.syncFailed"));
     } finally {
       setSyncing(false);
     }
@@ -93,17 +102,20 @@ export function ContactsScreen({
       await reload();
       if (newCount > 0) {
         setStatusError(false);
-        setStatus(`נוספו ${newCount} הודעות`);
+        setStatus(t("chats.added", { count: newCount }));
       }
     } catch {
       /* transient — next tick retries */
     }
   });
 
+  // Auto-sync cadence follows the user's preference; turning it off stops the
+  // background poll entirely (manual refresh still works).
   useEffect(() => {
-    const handle = setInterval(() => void pollingRef(), 45_000);
+    if (!prefs.autoSync) return;
+    const handle = setInterval(() => void pollingRef(), prefs.syncIntervalSec * 1000);
     return () => clearInterval(handle);
-  }, [pollingRef]);
+  }, [pollingRef, prefs.autoSync, prefs.syncIntervalSec]);
 
   // Success/idle notes ("הכול מעודכן", "נוספו N הודעות") shouldn't linger forever
   // — clear them after a few seconds. Errors and in-flight notes stay put.
@@ -138,7 +150,7 @@ export function ContactsScreen({
       } finally {
         if (alive) setBooting(false);
       }
-      await runSync(lastSyncAt ? "מסנכרן הודעות חדשות…" : "טוען את התיבה בפעם הראשונה…");
+      await runSync(lastSyncAt ? t("chats.syncingNew") : t("chats.syncingFirst"));
     })();
     return () => {
       alive = false;
@@ -192,11 +204,6 @@ export function ContactsScreen({
     } finally {
       setLoadingOlder(false);
     }
-  }
-
-  async function logout() {
-    await api.logout();
-    router.replace("/login");
   }
 
   // Hide archived + still-snoozed from the tabs; a search reveals everything so
@@ -293,33 +300,31 @@ export function ContactsScreen({
   return (
     <div className="app-screen relative mx-auto flex max-w-2xl flex-col" style={{ background: "var(--chat-panel)" }}>
       <Header
-        title="DumbEmail"
+        title={t("app.name")}
         subtitle={accountEmail}
         actions={
           <>
+            <LanguageButton />
             <button
-              onClick={() => setShowSaved(true)}
-              className="flex h-9 w-9 items-center justify-center rounded-full active:bg-black/10"
-              aria-label="הודעות שמורות"
-              title="הודעות שמורות"
-            >
-              <Bookmark className="h-5 w-5" />
-            </button>
-            <ThemePicker />
-            <button
-              onClick={() => runSync("מסנכרן…")}
+              onClick={() => runSync(t("chats.syncing"))}
               disabled={syncing}
               className="flex h-9 w-9 items-center justify-center rounded-full active:bg-black/10"
-              aria-label="סנכרון"
+              aria-label={t("chats.sync")}
             >
               <RefreshCw className={`h-5 w-5 ${syncing ? "animate-spin" : ""}`} />
             </button>
             <button
-              onClick={logout}
-              className="flex h-9 w-9 items-center justify-center rounded-full active:bg-black/10"
-              aria-label="התנתקות"
+              onClick={() => setShowProfile(true)}
+              className="ms-1 flex shrink-0 items-center justify-center rounded-full active:opacity-80"
+              aria-label={t("profile.title")}
+              title={t("profile.title")}
             >
-              <LogOut className="h-5 w-5" />
+              <Avatar
+                name={displayNameFor(displayName, accountEmail)}
+                color={avatarColor(accountEmail)}
+                email={accountEmail}
+                size={34}
+              />
             </button>
           </>
         }
@@ -335,7 +340,7 @@ export function ContactsScreen({
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="חיפוש איש קשר או הודעה"
+            placeholder={t("chats.search")}
             className="h-9 w-full bg-transparent text-sm outline-none"
           />
           {search && (
@@ -355,13 +360,13 @@ export function ContactsScreen({
         className="flex gap-1 overflow-x-auto px-2 pb-1.5"
         style={{ background: "var(--chat-header)", borderBottom: "1px solid var(--border)" }}
       >
-        {TABS.map((t) => {
-          const active = tab === t.key;
-          const count = counts[t.key];
+        {TABS.map((tabDef) => {
+          const active = tab === tabDef.key;
+          const count = counts[tabDef.key];
           return (
             <button
-              key={t.key}
-              onClick={() => selectTab(t.key)}
+              key={tabDef.key}
+              onClick={() => selectTab(tabDef.key)}
               aria-pressed={active}
               className="flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-[13px] font-medium"
               style={{
@@ -369,7 +374,7 @@ export function ContactsScreen({
                 color: active ? "#fff" : "var(--muted)",
               }}
             >
-              {t.label}
+              {t(tabDef.labelKey)}
               {count > 0 && (
                 <span className="text-[11px]" style={{ opacity: 0.85 }}>
                   {count}
@@ -397,7 +402,7 @@ export function ContactsScreen({
       {/* List */}
       <div className="scroll-area flex-1 overflow-y-auto">
         {booting ? (
-          <CenterMsg icon={<Loader2 className="h-8 w-8 animate-spin" />} text="טוען…" />
+          <CenterMsg icon={<Loader2 className="h-8 w-8 animate-spin" />} text={t("common.loading")} />
         ) : (
           <>
             {tab === "group"
@@ -453,7 +458,7 @@ export function ContactsScreen({
                   ) : (
                     <History className="h-4 w-4" />
                   )}
-                  טען היסטוריה ישנה יותר
+                  {t("chats.loadOlder")}
                 </button>
               </div>
             )}
@@ -465,14 +470,14 @@ export function ContactsScreen({
                   icon={tab === "group" ? <Users className="h-10 w-10" /> : <Mail className="h-10 w-10" />}
                   text={
                     syncing
-                      ? "מושך אנשי קשר מהתיבה…"
+                      ? t("chats.syncing")
                       : tab === "group"
-                        ? "אין עדיין קבוצות. שיחה עם יותר ממשתתף אחד תופיע כאן."
+                        ? t("chats.empty.groups")
                         : tab === "channel"
-                          ? "אין עדיין ערוצים. ניוזלטרים ורשימות תפוצה יופיעו כאן."
+                          ? t("chats.empty.channels")
                           : tab === "bot"
-                            ? "אין עדיין בוטים. התראות, קבלות וקודים יופיעו כאן."
-                            : "אין עדיין אנשי קשר. נסה לסנכרן."
+                            ? t("chats.empty.bots")
+                            : t("chats.empty.contacts")
                   }
                 />
               )}
@@ -496,13 +501,23 @@ export function ContactsScreen({
 
       {showSaved && <SavedOverlay onClose={() => setShowSaved(false)} />}
 
+      {showProfile && (
+        <ProfileSheet
+          email={accountEmail}
+          displayName={displayName}
+          isAdmin={isAdmin}
+          onClose={() => setShowProfile(false)}
+          onOpenSaved={() => setShowSaved(true)}
+        />
+      )}
+
       {/* New conversation — compose FAB, its chat/group menu, and the overlay */}
       <button
         onClick={() => setCompose((c) => (c ? null : "menu"))}
         className="absolute bottom-5 z-30 flex h-14 w-14 items-center justify-center rounded-full text-white shadow-lg active:scale-95"
         style={{ background: "var(--accent)", insetInlineEnd: 20, boxShadow: "0 4px 14px rgba(0,0,0,0.35)" }}
-        aria-label="שיחה חדשה"
-        title="שיחה חדשה"
+        aria-label={t("chats.newConversation")}
+        title={t("chats.newConversation")}
       >
         <Pencil className="h-6 w-6" />
       </button>
@@ -514,8 +529,8 @@ export function ContactsScreen({
             style={{ insetInlineEnd: 20 }}
             onClick={(e) => e.stopPropagation()}
           >
-            <FabMenuItem icon={<UserPlus className="h-5 w-5" style={{ color: "var(--accent)" }} />} label="צ'אט חדש" onClick={() => setCompose("direct")} />
-            <FabMenuItem icon={<Users className="h-5 w-5" style={{ color: "var(--accent)" }} />} label="קבוצה חדשה" onClick={() => setCompose("group")} />
+            <FabMenuItem icon={<UserPlus className="h-5 w-5" style={{ color: "var(--accent)" }} />} label={t("chats.newChat")} onClick={() => setCompose("direct")} />
+            <FabMenuItem icon={<Users className="h-5 w-5" style={{ color: "var(--accent)" }} />} label={t("chats.newGroup")} onClick={() => setCompose("group")} />
           </div>
         </div>
       )}
@@ -621,7 +636,7 @@ function ContactRow({ contact, onMenu }: { contact: ContactDTO; onMenu: () => vo
         href={`/chats/${contact.id}`}
         className="flex min-w-0 flex-1 items-center gap-3 py-2.5 pr-3 active:bg-black/5"
       >
-        <Avatar name={contact.name} color={contact.avatarColor} />
+        <Avatar name={contact.name} color={contact.avatarColor} email={contact.email} />
         <div className="min-w-0 flex-1">
           <div className="flex items-baseline justify-between gap-2">
             <span className="flex min-w-0 items-center gap-1">
@@ -947,6 +962,7 @@ function ComposeOverlay({
   onClose: () => void;
 }) {
   const router = useRouter();
+  const { prefs } = usePrefs();
   const [recipients, setRecipients] = useState<{ address: string; name: string | null }[]>([]);
   const [input, setInput] = useState("");
   const [subject, setSubject] = useState("");
@@ -1026,11 +1042,14 @@ function ComposeOverlay({
     }
     setSending(true);
     setError(null);
+    // Append the user's signature to the first message of a new conversation.
+    const sig = prefs.signature.trim();
+    const finalBody = sig ? `${body.trim()}\n\n${sig}` : body.trim();
     try {
       const res = await api.compose({
         to: recips.map((r) => ({ address: r.address, name: r.name })),
         subject: subject.trim(),
-        body: body.trim(),
+        body: finalBody,
       });
       router.push(`/chats/${res.contactId}/${res.threadId}`);
     } catch (e) {
@@ -1118,7 +1137,7 @@ function ComposeOverlay({
                   onClick={() => addRecipient(c.email, c.name)}
                   className="flex w-full items-center gap-3 px-3 py-2 text-start active:bg-black/5"
                 >
-                  <Avatar name={c.name} color={c.avatarColor} size={36} />
+                  <Avatar name={c.name} color={c.avatarColor} email={c.email} size={36} />
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-[14px] font-medium" dir="auto">
                       {c.name}
