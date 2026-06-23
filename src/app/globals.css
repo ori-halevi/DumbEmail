@@ -1,0 +1,196 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ── Theme tokens (WhatsApp/Telegram-inspired). User-selectable via the
+   `data-theme` attribute on <html>; see src/lib/themes.ts and ThemePicker.
+   The DEFAULT (no attribute / data-theme="midnight") is a *coloured* dark —
+   deep indigo, never pure black — so the app feels alive out of the box.
+   A faint dotted wallpaper texture is light-on-dark / dark-on-light. ─────── */
+
+/* faint chat wallpaper texture — two reusable values */
+:root {
+  --wallpaper-dark:
+    radial-gradient(circle at 20% 30%, rgba(255, 255, 255, 0.018) 0 2px, transparent 2px),
+    radial-gradient(circle at 70% 60%, rgba(255, 255, 255, 0.018) 0 2px, transparent 2px);
+  --wallpaper-light:
+    radial-gradient(circle at 20% 30%, rgba(0, 0, 0, 0.015) 0 2px, transparent 2px),
+    radial-gradient(circle at 70% 60%, rgba(0, 0, 0, 0.015) 0 2px, transparent 2px);
+}
+
+/* Default: Midnight (deep indigo). Applied when no data-theme is set yet. */
+:root,
+[data-theme="midnight"] {
+  --chat-bg: #151b30;
+  --chat-panel: #1b2238;
+  --chat-header: #232c47;
+  --bubble-out: #3a5a9c;
+  --bubble-in: #232c47;
+  --accent: #5b78f0;
+  --accent-text: #ffffff;
+  --border: #2e3a59;
+  --muted: #93a0c2;
+  --fg: #eaeefb;
+  --wallpaper: var(--wallpaper-dark);
+}
+
+/* Forest — deep emerald/teal */
+[data-theme="forest"] {
+  --chat-bg: #102521;
+  --chat-panel: #15302a;
+  --chat-header: #1c3d35;
+  --bubble-out: #1f6b56;
+  --bubble-in: #1c3d35;
+  --accent: #2bb673;
+  --accent-text: #ffffff;
+  --border: #265146;
+  --muted: #87a89c;
+  --fg: #e7f1ec;
+  --wallpaper: var(--wallpaper-dark);
+}
+
+/* Plum — deep purple/aubergine */
+[data-theme="plum"] {
+  --chat-bg: #1d1530;
+  --chat-panel: #261b3e;
+  --chat-header: #31244f;
+  --bubble-out: #5d3f93;
+  --bubble-in: #31244f;
+  --accent: #b07ff0;
+  --accent-text: #ffffff;
+  --border: #3d2f5e;
+  --muted: #a79bc4;
+  --fg: #f0eaf8;
+  --wallpaper: var(--wallpaper-dark);
+}
+
+/* Light — the original clean daytime palette */
+[data-theme="light"] {
+  --chat-bg: #efeae2;
+  --chat-panel: #ffffff;
+  --chat-header: #f0f2f5;
+  --bubble-out: #d9fdd3;
+  --bubble-in: #ffffff;
+  --accent: #00a884;
+  --accent-text: #ffffff;
+  --border: #e5e9ec;
+  --muted: #667781;
+  --fg: #111b21;
+  --wallpaper: var(--wallpaper-light);
+}
+
+/* Smooth the change when switching themes at runtime. */
+body {
+  transition: background-color 0.25s ease, color 0.25s ease;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  color: var(--fg);
+  background: var(--chat-bg);
+  font-family: var(--font-app), system-ui, -apple-system, "Segoe UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  overscroll-behavior-y: none;
+}
+
+/* Use small-viewport units so mobile browser chrome doesn't clip the layout. */
+.app-screen {
+  height: 100svh;
+}
+
+/* Thin, unobtrusive scrollbars */
+.scroll-area {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+.scroll-area::-webkit-scrollbar {
+  width: 6px;
+}
+.scroll-area::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 3px;
+}
+
+/* A friendly name that reveals its full address/identity on hover (mouse) or
+   tap (touch). Hint the affordance only where hover exists. */
+@media (hover: hover) {
+  .id-name {
+    cursor: help;
+  }
+}
+
+/* contentEditable composer: show a placeholder while empty, keep it tappable */
+.composer-input {
+  min-height: 1.6rem;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.composer-input:empty::before {
+  content: attr(data-placeholder);
+  color: var(--muted);
+  pointer-events: none;
+}
+.composer-input a {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.composer-input ul {
+  padding-inline-start: 1.4em;
+  margin: 0.2em 0;
+}
+
+/* Render email HTML bodies sanely inside a bubble */
+.email-html {
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+/* Collapse the email's own outer margins so a bubble doesn't get padded twice. */
+.email-html > :first-child {
+  margin-top: 0;
+}
+.email-html > :last-child {
+  margin-bottom: 0;
+}
+.email-html p,
+.email-html ul,
+.email-html ol,
+.email-html pre,
+.email-html blockquote {
+  margin: 0.4em 0;
+}
+.email-html ul,
+.email-html ol {
+  padding-inline-start: 1.4em;
+}
+.email-html img {
+  max-width: 100%;
+  height: auto;
+}
+.email-html a {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.email-html table {
+  max-width: 100%;
+  border-collapse: collapse;
+}
+.email-html blockquote {
+  margin-inline: 0;
+  padding-inline-start: 0.6em;
+  border-inline-start: 2px solid var(--border);
+  color: var(--muted);
+}
+.email-html pre {
+  white-space: pre-wrap;
+  word-break: break-word;
+}

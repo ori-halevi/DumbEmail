@@ -1,0 +1,55 @@
+# DumbEmail — monolithic Next.js app (UI + API + SQLite cache + IMAP/SMTP).
+# Multi-stage: install deps + build the standalone server, then ship a slim
+# runtime image. Build context is the repo root.
+#
+#   docker build -t dumbemail .
+#   docker run --env-file .env -p 48213:48213 -v dumbemail_data:/app/data dumbemail
+#
+# Node 22 matches local dev; bookworm-slim is glibc so better-sqlite3's prebuilt
+# Linux binary loads cleanly (build tools are present as a fallback).
+
+# ── deps: install node_modules (with dev deps, needed to build) ───────────────
+FROM node:22-bookworm-slim AS deps
+WORKDIR /app
+# Toolchain so better-sqlite3 can compile if no prebuilt binary matches.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends python3 make g++ \
+    && rm -rf /var/lib/apt/lists/*
+COPY package.json package-lock.json ./
+RUN npm ci
+
+# ── builder: compile the Next.js standalone bundle ────────────────────────────
+FROM node:22-bookworm-slim AS builder
+WORKDIR /app
+ENV NEXT_TELEMETRY_DISABLED=1
+COPY --from=deps /app/node_modules ./node_modules
+COPY . .
+# Next standalone needs a public/ dir to copy even when empty.
+RUN mkdir -p public && npm run build
+
+# ── runner: minimal production image ──────────────────────────────────────────
+FROM node:22-bookworm-slim AS runner
+WORKDIR /app
+ENV NODE_ENV=production \
+    NEXT_TELEMETRY_DISABLED=1 \
+    PORT=48213 \
+    HOSTNAME=0.0.0.0 \
+    DATABASE_PATH=/app/data/dumbemail.db
+
+# Run as an unprivileged user; the data dir is owned by it and mounted as a volume.
+RUN useradd --create-home --uid 10001 appuser
+
+# Standalone server + its traced node_modules + the static/public assets.
+COPY --from=builder --chown=appuser:appuser /app/.next/standalone ./
+COPY --from=builder --chown=appuser:appuser /app/.next/static ./.next/static
+COPY --from=builder --chown=appuser:appuser /app/public ./public
+# Belt-and-suspenders: ensure better-sqlite3's native binary is present even if
+# the standalone trace missed it (the one runtime native dependency).
+COPY --from=builder --chown=appuser:appuser /app/node_modules/better-sqlite3 ./node_modules/better-sqlite3
+
+# Persistent SQLite cache lives here (mounted volume in compose).
+RUN mkdir -p /app/data && chown -R appuser:appuser /app/data
+USER appuser
+
+EXPOSE 48213
+CMD ["node", "server.js"]

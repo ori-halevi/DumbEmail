@@ -1,0 +1,218 @@
+// Email-HTML helpers: decode entities, project to plain text, and — most
+// importantly — sanitize untrusted message HTML into a safe inline subset
+// before it ever reaches the browser. Anyone can mail you arbitrary markup, so
+// this runs on every body we render.
+//
+// Strategy: a strict allowlist. We drop whole dangerous elements (script/style/
+// etc. with their content), keep only a small set of formatting tags, and strip
+// EVERY attribute except a vetted few (href on <a>, src/alt on <img>, and a
+// sanitized text/background color on the rest) whose values are validated. With
+// all event handlers, class, and unvetted styles gone, the usual attribute-borne
+// XSS vectors disappear; the residual risk (mutation XSS on malformed markup) is
+// acceptable for a single-user personal client.
+
+/** Decode the common HTML entities (numeric + a handful of named ones). */
+export function decodeEntities(s: string): string {
+  const cp = (n: number) => {
+    try {
+      return String.fromCodePoint(n);
+    } catch {
+      return "";
+    }
+  };
+  return s
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => cp(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => cp(parseInt(d, 10)))
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&(?:apos|#39);/gi, "'");
+}
+
+/** Flatten HTML to plain text (for snippets and the text fallback). */
+export function htmlToText(html: string): string {
+  const stripped = html
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<\/(p|div|br|li|tr|h[1-6])>/gi, "\n")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<[^>]+>/g, " ");
+  return decodeEntities(stripped)
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+// Formatting/structural tags we keep. Everything else has its tag dropped but
+// its text content preserved (e.g. <font>, <center>).
+const ALLOWED_TAGS = new Set([
+  "a", "abbr", "b", "blockquote", "br", "caption", "code", "col", "colgroup",
+  "dd", "div", "dl", "dt", "em", "font", "h1", "h2", "h3", "h4", "h5", "h6", "hr",
+  "i", "img", "li", "ol", "p", "pre", "q", "s", "small", "span", "strike",
+  "strong", "sub", "sup", "table", "tbody", "td", "tfoot", "th", "thead", "tr",
+  "u", "ul",
+]);
+
+// Standalone tags that carry no safe payload (their text content, if any, stays).
+const DANGEROUS_VOID =
+  /<\/?(?:meta|link|base|object|embed|applet|iframe|frame|frameset|noscript|template|form|input|button|select|option|label|fieldset|svg|math)\b[^>]*>/gi;
+
+function stripDangerousBlocks(html: string): string {
+  return (
+    html
+      .replace(/<!--[\s\S]*?-->/g, "")
+      // Paired removal — drop these elements together with their content.
+      .replace(
+        /<(script|style|title|textarea|noscript|template|svg|math)\b[\s\S]*?<\/\1>/gi,
+        "",
+      )
+      // A dangling, unclosed <script>/<style> (e.g. a truncated email) would
+      // otherwise leak its source as visible text — drop from the tag to the end.
+      .replace(/<(?:script|style)\b[\s\S]*$/gi, "")
+      .replace(DANGEROUS_VOID, "")
+  );
+}
+
+const ALLOWED_URL_SCHEME = /^(?:https?:|mailto:|tel:)/i;
+
+// Strip whitespace/control characters attackers slip into URLs to dodge the
+// scheme check (e.g. "java\tscript:") before we evaluate them.
+function stripControl(s: string): string {
+  let out = "";
+  for (const ch of s) {
+    const c = ch.codePointAt(0) ?? 0;
+    if (c > 32 && c !== 127) out += ch;
+  }
+  return out;
+}
+
+function getAttr(attrs: string, name: string): string | null {
+  const m = attrs.match(
+    new RegExp(`\\b${name}\\s*=\\s*("([^"]*)"|'([^']*)'|([^\\s>]+))`, "i"),
+  );
+  if (!m) return null;
+  return m[2] ?? m[3] ?? m[4] ?? "";
+}
+
+function escapeAttr(v: string): string {
+  return v
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+// Validate a single CSS color (hex, rgb/rgba, or a named color). Rejects
+// url()/expression()/anything exotic, so it's safe to echo into a style attr.
+function safeColor(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const v = raw.trim().toLowerCase();
+  if (/^#[0-9a-f]{3}$/.test(v) || /^#[0-9a-f]{6}$/.test(v)) return v;
+  if (/^rgb\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*\)$/.test(v)) return v;
+  if (/^rgba\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*(?:0|1|0?\.\d+)\s*\)$/.test(v)) {
+    return v;
+  }
+  if (/^[a-z]{3,20}$/.test(v)) return v; // named color (red, teal, transparent…)
+  return null;
+}
+
+// The one bit of presentation we preserve: a safe text/background color pulled
+// from a tag's style/color/bgcolor, re-emitted as a minimal style="" — so
+// colorful messages survive (both incoming mail and our own composer output).
+function colorStyle(attrs: string): string {
+  const style = getAttr(attrs, "style") ?? "";
+  const fg = /(?:^|;)\s*color\s*:\s*([^;]+)/i.exec(style)?.[1];
+  const bg = /(?:^|;)\s*background(?:-color)?\s*:\s*([^;]+)/i.exec(style)?.[1];
+  const color = safeColor(fg ?? getAttr(attrs, "color"));
+  const background = safeColor(bg ?? getAttr(attrs, "bgcolor"));
+  const parts: string[] = [];
+  if (color) parts.push(`color:${color}`);
+  if (background) parts.push(`background-color:${background}`);
+  return parts.length ? ` style="${parts.join(";")}"` : "";
+}
+
+/** Allow http(s)/mailto/tel and relative links; reject javascript:, data:, etc. */
+function safeUrl(raw: string | null): string | null {
+  if (raw == null) return null;
+  const url = stripControl(decodeEntities(raw));
+  if (!url) return null;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(url)) {
+    return ALLOWED_URL_SCHEME.test(url) ? url : null; // absolute → must be allowlisted
+  }
+  return url; // scheme-relative / relative
+}
+
+/** Allow remote http(s) images and inline data:image (no SVG — it can script). */
+function safeImgUrl(raw: string | null): string | null {
+  if (raw == null) return null;
+  const url = stripControl(decodeEntities(raw));
+  if (!url) return null;
+  if (/^data:image\/(?:png|jpe?g|gif|webp|bmp);/i.test(url)) return url;
+  if (/^https?:/i.test(url)) return url;
+  return null; // drop cid: inline parts and anything exotic
+}
+
+export interface SanitizeOptions {
+  // Resolve a message's cid: inline image to a servable URL; return null to drop.
+  resolveCid?: (cid: string) => string | null;
+  // Hold back remote (third-party) images so tracking pixels don't auto-load;
+  // the client can reveal them on demand. cid:/data: images are never remote.
+  blockRemoteImages?: boolean;
+}
+
+/** Resolve an <img src>: cid: parts via the caller, otherwise the URL allowlist. */
+function imgSrc(
+  raw: string | null,
+  opts: SanitizeOptions,
+): { src: string; remote: boolean } | null {
+  if (raw == null) return null;
+  const v = stripControl(decodeEntities(raw));
+  const cid = v.match(/^cid:(.+)$/i);
+  if (cid) {
+    const url = opts.resolveCid ? opts.resolveCid(cid[1].replace(/[<>]/g, "")) : null;
+    return url ? { src: url, remote: false } : null; // our own endpoint — not tracking
+  }
+  const safe = safeImgUrl(raw);
+  if (!safe) return null;
+  return { src: safe, remote: /^https?:/i.test(safe) }; // data:image is local
+}
+
+/**
+ * Sanitize email HTML into a safe inline subset. Output is suitable for
+ * `dangerouslySetInnerHTML` inside a `.email-html` container.
+ */
+export function sanitizeEmailHtml(html: string, opts: SanitizeOptions = {}): string {
+  if (!html) return "";
+  const out = stripDangerousBlocks(html).replace(
+    /<(\/?)([a-zA-Z][a-zA-Z0-9]*)\b([^>]*)>/g,
+    (_full, slash, rawName, attrs) => {
+      const name = rawName.toLowerCase();
+      if (!ALLOWED_TAGS.has(name)) return ""; // drop tag, keep inner text
+      if (slash === "/") return `</${name}>`;
+      if (name === "a") {
+        const href = safeUrl(getAttr(attrs, "href"));
+        return href
+          ? `<a href="${escapeAttr(href)}" target="_blank" rel="noopener noreferrer nofollow">`
+          : "<a>";
+      }
+      if (name === "img") {
+        const r = imgSrc(getAttr(attrs, "src"), opts);
+        if (!r) return ""; // can't show safely (unresolved cid:) → drop
+        const alt = getAttr(attrs, "alt");
+        const altAttr = alt ? ` alt="${escapeAttr(alt)}"` : "";
+        // A remote image we're holding back: stash the URL so the client can
+        // load it on demand, and emit no src so nothing fetches yet.
+        if (r.remote && opts.blockRemoteImages) {
+          return `<img data-blocked-src="${escapeAttr(r.src)}"${altAttr} class="blocked-img">`;
+        }
+        return `<img src="${escapeAttr(r.src)}"${altAttr} loading="lazy" referrerpolicy="no-referrer">`;
+      }
+      // Every other allowed tag — emitted with at most a safe text/background color.
+      return `<${name}${colorStyle(attrs)}>`;
+    },
+  );
+  return out.trim();
+}

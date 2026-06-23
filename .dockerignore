@@ -1,0 +1,27 @@
+# Keep the build context small and never bake host state/secrets into the image.
+node_modules
+.next
+out
+build
+
+# Local SQLite cache + any host data (the container uses its own /app/data volume).
+data
+
+# Secrets & local env — provided at runtime via env_file, never copied in.
+.env
+.env*.local
+
+# VCS / editor / OS noise
+.git
+.gitignore
+.vscode
+.idea
+.DS_Store
+Thumbs.db
+npm-debug.log*
+*.log
+*.tsbuildinfo
+
+# Docs aren't needed in the runtime image.
+docs
+README.md

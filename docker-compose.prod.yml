@@ -1,0 +1,64 @@
+# DumbEmail — production self-host (home Ubuntu server, 192.168.1.x).
+#
+# Runs the whole Next.js app + a Cloudflare Tunnel connector together. The app is
+# NOT exposed to the network — only the tunnel reaches it (over the compose
+# network), so no router port-forwarding and the home IP stays hidden.
+#
+#   docker compose -f docker-compose.prod.yml up -d --build
+#   docker compose -f docker-compose.prod.yml logs -f
+#   docker compose -f docker-compose.prod.yml down
+#
+# Prereqs on the server: a `.env` next to this file holding the app secrets
+# (AUTH_SECRET, FIELD_ENCRYPTION_KEY, ADMIN_EMAILS, ...) AND
+# CLOUDFLARE_TUNNEL_TOKEN=...  — see docs/DEPLOY-SELFHOST.md. The `.env` is
+# gitignored / never copied into the image.
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      PORT: "48213"
+      HOSTNAME: 0.0.0.0
+      # The SQLite cache lives on the mounted volume so it survives recreation.
+      DATABASE_PATH: /app/data/dumbemail.db
+    volumes:
+      # Persistent SQLite cache (survives container recreation + server reboots).
+      - dumbemail_data:/app/data
+    # Loopback-only port for debugging on the server (curl localhost:48213).
+    # NOT reachable from the network — public access is solely via the tunnel.
+    ports:
+      - "127.0.0.1:48213:48213"
+    # Auto-recover from crashes AND power cuts. `unless-stopped` (not `always`) so
+    # an intentional manual stop survives a reboot. REQUIRES the Docker daemon to
+    # start on boot — `sudo systemctl enable docker` (see docs/DEPLOY-SELFHOST.md).
+    restart: unless-stopped
+    healthcheck:
+      test:
+        ["CMD", "node", "-e",
+         "fetch('http://localhost:48213/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    # Resource caps so the app never starves the Minecraft servers. ~10 users on a
+    # lightweight Next.js + SQLite app barely needs this; tune to taste.
+    deploy:
+      resources:
+        limits:
+          cpus: "1.5"
+          memory: 1g
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
+    restart: unless-stopped
+    depends_on:
+      - app
+
+volumes:
+  dumbemail_data:

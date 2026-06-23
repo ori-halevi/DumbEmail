@@ -1,0 +1,160 @@
+// Shared data shapes returned by the API and consumed by the client.
+import type { Direction } from "../db/types";
+
+export interface AccountDTO {
+  email: string;
+  displayName: string | null;
+  lastSyncAt: number | null;
+  status: string;
+}
+
+/** One account row for the admin approval panel (no secrets). */
+export interface AdminAccountDTO {
+  id: string;
+  email: string;
+  status: string; // "active" | "pending" | "suspended" | "error"
+  createdAt: number;
+  lastSyncAt: number | null;
+}
+
+export interface ContactDTO {
+  id: string;
+  email: string;
+  name: string;
+  avatarColor: string;
+  lastMessageAt: number | null;
+  lastSnippet: string | null;
+  messageCount: number;
+  unreadCount: number;
+  senderType: "person" | "channel" | "bot";
+  pinned: boolean;
+  muted: boolean;
+  archived: boolean;
+  snoozedUntil: number | null;
+  canUnsubscribe: boolean;
+  hasDirect: boolean; // has a 1:1 (non-group) thread — drives people/groups split
+}
+
+export interface GroupThreadDTO {
+  threadId: string;
+  contactId: string;
+  subject: string | null; // the group's "name"
+  snippet: string | null;
+  lastMessageAt: number | null;
+  unreadCount: number;
+  participants: AddressDTO[];
+}
+
+export interface ThreadDTO {
+  id: string;
+  contactId: string;
+  subject: string | null;
+  snippet: string | null;
+  lastMessageAt: number | null;
+  messageCount: number;
+  unreadCount: number;
+  // Everyone on the conversation besides the account, and whether that makes it
+  // a group chat (2+ others) rather than a 1:1.
+  participants: AddressDTO[];
+  isGroup: boolean;
+}
+
+export interface AddressDTO {
+  name: string | null;
+  address: string | null;
+}
+
+export interface AttachmentDTO {
+  index: number;
+  filename: string | null;
+  contentType: string;
+  size: number;
+  url: string; // same-origin download endpoint
+}
+
+export interface LinkPreviewDTO {
+  url: string;
+  title: string | null;
+  description: string | null;
+  image: string | null;
+  siteName: string | null;
+}
+
+export interface MediaItemDTO {
+  messageId: string;
+  index: number;
+  filename: string | null;
+  contentType: string;
+  size: number;
+  date: number;
+  url: string; // download endpoint (append ?inline=1 to render in <img>)
+  isImage: boolean;
+}
+
+export interface CalendarEventDTO {
+  summary: string | null;
+  start: number | null; // epoch ms
+  end: number | null; // epoch ms
+  allDay: boolean;
+  location: string | null;
+  organizer: string | null;
+  method: string | null; // REQUEST | REPLY | CANCEL | PUBLISH
+  canRespond: boolean; // a REQUEST with an organizer we can RSVP to
+}
+
+export interface SearchResultDTO {
+  messageId: string;
+  threadId: string;
+  contactId: string;
+  subject: string | null;
+  snippet: string | null;
+  fromName: string | null;
+  fromEmail: string | null;
+  date: number;
+  direction: Direction;
+}
+
+export interface MessageDTO {
+  id: string;
+  threadId: string;
+  direction: Direction;
+  fromEmail: string | null;
+  fromName: string | null;
+  to: AddressDTO[];
+  cc: AddressDTO[];
+  subject: string | null;
+  date: number;
+  snippet: string | null;
+  attachments: AttachmentDTO[];
+  // Visible (quote-trimmed) plain text — used for display fallback and previews.
+  bodyText: string | null;
+  // Sanitized visible HTML — preferred for display when present (rich text).
+  bodyHtml: string | null;
+  // The trimmed quoted/forwarded remainder, shown behind a toggle. It's HTML
+  // when bodyHtml is non-null, otherwise plain text.
+  quoted: string | null;
+  hasBody: boolean;
+  seen: boolean;
+  flagged: boolean;
+  hasAttachments: boolean;
+  inReplyTo: string | null;
+  messageId: string | null;
+  // Sender identity passed DKIM/DMARC → show a verified ✓.
+  verified: boolean;
+  // A one-time code detected in the body, ready to copy (null if none).
+  otp: string | null;
+  // A parsed meeting invite → RSVP card (null if none).
+  calendar: CalendarEventDTO | null;
+  // Our RSVP, once sent: ACCEPTED | DECLINED | TENTATIVE.
+  rsvpStatus: string | null;
+  // A detected package tracking number → "track" card (null if none).
+  tracking: TrackingDTO | null;
+  // A detected payment total from a receipt (formatted string, e.g. "$24.90").
+  amount: string | null;
+}
+
+export interface TrackingDTO {
+  carrier: string;
+  number: string;
+  url: string;
+}

@@ -1,0 +1,233 @@
+// Row → DTO converters. Keeps JSON parsing and naming in one place.
+import type {
+  AccountRow,
+  AttachmentMeta,
+  ContactRow,
+  ContactListRow,
+  GroupThreadRow,
+  MessageRow,
+  ThreadRow,
+} from "../db/types";
+import { displayNameFor } from "../utils";
+import { sanitizeEmailHtml } from "../mail/html";
+import { splitQuotedHtml, splitQuotedText } from "../mail/quote";
+import { extractOtp, extractReceiptTotal, extractTracking, isVerified } from "../mail/inspect";
+import type {
+  AccountDTO,
+  AdminAccountDTO,
+  AddressDTO,
+  AttachmentDTO,
+  CalendarEventDTO,
+  ContactDTO,
+  GroupThreadDTO,
+  MessageDTO,
+  ThreadDTO,
+} from "./dto";
+
+function parseCalendar(json: string | null): CalendarEventDTO | null {
+  if (!json) return null;
+  try {
+    const c = JSON.parse(json) as {
+      method?: string | null;
+      event?: {
+        summary?: string | null;
+        start?: number | null;
+        end?: number | null;
+        allDay?: boolean;
+        location?: string | null;
+        organizer?: string | null;
+      } | null;
+    };
+    if (!c.event) return null;
+    const method = c.method ?? null;
+    return {
+      summary: c.event.summary ?? null,
+      start: c.event.start ?? null,
+      end: c.event.end ?? null,
+      allDay: !!c.event.allDay,
+      location: c.event.location ?? null,
+      organizer: c.event.organizer ?? null,
+      method,
+      canRespond: (method === "REQUEST" || method === null) && !!c.event.organizer,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function accountDTO(a: AccountRow): AccountDTO {
+  return {
+    email: a.email,
+    displayName: a.display_name,
+    lastSyncAt: a.last_sync_at,
+    status: a.status,
+  };
+}
+
+export function adminAccountDTO(a: AccountRow): AdminAccountDTO {
+  return {
+    id: a.id,
+    email: a.email,
+    status: a.status,
+    createdAt: a.created_at,
+    lastSyncAt: a.last_sync_at,
+  };
+}
+
+export function groupThreadDTO(t: GroupThreadRow): GroupThreadDTO {
+  return {
+    threadId: t.id,
+    contactId: t.contact_id,
+    subject: t.subject,
+    snippet: t.snippet,
+    lastMessageAt: t.last_message_at,
+    unreadCount: t.unread_count,
+    participants: parseAddrs(t.participants_json),
+  };
+}
+
+export function contactDTO(
+  c: ContactRow &
+    Partial<
+      Pick<
+        ContactListRow,
+        | "pinned"
+        | "muted"
+        | "archived"
+        | "snoozed_until"
+        | "has_unsubscribe"
+        | "has_direct"
+      >
+    >,
+): ContactDTO {
+  return {
+    id: c.id,
+    email: c.email,
+    name: displayNameFor(c.name, c.email),
+    avatarColor: c.avatar_color ?? "#4363d8",
+    lastMessageAt: c.last_message_at,
+    lastSnippet: c.last_snippet,
+    messageCount: c.message_count,
+    unreadCount: c.unread_count,
+    senderType: (c.sender_type as "person" | "channel" | "bot" | null) ?? "person",
+    pinned: c.pinned === 1,
+    muted: c.muted === 1,
+    archived: c.archived === 1,
+    snoozedUntil: c.snoozed_until ?? null,
+    canUnsubscribe: c.has_unsubscribe === 1,
+    // Undefined (a singly-fetched contact) counts as direct, so it's never
+    // wrongly hidden from the people tabs.
+    hasDirect: c.has_direct !== 0,
+  };
+}
+
+export function threadDTO(t: ThreadRow): ThreadDTO {
+  return {
+    id: t.id,
+    contactId: t.contact_id,
+    subject: t.subject,
+    snippet: t.snippet,
+    lastMessageAt: t.last_message_at,
+    messageCount: t.message_count,
+    unreadCount: t.unread_count,
+    participants: parseAddrs(t.participants_json),
+    isGroup: t.is_group === 1,
+  };
+}
+
+function parseAddrs(json: string | null): AddressDTO[] {
+  if (!json) return [];
+  try {
+    const arr = JSON.parse(json);
+    return Array.isArray(arr) ? arr : [];
+  } catch {
+    return [];
+  }
+}
+
+function parseAttachments(json: string | null): AttachmentMeta[] {
+  if (!json) return [];
+  try {
+    const arr = JSON.parse(json);
+    return Array.isArray(arr) ? arr : [];
+  } catch {
+    return [];
+  }
+}
+
+export function messageDTO(m: MessageRow): MessageDTO {
+  const metas = parseAttachments(m.attachments_json);
+  // Map cid: inline images referenced in the HTML to the part download URL.
+  const resolveCid = (cid: string): string | null => {
+    const hit = metas.find(
+      (a) => a.contentId && a.contentId.toLowerCase() === cid.toLowerCase(),
+    );
+    return hit ? `/api/messages/${m.id}/attachments/${hit.index}?inline=1` : null;
+  };
+  const body = renderBody(m.body_html, m.body_text, resolveCid);
+  // Chips are the real (non-inline) attachments; inline parts render in the HTML.
+  const attachments: AttachmentDTO[] = metas
+    .filter((a) => !a.inline && !(a.contentType ?? "").toLowerCase().startsWith("text/calendar"))
+    .map((a) => ({
+      index: a.index,
+      filename: a.filename,
+      contentType: a.contentType,
+      size: a.size,
+      url: `/api/messages/${m.id}/attachments/${a.index}`,
+    }));
+
+  return {
+    id: m.id,
+    threadId: m.thread_id,
+    direction: m.direction,
+    fromEmail: m.from_email,
+    fromName: m.from_name,
+    to: parseAddrs(m.to_json),
+    cc: parseAddrs(m.cc_json),
+    subject: m.subject,
+    date: m.date,
+    snippet: m.snippet,
+    attachments,
+    bodyText: body.text,
+    bodyHtml: body.html,
+    quoted: body.quoted,
+    hasBody: m.has_body === 1,
+    seen: m.seen === 1,
+    flagged: m.flagged === 1,
+    hasAttachments: m.has_attachments === 1,
+    inReplyTo: m.in_reply_to,
+    messageId: m.message_id,
+    verified: isVerified(m.auth_results),
+    otp: m.direction === "in" ? extractOtp(m.body_text || m.snippet || m.subject) : null,
+    calendar: parseCalendar(m.calendar_json),
+    rsvpStatus: m.rsvp_status,
+    tracking: m.direction === "in" ? extractTracking(m.body_text || m.snippet || m.subject) : null,
+    amount: m.direction === "in" ? extractReceiptTotal(m.body_text || m.snippet || m.subject) : null,
+  };
+}
+
+/**
+ * Turn a stored body into what the chat renders: a sanitized visible part plus
+ * the trimmed quoted remainder. Prefers HTML (rich text) when present, falling
+ * back to plain text. `quoted` is HTML iff `html` is non-null.
+ */
+function renderBody(
+  rawHtml: string | null,
+  rawText: string | null,
+  resolveCid: (cid: string) => string | null,
+): { html: string | null; text: string | null; quoted: string | null } {
+  if (rawHtml && rawHtml.trim()) {
+    const split = splitQuotedHtml(rawHtml);
+    const opts = { resolveCid, blockRemoteImages: true };
+    const html = sanitizeEmailHtml(split.visible, opts) || null;
+    const quoted = split.quoted ? sanitizeEmailHtml(split.quoted, opts) || null : null;
+    // Keep a quote-trimmed plain-text projection for previews / fallback.
+    const text = rawText ? splitQuotedText(rawText).visible || rawText : null;
+    return { html, text, quoted };
+  }
+  if (rawText) {
+    const split = splitQuotedText(rawText);
+    return { html: null, text: split.visible || rawText, quoted: split.quoted || null };
+  }
+  return { html: null, text: null, quoted: null };
+}

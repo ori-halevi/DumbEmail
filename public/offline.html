@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>DumbEmail — אופליין</title>
+    <style>
+      html, body { height: 100%; margin: 0; }
+      body {
+        display: flex; flex-direction: column; align-items: center; justify-content: center;
+        gap: 10px; padding: 24px; text-align: center;
+        font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Heebo", sans-serif;
+        background: #151b30; color: #e7e9ee;
+      }
+      .icon { width: 72px; height: 72px; margin-bottom: 8px; }
+      h1 { font-size: 20px; margin: 0; }
+      p { margin: 0; color: #9aa3b8; font-size: 14px; }
+      .en { direction: ltr; }
+      button {
+        margin-top: 14px; padding: 10px 20px; border: 0; border-radius: 12px;
+        background: #5b78f0; color: #fff; font-size: 15px; font-weight: 600; cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <img class="icon" src="/icon.svg" alt="DumbEmail" />
+    <h1>אין חיבור לאינטרנט</h1>
+    <p>DumbEmail צריך חיבור כדי לסנכרן את הדואר שלך.</p>
+    <p class="en">You're offline. DumbEmail needs a connection to sync your mail.</p>
+    <button onclick="location.reload()">נסה שוב · Retry</button>
+  </body>
+</html>
