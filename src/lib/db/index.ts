@@ -47,12 +47,13 @@ function migrate(db: Database.Database): void {
   // across the user's devices so the app looks the same everywhere.
   addColumn(db, "accounts", "prefs_json", "TEXT");
 
-  // One-time data fix: an earlier build stamped consumer-webmail favicons (the
-  // Google "G", etc.) onto personal contacts. Drop those cached photos and the
-  // negatives so the freemail-aware resolver re-runs for everyone.
-  if ((db.pragma("user_version", { simple: true }) as number) < 1) {
-    db.exec(`DELETE FROM avatar_cache WHERE source IN ('favicon', 'none')`);
-    db.pragma("user_version = 1");
+  // One-time avatar-cache resets (bump the version as the resolver chain changes):
+  //   v1 — drop consumer-webmail favicons wrongly stamped on people.
+  //   v2 — re-resolve brand logos through the upgraded BIMI→Brandfetch→favicon
+  //        chain and clear stale negatives. (Superset of v1, so it covers both.)
+  if ((db.pragma("user_version", { simple: true }) as number) < 2) {
+    db.exec(`DELETE FROM avatar_cache WHERE source IN ('favicon', 'bimi', 'none')`);
+    db.pragma("user_version = 2");
   }
 }
 

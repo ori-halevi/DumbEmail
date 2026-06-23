@@ -34,4 +34,21 @@ export const env = {
     const v = (process.env.ALLOW_INSECURE_TLS ?? "").trim().toLowerCase();
     return v === "1" || v === "true" || v === "yes";
   },
+  /**
+   * Brandfetch credentials for crisp company logos (instead of low-res favicons).
+   * Two ways, either is optional — set one:
+   *  • BRANDFETCH_CLIENT_ID — Logo API client ID (the `c=` value); free, very high
+   *    quota. Preferred when set.
+   *  • BRANDFETCH_API_KEY — Brand API Bearer key; richer asset list, but the more
+   *    metered product. Used only if no client ID is set.
+   * Both unset → the favicon fallback is used.
+   */
+  get brandfetchClientId(): string | null {
+    const v = (process.env.BRANDFETCH_CLIENT_ID ?? "").trim();
+    return v || null;
+  },
+  get brandfetchApiKey(): string | null {
+    const v = (process.env.BRANDFETCH_API_KEY ?? "").trim();
+    return v || null;
+  },
 };

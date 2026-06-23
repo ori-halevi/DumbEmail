@@ -12,8 +12,9 @@
 // it stays consistent with the remote-image blocking we do for message bodies.
 import dns from "node:dns/promises";
 import crypto from "node:crypto";
+import { env } from "../env";
 
-export type AvatarSource = "bimi" | "gravatar" | "favicon";
+export type AvatarSource = "bimi" | "gravatar" | "libravatar" | "brandfetch" | "favicon";
 
 export interface ResolvedAvatar {
   source: AvatarSource;
@@ -91,8 +92,96 @@ async function resolveGravatar(email: string): Promise<ResolvedAvatar | null> {
   return img ? { source: "gravatar", contentType: img.contentType, data: img.data } : null;
 }
 
-/** Favicon: the sender domain's site icon. DuckDuckGo 404s when it has none, so
- *  unknown domains fall through to initials rather than a generic globe. */
+/** Libravatar: Gravatar-compatible and email-keyed, but a superset (its own DB
+ *  plus a Gravatar fallback) — catches people who registered only there. */
+async function resolveLibravatar(email: string): Promise<ResolvedAvatar | null> {
+  const hash = crypto.createHash("sha256").update(email).digest("hex");
+  const img = await fetchImage(
+    `https://seccdn.libravatar.org/avatar/${hash}?s=256&d=404`,
+    "image/*",
+  );
+  return img ? { source: "libravatar", contentType: img.contentType, data: img.data } : null;
+}
+
+/** Brandfetch, high-res fresh brand logos by domain. Two backends; whichever is
+ *  configured (Logo API client ID preferred, else Brand API key). */
+async function resolveBrandfetch(domain: string): Promise<ResolvedAvatar | null> {
+  if (env.brandfetchClientId) return resolveBrandfetchCdn(domain, env.brandfetchClientId);
+  if (env.brandfetchApiKey) return resolveBrandfetchApi(domain, env.brandfetchApiKey);
+  return null;
+}
+
+/** Logo API: a direct image CDN. fallback/404 makes a domain with no brand return
+ *  404 so we chain on (without it, it serves a lettermark placeholder). We ask for
+ *  the square *icon*, not the wide logo wordmark which looks bad in a circle.
+ *  (URL form, 404 behaviour and our User-Agent were all verified live.) */
+async function resolveBrandfetchCdn(domain: string, id: string): Promise<ResolvedAvatar | null> {
+  const img = await fetchImage(
+    `https://cdn.brandfetch.io/domain/${encodeURIComponent(domain)}/fallback/404/icon?c=${encodeURIComponent(id)}`,
+    "image/*",
+  );
+  return img ? { source: "brandfetch", contentType: img.contentType, data: img.data } : null;
+}
+
+interface BrandLogoFormat {
+  src?: string;
+  format?: string;
+}
+interface BrandLogo {
+  type?: string;
+  theme?: string;
+  formats?: BrandLogoFormat[];
+}
+
+/** Brand API: a richer JSON endpoint. We pull the asset list, pick the best
+ *  square icon's image URL, then fetch its bytes (the src URLs are public CDN
+ *  links). Unknown domains return 404, so we fall through cleanly. */
+async function resolveBrandfetchApi(domain: string, key: string): Promise<ResolvedAvatar | null> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
+  let logos: BrandLogo[] | undefined;
+  try {
+    const res = await fetch(`https://api.brandfetch.io/v2/brands/${encodeURIComponent(domain)}`, {
+      signal: ctrl.signal,
+      headers: { Authorization: `Bearer ${key}`, Accept: "application/json", "User-Agent": UA },
+    });
+    if (!res.ok) return null; // 404 "Invalid Domain Name" for unknown domains
+    logos = ((await res.json()) as { logos?: BrandLogo[] }).logos;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+  const src = pickBrandIcon(logos);
+  if (!src) return null;
+  const img = await fetchImage(src, "image/*");
+  return img ? { source: "brandfetch", contentType: img.contentType, data: img.data } : null;
+}
+
+// Crisp vector first, then raster largest-to-smallest by quality.
+const BRAND_FORMAT_RANK: Record<string, number> = { svg: 0, webp: 1, png: 2, jpeg: 3, jpg: 3 };
+
+/** From a Brand API logos[] array, the best square-icon image URL: prefer a
+ *  square `icon`, then `symbol`, then the wide `logo`; crisp vector format first;
+ *  dark-theme (light-coloured) assets first since they sit on a colored avatar. */
+function pickBrandIcon(logos: BrandLogo[] | undefined): string | null {
+  if (!Array.isArray(logos)) return null;
+  const rank = (f: string | undefined): number => BRAND_FORMAT_RANK[f ?? ""] ?? 9;
+  for (const type of ["icon", "symbol", "logo"]) {
+    const cands = logos.filter((l) => l.type === type && l.formats?.length);
+    cands.sort((a, b) => Number(b.theme === "dark") - Number(a.theme === "dark"));
+    for (const l of cands) {
+      const best = (l.formats ?? [])
+        .filter((f): f is BrandLogoFormat & { src: string } => typeof f.src === "string")
+        .sort((a, b) => rank(a.format) - rank(b.format))[0];
+      if (best) return best.src;
+    }
+  }
+  return null;
+}
+
+/** Favicon: the sender domain's site icon — the last-resort brand source.
+ *  DuckDuckGo 404s when it has none, so unknown domains fall through to initials. */
 async function resolveFavicon(domain: string): Promise<ResolvedAvatar | null> {
   const img = await fetchImage(`https://icons.duckduckgo.com/ip3/${domain}.ico`, "image/*");
   return img ? { source: "favicon", contentType: img.contentType, data: img.data } : null;
@@ -128,17 +217,20 @@ export async function resolveAvatar(email: string): Promise<ResolvedAvatar | nul
   const at = addr.lastIndexOf("@");
   const domain = at >= 0 ? addr.slice(at + 1) : "";
 
-  // Gravatar is keyed to the exact address, so it's always safe and goes first.
+  // Personal, address-keyed sources first — safe even on shared webmail domains.
   const gravatar = await resolveGravatar(addr);
   if (gravatar) return gravatar;
+  const libravatar = await resolveLibravatar(addr);
+  if (libravatar) return libravatar;
 
-  // Domain-level identity (BIMI / favicon) only means anything when the domain
-  // *is* the sender. Skip it for shared webmail providers, where it would brand
-  // a person with their mailbox host's logo (the "G on my friends" bug).
+  // Domain-level identity (brand logo / favicon) only means anything when the
+  // domain *is* the sender. Skip it for shared webmail providers, where it would
+  // brand a person with their mailbox host's logo (the "G on my friends" bug).
   if (!domain.includes(".") || FREEMAIL.has(domain)) return null;
 
-  const bimi = await resolveBimi(domain);
+  const bimi = await resolveBimi(domain); // crisp authenticated vector logo
   if (bimi) return bimi;
-
-  return await resolveFavicon(domain);
+  const brand = await resolveBrandfetch(domain); // high-res raster logo
+  if (brand) return brand;
+  return await resolveFavicon(domain); // last-resort site icon
 }

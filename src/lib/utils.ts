@@ -58,6 +58,18 @@ export function avatarColor(email: string): string {
   return AVATAR_COLORS[Math.abs(h) % AVATAR_COLORS.length];
 }
 
+/**
+ * A deterministic, good-looking gradient for the generated-avatar fallback —
+ * nicer than a flat color behind the monogram, and stable per seed (email/name).
+ */
+export function avatarGradient(seed: string): string {
+  let h = 0;
+  for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) | 0;
+  const hue = Math.abs(h) % 360;
+  const hue2 = (hue + 38) % 360;
+  return `linear-gradient(135deg, hsl(${hue} 62% 55%), hsl(${hue2} 68% 44%))`;
+}
+
 export function initials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return "?";

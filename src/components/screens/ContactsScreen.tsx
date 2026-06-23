@@ -13,7 +13,8 @@ import { LanguageButton } from "@/components/LanguageButton";
 import { ProfileSheet } from "@/components/ProfileSheet";
 import { ContactTooltip } from "@/components/ContactTooltip";
 import { useOnEscape } from "@/components/util/useOnEscape";
-import { usePrefs } from "@/components/prefs/PrefsProvider";
+import { usePrefs, useT } from "@/components/prefs/PrefsProvider";
+import type { TFunction } from "@/lib/i18n";
 import { formatListStamp } from "@/lib/client/format";
 import { avatarColor, displayNameFor } from "@/lib/utils";
 
@@ -184,7 +185,7 @@ export function ContactsScreen({
   async function loadOlder() {
     setLoadingOlder(true);
     setStatusError(false);
-    setStatus("טוען היסטוריה ישנה יותר…");
+    setStatus(t("chats.loadOlder"));
     try {
       const { newCount, done } = await api.syncOlder();
       await reload();
@@ -193,14 +194,14 @@ export function ContactsScreen({
       // the next click, so don't tell the user there's nothing left.
       setStatus(
         newCount > 0
-          ? `נוספו ${newCount} הודעות ישנות`
+          ? t("chats.olderAdded", { count: newCount })
           : done
-            ? "אין עוד היסטוריה"
-            : "אין הודעות נוספות בקטע זה — לחץ שוב להמשך",
+            ? t("chats.olderNone")
+            : t("chats.olderMore"),
       );
     } catch (e) {
       setStatusError(true);
-      setStatus(e instanceof Error ? e.message : "טעינה נכשלה");
+      setStatus(e instanceof Error ? e.message : t("common.loadFailed"));
     } finally {
       setLoadingOlder(false);
     }
@@ -274,7 +275,7 @@ export function ContactsScreen({
       await reload();
     } catch (e) {
       setStatusError(true);
-      setStatus(e instanceof Error ? e.message : "הפעולה נכשלה");
+      setStatus(e instanceof Error ? e.message : t("chats.actionFailed"));
       await reload();
     }
   }
@@ -282,18 +283,18 @@ export function ContactsScreen({
   async function unsubscribe(contactId: string) {
     setMenuContact(null);
     setStatusError(false);
-    setStatus("שולח בקשת הסרה…");
+    setStatus(t("chats.unsubSending"));
     try {
       const res = await api.unsubscribe(contactId);
       if (res.method === "http" && res.url) {
         window.open(res.url, "_blank", "noopener");
-        setStatus("נפתח דף הסרת ההרשמה");
+        setStatus(t("chats.unsubOpened"));
       } else {
-        setStatus("בקשת הסרה נשלחה");
+        setStatus(t("chats.unsubSent"));
       }
     } catch (e) {
       setStatusError(true);
-      setStatus(e instanceof Error ? e.message : "ההסרה נכשלה");
+      setStatus(e instanceof Error ? e.message : t("chats.unsubFailed"));
     }
   }
 
@@ -347,7 +348,7 @@ export function ContactsScreen({
             <button
               onClick={() => setSearch("")}
               className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full active:bg-black/10"
-              aria-label="ניקוי חיפוש"
+              aria-label={t("chats.clearSearch")}
             >
               <X className="h-4 w-4" style={{ color: "var(--muted)" }} />
             </button>
@@ -424,14 +425,14 @@ export function ContactsScreen({
             {/* Message search results (mailbox-wide) */}
             {search.trim().length >= 2 && (
               <div>
-                <SectionHeader>הודעות</SectionHeader>
+                <SectionHeader>{t("chats.section.messages")}</SectionHeader>
                 {searchingMsgs && msgResults.length === 0 ? (
                   <div className="flex justify-center py-4" style={{ color: "var(--muted)" }}>
                     <Loader2 className="h-5 w-5 animate-spin" />
                   </div>
                 ) : msgResults.length === 0 ? (
                   <p className="px-4 py-3 text-sm" style={{ color: "var(--muted)" }}>
-                    לא נמצאו הודעות תואמות
+                    {t("chats.noMessagesMatch")}
                   </p>
                 ) : (
                   <ul>
@@ -483,7 +484,7 @@ export function ContactsScreen({
               )}
             {filtered.length === 0 && !!search && search.trim().length < 2 && (
               <p className="px-4 py-3 text-sm" style={{ color: "var(--muted)" }}>
-                לא נמצאו אנשי קשר תואמים
+                {t("chats.noContactsMatch")}
               </p>
             )}
           </>
@@ -585,8 +586,9 @@ function SectionHeader({ children }: { children: React.ReactNode }) {
 }
 
 function MessageResultRow({ result }: { result: SearchResultDTO }) {
+  const t = useT();
   const isOut = result.direction === "out";
-  const who = isOut ? "אתה" : result.fromName || result.fromEmail || "";
+  const who = isOut ? t("common.you2") : result.fromName || result.fromEmail || "";
   return (
     <li>
       <Link
@@ -603,7 +605,7 @@ function MessageResultRow({ result }: { result: SearchResultDTO }) {
         <div className="min-w-0 flex-1">
           <div className="flex items-baseline justify-between gap-2">
             <span className="truncate text-[14px] font-semibold" dir="auto">
-              {result.subject?.trim() || "(ללא נושא)"}
+              {result.subject?.trim() || t("common.noSubject")}
             </span>
             <span className="shrink-0 text-[11px]" style={{ color: "var(--muted)" }}>
               {formatListStamp(result.date)}
@@ -630,6 +632,7 @@ function MessageResultRow({ result }: { result: SearchResultDTO }) {
 }
 
 function ContactRow({ contact, onMenu }: { contact: ContactDTO; onMenu: () => void }) {
+  const t = useT();
   return (
     <li className="flex items-stretch" style={{ borderBottom: "1px solid var(--border)" }}>
       <Link
@@ -687,7 +690,7 @@ function ContactRow({ contact, onMenu }: { contact: ContactDTO; onMenu: () => vo
         onClick={onMenu}
         className="flex w-10 shrink-0 items-center justify-center active:bg-black/10"
         style={{ color: "var(--muted)" }}
-        aria-label="פעולות צ'אט"
+        aria-label={t("chats.chatActions")}
       >
         <MoreVertical className="h-5 w-5" />
       </button>
@@ -698,6 +701,7 @@ function ContactRow({ contact, onMenu }: { contact: ContactDTO; onMenu: () => vo
 // A group conversation row in the Groups tab — its subject is the group's name,
 // with a roster of participants, opening straight into the chat.
 function GroupThreadRow({ group }: { group: GroupThreadDTO }) {
+  const t = useT();
   const names = group.participants
     .map((p) => displayNameFor(p.name, p.address ?? ""))
     .filter(Boolean);
@@ -719,7 +723,7 @@ function GroupThreadRow({ group }: { group: GroupThreadDTO }) {
         <div className="min-w-0 flex-1">
           <div className="flex items-baseline justify-between gap-2">
             <span className="truncate text-[15px] font-semibold" dir="auto">
-              {group.subject?.trim() || "שיחה קבוצתית"}
+              {group.subject?.trim() || t("chats.groupChat")}
             </span>
             <span className="shrink-0 text-[11px]" style={{ color: "var(--muted)" }}>
               {formatListStamp(group.lastMessageAt)}
@@ -727,7 +731,7 @@ function GroupThreadRow({ group }: { group: GroupThreadDTO }) {
           </div>
           <div className="flex items-center justify-between gap-2">
             <span className="truncate text-[13px]" style={{ color: "var(--muted)" }} dir="auto">
-              {group.snippet || roster || `${group.participants.length + 1} משתתפים`}
+              {group.snippet || roster || t("chats.participants", { count: group.participants.length + 1 })}
             </span>
             {group.unreadCount > 0 && (
               <span
@@ -745,7 +749,7 @@ function GroupThreadRow({ group }: { group: GroupThreadDTO }) {
 }
 
 // A few human-friendly snooze targets, computed in the browser's local time.
-function snoozePresets(): { label: string; until: number }[] {
+function snoozePresets(t: TFunction): { label: string; until: number }[] {
   const now = new Date();
   const at = (base: Date, hour: number) => {
     const d = new Date(base);
@@ -757,10 +761,10 @@ function snoozePresets(): { label: string; until: number }[] {
   const nextWeek = new Date(now);
   nextWeek.setDate(now.getDate() + 7);
   return [
-    { label: "בעוד 3 שעות", until: now.getTime() + 3 * 3_600_000 },
-    { label: "הערב (20:00)", until: at(now, 20) },
-    { label: "מחר בבוקר (08:00)", until: at(tomorrow, 8) },
-    { label: "בשבוע הבא", until: at(nextWeek, 8) },
+    { label: t("chats.snooze.3h"), until: now.getTime() + 3 * 3_600_000 },
+    { label: t("chats.snooze.evening"), until: at(now, 20) },
+    { label: t("chats.snooze.tomorrow"), until: at(tomorrow, 8) },
+    { label: t("chats.snooze.nextWeek"), until: at(nextWeek, 8) },
   ].filter((p) => p.until > now.getTime());
 }
 
@@ -780,6 +784,7 @@ function ActionSheet({
   }) => void;
   onUnsubscribe: () => void;
 }) {
+  const t = useT();
   useOnEscape(onClose);
   const [mode, setMode] = useState<"main" | "snooze">("main");
   const snoozed = contact.snoozedUntil != null && contact.snoozedUntil > Date.now();
@@ -803,24 +808,24 @@ function ActionSheet({
           <ul>
             <SheetItem
               icon={<Pin className="h-5 w-5" />}
-              label={contact.pinned ? "בטל נעיצה" : "נעץ למעלה"}
+              label={contact.pinned ? t("chats.menu.unpin") : t("chats.menu.pin")}
               onClick={() => onApply({ pinned: !contact.pinned })}
             />
             <SheetItem
               icon={<BellOff className="h-5 w-5" />}
-              label={contact.muted ? "בטל השתקה" : "השתק"}
+              label={contact.muted ? t("chats.menu.unmute") : t("chats.menu.mute")}
               onClick={() => onApply({ muted: !contact.muted })}
             />
             {snoozed ? (
               <SheetItem
                 icon={<Clock className="h-5 w-5" />}
-                label="בטל נודניק"
+                label={t("chats.menu.unsnooze")}
                 onClick={() => onApply({ snoozedUntil: null })}
               />
             ) : (
               <SheetItem
                 icon={<Clock className="h-5 w-5" />}
-                label="נודניק…"
+                label={t("chats.menu.snooze")}
                 onClick={() => setMode("snooze")}
               />
             )}
@@ -832,20 +837,20 @@ function ActionSheet({
                   <Archive className="h-5 w-5" />
                 )
               }
-              label={contact.archived ? "החזר מהארכיון" : "העבר לארכיון"}
+              label={contact.archived ? t("chats.menu.unarchive") : t("chats.menu.archive")}
               onClick={() => onApply({ archived: !contact.archived })}
             />
             {contact.canUnsubscribe && (
               <SheetItem
                 icon={<MailX className="h-5 w-5" />}
-                label="הסר הרשמה"
+                label={t("chats.menu.unsubscribe")}
                 onClick={onUnsubscribe}
               />
             )}
           </ul>
         ) : (
           <ul>
-            {snoozePresets().map((p) => (
+            {snoozePresets(t).map((p) => (
               <SheetItem
                 key={p.label}
                 icon={<Clock className="h-5 w-5" />}
@@ -855,7 +860,7 @@ function ActionSheet({
             ))}
             <SheetItem
               icon={<X className="h-5 w-5" />}
-              label="חזרה"
+              label={t("common.back")}
               onClick={() => setMode("main")}
             />
           </ul>
@@ -889,6 +894,7 @@ function SheetItem({
 
 // Every starred message in one place — the "saved messages" collection.
 function SavedOverlay({ onClose }: { onClose: () => void }) {
+  const t = useT();
   const [saved, setSaved] = useState<SearchResultDTO[] | null>(null);
   useOnEscape(onClose);
   useEffect(() => {
@@ -907,18 +913,18 @@ function SavedOverlay({ onClose }: { onClose: () => void }) {
         className="flex items-center gap-3 px-3 py-3"
         style={{ background: "var(--chat-header)", borderBottom: "1px solid var(--border)" }}
       >
-        <button onClick={onClose} aria-label="סגירה">
+        <button onClick={onClose} aria-label={t("common.close")}>
           <X className="h-5 w-5" />
         </button>
-        <span className="font-semibold">הודעות שמורות</span>
+        <span className="font-semibold">{t("profile.savedMessages")}</span>
       </div>
       <div className="scroll-area flex-1 overflow-y-auto">
         {saved === null ? (
-          <CenterMsg icon={<Loader2 className="h-8 w-8 animate-spin" />} text="טוען…" />
+          <CenterMsg icon={<Loader2 className="h-8 w-8 animate-spin" />} text={t("common.loading")} />
         ) : saved.length === 0 ? (
           <CenterMsg
             icon={<Bookmark className="h-10 w-10" />}
-            text="אין הודעות שמורות. סמן הודעה בכוכב (⭐) כדי לשמור אותה כאן."
+            text={t("chats.savedEmpty")}
           />
         ) : (
           <ul>
@@ -962,7 +968,7 @@ function ComposeOverlay({
   onClose: () => void;
 }) {
   const router = useRouter();
-  const { prefs } = usePrefs();
+  const { prefs, t } = usePrefs();
   const [recipients, setRecipients] = useState<{ address: string; name: string | null }[]>([]);
   const [input, setInput] = useState("");
   const [subject, setSubject] = useState("");
@@ -992,7 +998,7 @@ function ComposeOverlay({
     const a = address.trim().toLowerCase();
     if (!a) return;
     if (a === selfLc) {
-      setError("לא ניתן לפתוח שיחה עם הכתובת שלך");
+      setError(t("chats.errSelfRecipient"));
       return;
     }
     setError(null);
@@ -1009,7 +1015,7 @@ function ComposeOverlay({
     if (!a) return;
     if (EMAIL_RE.test(a)) addRecipient(a, null);
     else if (suggestions.length) addRecipient(suggestions[0].email, suggestions[0].name);
-    else setError("כתובת אימייל לא תקינה");
+    else setError(t("chats.errInvalidEmail"));
   }
 
   async function submit() {
@@ -1019,7 +1025,7 @@ function ComposeOverlay({
     if (typed) {
       if (EMAIL_RE.test(typed)) {
         if (typed === selfLc) {
-          setError("לא ניתן לפתוח שיחה עם הכתובת שלך");
+          setError(t("chats.errSelfRecipient"));
           return;
         }
         if (!recips.some((r) => r.address === typed)) recips = [...recips, { address: typed, name: null }];
@@ -1028,16 +1034,16 @@ function ComposeOverlay({
         const a = s.email.toLowerCase();
         if (!recips.some((r) => r.address === a)) recips = [...recips, { address: a, name: s.name }];
       } else {
-        setError("כתובת אימייל לא תקינה");
+        setError(t("chats.errInvalidEmail"));
         return;
       }
     }
     if (recips.length === 0) {
-      setError("הוסף לפחות נמען אחד");
+      setError(t("chats.errNoRecipient"));
       return;
     }
     if (!body.trim()) {
-      setError("ההודעה ריקה");
+      setError(t("chats.errEmptyBody"));
       return;
     }
     setSending(true);
@@ -1053,7 +1059,7 @@ function ComposeOverlay({
       });
       router.push(`/chats/${res.contactId}/${res.threadId}`);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "השליחה נכשלה");
+      setError(e instanceof Error ? e.message : t("chats.errSendFailed"));
       setSending(false);
     }
   }
@@ -1066,10 +1072,10 @@ function ComposeOverlay({
         className="flex items-center gap-3 px-3 py-3"
         style={{ background: "var(--chat-header)", borderBottom: "1px solid var(--border)" }}
       >
-        <button onClick={onClose} aria-label="סגירה">
+        <button onClick={onClose} aria-label={t("common.close")}>
           <X className="h-5 w-5" />
         </button>
-        <span className="flex-1 font-semibold">{groupish ? "קבוצה חדשה" : "צ'אט חדש"}</span>
+        <span className="flex-1 font-semibold">{groupish ? t("chats.newGroup") : t("chats.newChat")}</span>
         <button
           onClick={submit}
           disabled={sending}
@@ -1077,7 +1083,7 @@ function ComposeOverlay({
           style={{ background: "var(--accent)" }}
         >
           {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-          שליחה
+          {t("chats.send")}
         </button>
       </div>
 
@@ -1086,7 +1092,7 @@ function ComposeOverlay({
         <div className="px-3 py-2.5" style={{ borderBottom: "1px solid var(--border)" }}>
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-[13px] font-medium" style={{ color: "var(--muted)" }}>
-              אל:
+              {t("chats.to")}
             </span>
             {recipients.map((r) => (
               <span
@@ -1096,7 +1102,7 @@ function ComposeOverlay({
                 dir="ltr"
               >
                 <span dir="auto">{r.name || r.address}</span>
-                <button onClick={() => removeRecipient(r.address)} aria-label="הסר נמען">
+                <button onClick={() => removeRecipient(r.address)} aria-label={t("chats.removeRecipient")}>
                   <X className="h-3.5 w-3.5" style={{ color: "var(--muted)" }} />
                 </button>
               </span>
@@ -1115,7 +1121,7 @@ function ComposeOverlay({
                   removeRecipient(recipients[recipients.length - 1].address);
                 }
               }}
-              placeholder={recipients.length ? "הוסף עוד נמען…" : "אימייל או שם של איש קשר"}
+              placeholder={recipients.length ? t("chats.addRecipientMore") : t("chats.recipientPlaceholder")}
               dir="auto"
               className="h-7 min-w-[150px] flex-1 bg-transparent text-sm outline-none"
             />
@@ -1123,7 +1129,7 @@ function ComposeOverlay({
           {recipients.length >= 2 && (
             <div className="mt-1.5 flex items-center gap-1 text-[11px]" style={{ color: "var(--muted)" }}>
               <Users className="h-3.5 w-3.5 shrink-0" />
-              קבוצה · {recipients.length} משתתפים — כולם יראו זה את זה בנמענים
+              {t("chats.groupRecipientsHint", { count: recipients.length })}
             </div>
           )}
         </div>
@@ -1156,7 +1162,7 @@ function ComposeOverlay({
         <input
           value={subject}
           onChange={(e) => setSubject(e.target.value)}
-          placeholder={groupish ? "שם הקבוצה / נושא" : "נושא"}
+          placeholder={groupish ? t("chats.subjectGroupPlaceholder") : t("chats.subjectPlaceholder")}
           dir="auto"
           className="w-full bg-transparent px-3 py-2.5 text-sm outline-none"
           style={{ borderBottom: "1px solid var(--border)" }}
@@ -1166,7 +1172,7 @@ function ComposeOverlay({
         <textarea
           value={body}
           onChange={(e) => setBody(e.target.value)}
-          placeholder="כתוב הודעה…"
+          placeholder={t("chats.bodyPlaceholder")}
           dir="auto"
           className="min-h-[180px] w-full resize-none bg-transparent px-3 py-3 text-sm outline-none"
         />

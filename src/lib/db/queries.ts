@@ -190,8 +190,13 @@ export function getContact(accountId: string, contactId: string): ContactRow | u
 
 // ── Avatar cache (the 🟡 contact-photo layer; not account-scoped) ─────────────
 
-const AVATAR_TTL_OK_MS = 30 * 24 * 60 * 60 * 1000; // re-check a found photo monthly
-const AVATAR_TTL_NONE_MS = 7 * 24 * 60 * 60 * 1000; // re-probe a miss weekly
+const AVATAR_TTL_OK_MS = 30 * 24 * 60 * 60 * 1000; // personal photos: re-check monthly
+const AVATAR_TTL_LOGO_MS = 7 * 24 * 60 * 60 * 1000; // brand logos: weekly, so a refreshed logo isn't stuck stale
+const AVATAR_TTL_NONE_MS = 7 * 24 * 60 * 60 * 1000; // misses: re-probe weekly
+
+// Domain-level (brand) sources change more often than a person's photo, so they
+// expire sooner — a rebranded company logo shouldn't linger for a month.
+const LOGO_SOURCES = new Set(["bimi", "brandfetch", "favicon"]);
 
 /** A cached photo for `email`, or undefined if absent OR past its TTL (so the
  *  caller knows to re-resolve). A 'none' row that's still fresh IS returned — it
@@ -201,7 +206,12 @@ export function getFreshAvatar(email: string): AvatarCacheRow | undefined {
     .prepare(`SELECT * FROM avatar_cache WHERE email = ?`)
     .get(normalizeEmail(email)) as AvatarCacheRow | undefined;
   if (!row) return undefined;
-  const ttl = row.source === "none" ? AVATAR_TTL_NONE_MS : AVATAR_TTL_OK_MS;
+  const ttl =
+    row.source === "none"
+      ? AVATAR_TTL_NONE_MS
+      : LOGO_SOURCES.has(row.source)
+        ? AVATAR_TTL_LOGO_MS
+        : AVATAR_TTL_OK_MS;
   return Date.now() - row.fetched_at > ttl ? undefined : row;
 }
 
