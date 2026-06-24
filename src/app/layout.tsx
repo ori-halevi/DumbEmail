@@ -39,7 +39,7 @@ export const metadata: Metadata = {
   description: "המייל שלך כמו צ'אט — שיחות לפי איש קשר.",
   applicationName: "DumbEmail",
   appleWebApp: { capable: true, title: "DumbEmail", statusBarStyle: "default" },
-  icons: { icon: "/icon.svg", apple: "/icons/apple-touch-icon.png" },
+  icons: { icon: "/icon.svg?v=2", apple: "/icons/apple-touch-icon.png?v=2" },
 };
 
 export const viewport: Viewport = {

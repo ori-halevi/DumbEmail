@@ -117,7 +117,7 @@ function LoginForm() {
         )}
         <div className="mb-6 flex flex-col items-center text-center">
           <img
-            src="/icon.svg"
+            src="/icon.svg?v=2"
             alt="DumbEmail"
             className="mb-3 h-16 w-16 rounded-2xl"
           />

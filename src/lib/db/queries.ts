@@ -359,11 +359,15 @@ export function upsertThread(
   return row.id;
 }
 
+// A contact's own conversations are its *direct* (1:1) threads only. A thread
+// that grew into a group (is_group = 1) lives in the Groups tab, not under the
+// contact who happens to be its owner — its contact_id never moves, so without
+// this filter a converted (or freshly-composed) group would leak back in here.
 export function listThreadsByContact(accountId: string, contactId: string): ThreadRow[] {
   return db
     .prepare(
       `SELECT * FROM threads
-        WHERE account_id = ? AND contact_id = ?
+        WHERE account_id = ? AND contact_id = ? AND is_group = 0
         ORDER BY (last_message_at IS NULL), last_message_at DESC`,
     )
     .all(accountId, contactId) as ThreadRow[];

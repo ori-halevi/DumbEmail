@@ -7,7 +7,7 @@
 const CACHE = "dumbemail-v4"; // offline shell + immutable static assets
 const PAGE_CACHE = "dumbemail-pages-v4"; // navigated page shells (LRU-capped)
 const PAGE_MAX = 60; // cap so browsing many threads can't bloat storage
-const SHELL = ["/offline.html", "/icon.svg", "/icons/icon-192.png"];
+const SHELL = ["/offline.html", "/icon.svg?v=2", "/icons/icon-192.png?v=2"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(

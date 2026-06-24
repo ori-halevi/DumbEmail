@@ -654,6 +654,26 @@ export function ChatScreen({
     return map;
   }, [messages, thread]);
 
+  // Per-message recipient deltas, measured against the conversation's *cumulative*
+  // cast (everyone seen so far), not the previous message. Email has no leave/join
+  // event — the cast only grows, and each message simply has its own audience. So:
+  //  · joined   = a first-ever appearance (re-including someone after a whisper is
+  //               NOT a join, which the old previous-message diff got wrong).
+  //  · excluded = people already in the conversation who were left off THIS message
+  //               — an honest "partial send", replacing the false "X was removed".
+  //  · received = who could actually see this message (its To/Cc + sender, less us).
+  const castMeta = useMemo(() => {
+    const selfLc = accountEmail.toLowerCase();
+    const seen = new Set<string>();
+    return visibleMessages.map((m, i) => {
+      const cast = castOf(m, selfLc);
+      const joined = i === 0 ? [] : [...cast].filter((a) => !seen.has(a));
+      const excluded = [...seen].filter((a) => !cast.has(a));
+      for (const a of cast) seen.add(a);
+      return { joined, excluded, received: [...cast] };
+    });
+  }, [visibleMessages, accountEmail]);
+
   // BCC heuristic: we received mail that doesn't list us in To/Cc → we're a
   // hidden recipient, and a reply-all would expose us. Channels/bots are skipped
   // (mailing lists legitimately don't address you by name).
@@ -1191,15 +1211,11 @@ export function ChatScreen({
                 !!prev &&
                 !!m.subject?.trim() &&
                 normalizeSubject(prev.subject) !== normalizeSubject(m.subject);
-              // Diff this message's cast (everyone but us) against the previous
-              // one, so recipient additions/removals surface as system lines —
-              // email's invisible recipient changes, made legible.
-              const selfLc = accountEmail.toLowerCase();
-              const cast = castOf(m, selfLc);
-              const prevCast = prev ? castOf(prev, selfLc) : null;
-              const joined = prevCast ? [...cast].filter((x) => !prevCast.has(x)) : [];
-              const left = prevCast ? [...prevCast].filter((x) => !cast.has(x)) : [];
+              // Recipient deltas vs the cumulative cast (see castMeta): a genuine
+              // first-time join, and who (if anyone) was left off this message.
+              const { joined, excluded, received } = castMeta[i];
               const castLabel = (e: string) => firstName(castNames.get(e) ?? e);
+              const nameOf = (a: string) => castNames.get(a) ?? displayNameFor(null, a);
               return (
                 <div
                   key={m.id}
@@ -1215,9 +1231,6 @@ export function ChatScreen({
                   {subjectChanged && <SystemBubble text={`הנושא שונה: ${m.subject!.trim()}`} />}
                   {joined.map((e) => (
                     <SystemBubble key={`+${e}-${m.id}`} text={`➕ ${castLabel(e)} צורף/ה לשיחה`} />
-                  ))}
-                  {left.map((e) => (
-                    <SystemBubble key={`-${e}-${m.id}`} text={`➖ ${castLabel(e)} הוסר/ה מהשיחה`} />
                   ))}
                   <Bubble
                     message={m}
@@ -1235,6 +1248,14 @@ export function ChatScreen({
                     onToggleSelect={() => toggleSelect(m.id)}
                     onEnterSelect={() => enterSelect(m.id)}
                   />
+                  {excluded.length > 0 && (
+                    <ExcludedRecipientsChip
+                      out={m.direction === "out"}
+                      excluded={excluded}
+                      received={received}
+                      nameOf={nameOf}
+                    />
+                  )}
                 </div>
               );
             })}
@@ -1634,6 +1655,16 @@ function RecipientBar({
   onAdd: () => void;
   onReset: () => void;
 }) {
+  // The bar's job is letting you DROP recipients, not browse the full roster —
+  // that lives in the group profile (tap the header). So we cap the chips to
+  // about two lines and fold the rest into a "+N" pill; tapping it expands into
+  // a bounded, scrollable list, so even a huge group can't grow the bar forever.
+  const [expanded, setExpanded] = useState(false);
+  const MAX_COLLAPSED = 6;
+  const collapsed = !expanded && recipients.length > MAX_COLLAPSED + 1;
+  const visible = collapsed ? recipients.slice(0, MAX_COLLAPSED) : recipients;
+  const hidden = recipients.length - visible.length;
+
   return (
     <div
       className="mx-3 mt-2 flex flex-wrap items-center gap-1.5 rounded-lg px-2 py-1.5"
@@ -1645,6 +1676,9 @@ function RecipientBar({
         userSelect: "none",
         WebkitUserSelect: "none",
         WebkitTouchCallout: "none",
+        // Expanded, a large group stays bounded — it scrolls instead of pushing
+        // the composer off-screen.
+        ...(expanded ? { maxHeight: "8.5rem", overflowY: "auto" } : {}),
       }}
     >
       <span className="text-[11px] font-medium" style={{ color: "var(--muted)" }}>
@@ -1655,7 +1689,7 @@ function RecipientBar({
           הוסף לפחות נמען אחד
         </span>
       )}
-      {recipients.map((r, i) => (
+      {visible.map((r, i) => (
         <span
           key={r.address ?? i}
           className="flex items-center gap-1 rounded-full px-2 py-0.5 text-[12px]"
@@ -1670,6 +1704,26 @@ function RecipientBar({
           </button>
         </span>
       ))}
+      {collapsed && (
+        <button
+          onClick={() => setExpanded(true)}
+          dir="ltr"
+          className="rounded-full px-2 py-0.5 text-[12px] font-medium"
+          style={{ background: "var(--chat-header)", color: "var(--accent)" }}
+          aria-label={`הצג עוד ${hidden} נמענים`}
+        >
+          +{hidden}
+        </button>
+      )}
+      {expanded && recipients.length > MAX_COLLAPSED + 1 && (
+        <button
+          onClick={() => setExpanded(false)}
+          className="text-[11px] underline"
+          style={{ color: "var(--muted)" }}
+        >
+          הצג פחות
+        </button>
+      )}
       <button
         onClick={onAdd}
         className="flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[12px] font-medium"
@@ -2021,6 +2075,125 @@ function SystemBubble({ text }: { text: string }) {
       >
         {text}
       </span>
+    </div>
+  );
+}
+
+// A single compact marker on a partial send — one chip regardless of how many
+// were left off, so it never clutters even when most of a large group was
+// excluded. Tapping opens the full who-got-it / who-didn't sheet. This replaces
+// the old (and untrue) "X was removed from the conversation" line: nobody left —
+// this one message simply went to a subset of the cast.
+function ExcludedRecipientsChip({
+  out,
+  excluded,
+  received,
+  nameOf,
+}: {
+  out: boolean;
+  excluded: string[];
+  received: string[];
+  nameOf: (addr: string) => string;
+}) {
+  const [open, setOpen] = useState(false);
+  const label =
+    excluded.length === 1
+      ? `לא נשלח אל ${firstName(nameOf(excluded[0]))}`
+      : `לא נשלח אל ${excluded.length} משתתפים`;
+  return (
+    <div className={`mt-0.5 flex ${out ? "justify-end" : "justify-start"}`}>
+      <button
+        onClick={() => setOpen(true)}
+        className="flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] active:scale-95"
+        style={{
+          background: "var(--chat-panel)",
+          color: "var(--muted)",
+          border: "1px solid var(--border)",
+        }}
+        title="נשלח לחלק מהמשתתפים בלבד — הצג פירוט"
+      >
+        <EyeOff className="h-3 w-3" />
+        <span dir="auto">{label}</span>
+      </button>
+      {open && (
+        <MessageRecipientsSheet
+          received={received}
+          excluded={excluded}
+          nameOf={nameOf}
+          onClose={() => setOpen(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+// Who could actually see one message vs who was left off it — the honest detail
+// behind a partial-send chip, surfaced on demand so the timeline stays clean.
+// Pure reflection of the message's To/Cc; no fabricated membership.
+function MessageRecipientsSheet({
+  received,
+  excluded,
+  nameOf,
+  onClose,
+}: {
+  received: string[];
+  excluded: string[];
+  nameOf: (addr: string) => string;
+  onClose: () => void;
+}) {
+  useOnEscape(onClose);
+  useBackClose(onClose);
+  return (
+    <div
+      className="fixed inset-0 z-50 flex flex-col"
+      style={{ background: "rgba(0,0,0,0.4)" }}
+      onClick={onClose}
+    >
+      <div
+        className="scroll-area mt-auto max-h-[85%] overflow-y-auto rounded-t-2xl"
+        style={{ background: "var(--chat-panel)" }}
+        onClick={(e) => e.stopPropagation()}
+        dir="rtl"
+      >
+        <div
+          className="sticky top-0 flex items-center justify-between px-4 py-3"
+          style={{ background: "var(--chat-header)", borderBottom: "1px solid var(--border)" }}
+        >
+          <span className="font-semibold">נמעני ההודעה</span>
+          <button onClick={onClose} aria-label="סגירה">
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        <div className="px-4 py-3">
+          {received.length > 0 && (
+            <>
+              <div
+                className="mb-1 flex items-center gap-1.5 text-xs font-semibold"
+                style={{ color: "var(--muted)" }}
+              >
+                <Check className="h-3.5 w-3.5" /> קיבלו ({received.length})
+              </div>
+              <ul className="mb-4">
+                {received.map((a) => (
+                  <PersonRow key={a} name={nameOf(a)} email={a} />
+                ))}
+              </ul>
+            </>
+          )}
+          <div
+            className="mb-1 flex items-center gap-1.5 text-xs font-semibold"
+            style={{ color: "var(--muted)" }}
+          >
+            <EyeOff className="h-3.5 w-3.5" /> לא נכללו בהודעה זו ({excluded.length})
+          </div>
+          <ul>
+            {excluded.map((a) => (
+              <PersonRow key={a} name={nameOf(a)} email={a} />
+            ))}
+          </ul>
+        </div>
+      </div>
     </div>
   );
 }
