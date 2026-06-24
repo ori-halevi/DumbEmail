@@ -116,12 +116,11 @@ function LoginForm() {
           </button>
         )}
         <div className="mb-6 flex flex-col items-center text-center">
-          <div
-            className="mb-3 flex h-16 w-16 items-center justify-center rounded-2xl"
-            style={{ background: "var(--accent)" }}
-          >
-            <Mail className="h-9 w-9 text-white" />
-          </div>
+          <img
+            src="/icon.svg"
+            alt="DumbEmail"
+            className="mb-3 h-16 w-16 rounded-2xl"
+          />
           <h1 className="text-2xl font-bold">
             {adding ? t("login.addTitle") : "DumbEmail"}
           </h1>
