@@ -8,6 +8,16 @@ export interface AccountDTO {
   status: string;
 }
 
+/** One of the user's logged-in accounts, for the multi-account switcher in the
+ *  profile menu. Carries the id (to switch to it) and an unread badge. */
+export interface SessionAccountDTO {
+  id: string;
+  email: string;
+  displayName: string | null;
+  status: string;
+  unreadCount: number;
+}
+
 /** One account row for the admin dashboard (no secrets) — with cached-data
  *  counts used across the Users / Storage / Activity tabs. */
 export interface AdminAccountDTO {
@@ -80,6 +90,21 @@ export interface ThreadDTO {
 export interface AddressDTO {
   name: string | null;
   address: string | null;
+}
+
+/** A URL shared in a conversation with a contact — for the contact profile. */
+export interface SharedLinkDTO {
+  url: string;
+  messageId: string;
+  threadId: string;
+  date: number;
+}
+
+/** Aggregated "classic contact info" — groups in common + shared links. Media is
+ *  fetched separately via the media endpoint. */
+export interface ContactProfileDTO {
+  groups: GroupThreadDTO[];
+  links: SharedLinkDTO[];
 }
 
 export interface AttachmentDTO {
@@ -169,6 +194,10 @@ export interface MessageDTO {
   tracking: TrackingDTO | null;
   // A detected payment total from a receipt (formatted string, e.g. "$24.90").
   amount: string | null;
+  // Client-only: an optimistically-rendered outgoing bubble that the server
+  // hasn't confirmed yet ("sending") or that failed to send ("failed"). Never
+  // set by the server serializer — present only on locally-created rows.
+  sendState?: "sending" | "failed";
 }
 
 export interface TrackingDTO {

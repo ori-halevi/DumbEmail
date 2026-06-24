@@ -13,5 +13,5 @@ export default async function ContactThreadsPage({
   const account = await getSessionAccount();
   if (!account) redirect("/login");
   const { contactId } = await params;
-  return <ThreadsScreen contactId={contactId} />;
+  return <ThreadsScreen contactId={contactId} accountEmail={account.email} />;
 }

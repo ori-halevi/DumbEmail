@@ -23,6 +23,7 @@ import {
   deleteMessageById,
   getMessagesInRange,
   getMessagesMissingBody,
+  listMailboxUids,
   getPendingSentMessages,
   getMessage,
   getSyncState,
@@ -473,6 +474,74 @@ export async function backfillAccount(
 }
 
 /**
+ * Server-side mailbox search: run an IMAP SEARCH across subject/from/to/body for
+ * `query`, then ingest the freshest matches not already cached — so messages that
+ * were never synced become real, openable rows in the local cache. Paging is
+ * free: already-imported UIDs are skipped, so a repeat call pulls the next older
+ * batch. `max` bounds how many to import per call; `more` says matches remain.
+ */
+export async function searchAndImport(
+  account: AccountRow,
+  query: string,
+  max = 40,
+): Promise<{ imported: number; more: boolean }> {
+  const q = query.trim();
+  if (q.length < 2) return { imported: 0, more: false };
+  return withAccountLock(account.id, async () => {
+    let client: ImapFlow | undefined;
+    const touched: Touched = { contacts: new Set(), threads: new Set(), inserted: 0 };
+    let imported = 0;
+    let more = false;
+    try {
+      client = await connectForAccount(account);
+      const mailboxes = await pickSyncMailboxes(client, account.imap_host);
+      for (const mailbox of mailboxes) {
+        if (imported >= max) {
+          more = true;
+          break;
+        }
+        const lock = await client.getMailboxLock(mailbox);
+        try {
+          const mb = client.mailbox;
+          if (!mb || mb.exists === 0) continue;
+          let uids: number[] = [];
+          try {
+            uids =
+              (await client.search(
+                { or: [{ subject: q }, { from: q }, { to: q }, { body: q }] },
+                { uid: true },
+              )) || [];
+          } catch {
+            // Some servers reject a full-text BODY search — drop it and retry.
+            uids =
+              (await client.search(
+                { or: [{ subject: q }, { from: q }, { to: q }] },
+                { uid: true },
+              )) || [];
+          }
+          if (!uids.length) continue;
+          const known = new Set(listMailboxUids(account.id, mailbox));
+          const fresh = uids.filter((u) => !known.has(u)).sort((a, b) => b - a);
+          if (!fresh.length) continue;
+          const take = fresh.slice(0, max - imported);
+          if (fresh.length > take.length) more = true;
+          await fetchRange(client, account, mailbox, take.join(","), true, touched);
+          imported += take.length;
+        } finally {
+          lock.release();
+        }
+      }
+      recompute(touched);
+      // Report rows actually inserted (cross-mailbox Message-ID dedup may drop a
+      // few fetched ones), while paging above stays keyed off what we fetched.
+      return { imported: touched.inserted, more };
+    } finally {
+      if (client) await client.logout().catch(() => {});
+    }
+  });
+}
+
+/**
  * Toggle a message's star/flag: update the cache immediately and, for a
  * server-backed message, propagate \Flagged to IMAP (best-effort).
  */
@@ -506,6 +575,58 @@ export async function setMessageFlag(
       // Non-fatal: the local flag is already set; the next reconcile may diverge.
     }
   }
+}
+
+// Where "delete for me" sends a message: the mailbox's Trash, found by IMAP
+// special-use (\Trash) with name-based fallbacks (Gmail's "[Gmail]/Trash", etc).
+async function findTrashMailbox(client: ImapFlow): Promise<string | null> {
+  const list = await client.list();
+  const special = list.find((m) => m.specialUse === "\\Trash")?.path;
+  if (special) return special;
+  return list.find((m) => /trash|bin|deleted/i.test(m.path))?.path ?? null;
+}
+
+/**
+ * "Delete for me": remove a message from the user's OWN mailbox. We move it to
+ * Trash (recoverable) when the server exposes one, else fall back to a hard
+ * \Deleted + expunge. The recipient's copy is untouched — email can't retract a
+ * delivered message, so this never pretends to delete it for everyone.
+ *
+ * The server-side move runs BEFORE we drop the local row (unlike the flag path):
+ * if it failed and we'd dropped it anyway, the next reconcile would just re-import
+ * the message from the server and it would reappear.
+ */
+export async function deleteMessage(account: AccountRow, messageId: string): Promise<void> {
+  const msg = getMessage(account.id, messageId);
+  if (!msg) throw new Error("הודעה לא נמצאה");
+
+  if (msg.imap_uid > 0) {
+    await withAccountLock(account.id, async () => {
+      const client = await connectForAccount(account);
+      try {
+        const trash = await findTrashMailbox(client);
+        const lock = await client.getMailboxLock(msg.mailbox);
+        try {
+          const uid = String(msg.imap_uid);
+          if (trash && trash !== msg.mailbox) {
+            await client.messageMove(uid, trash, { uid: true });
+          } else {
+            await client.messageDelete(uid, { uid: true });
+          }
+        } finally {
+          lock.release();
+        }
+      } finally {
+        await client.logout().catch(() => {});
+      }
+    });
+  }
+
+  transaction(() => {
+    deleteMessageById(msg.id);
+    recomputeThread(msg.thread_id);
+    recomputeContact(msg.contact_id);
+  });
 }
 
 /**

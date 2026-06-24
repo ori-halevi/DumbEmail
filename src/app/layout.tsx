@@ -22,6 +22,7 @@ var m=document.cookie.match(/(?:^|; )${PREFS_COOKIE}=([^;]*)/);
 var p=m?JSON.parse(decodeURIComponent(m[1])):null;
 var t=p&&p.theme; if(!t){var lt=localStorage.getItem('theme'); if(lt)t=lt;}
 if(t)d.dataset.theme=t;
+var w=p&&p.chatWallpaper; if(w)d.dataset.wallpaper=w;
 var l=p&&p.lang;
 if(!l||l==='system'){var n=(navigator.language||'').toLowerCase();l=(n.indexOf('he')===0||n.indexOf('iw')===0)?'he':(n.indexOf('en')===0?'en':(d.lang||'he'));}
 if(l){d.lang=l;d.dir=(l==='he')?'rtl':'ltr';}
@@ -68,6 +69,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
       dir={dirFor(initialLocale)}
       className={heebo.variable}
       data-theme={initialPrefs.theme}
+      data-wallpaper={initialPrefs.chatWallpaper}
     >
       <head>
         <script dangerouslySetInnerHTML={{ __html: bootScript }} />

@@ -4,6 +4,11 @@ Feature: contact photos resolved server-side, chain =
 Gravatar → Libravatar → BIMI → Brandfetch → favicon → generated gradient monogram.
 Freemail domains (gmail/outlook/…) skip the domain-level brand sources.
 
+**Already shipped:** Gravatar uses SHA-256; transient/quota (429/5xx/network) misses
+cache as `throttled` (10-min TTL) instead of poisoning a 7-day negative; the
+`/api/avatar` response uses ETag + short `max-age` revalidation (no day-long stale).
+Don't re-propose these.
+
 ## Apply / deploy
 - [ ] **Local:** restart `npm run dev` — loads `BRANDFETCH_CLIENT_ID` and runs the
       v2 cache-clear (re-resolves brand logos through the new chain).
@@ -40,3 +45,11 @@ multiplies API calls, quota use, and latency for zero benefit.
 - [ ] Optional settings toggle (`prefs_json`) to turn contact photos off.
 - [ ] Consider self-hosting unavatar (adds GitHub-photo coverage for developer
       contacts; hosted tier is only 25 req/day/IP).
+
+## Deferred — real friend photos (Google / Microsoft contacts)
+**Decision (2026-06-24): NOT starting now — saved for the future.** This is the only
+path that covers ordinary friends (their photo from *your own* contacts), but it's a
+large OAuth feature with a Google sensitive-scope / CASA verification blocker for
+multi-user. Full design, constraints, and a phased plan (start with P1 = single-user
+measurement) live in **[avatars-oauth-contacts-plan.md](./avatars-oauth-contacts-plan.md)**.
+Background research: **[the compass artifact](./compass_artifact_wf-afbe7b62-7b08-4a37-afab-26bd563ac77e_text_markdown.md)**.

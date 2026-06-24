@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useRouter } from "next/navigation";
 import {
   Loader2,
   Send,
@@ -36,6 +37,16 @@ import {
   ChevronUp,
   ChevronDown,
   SmilePlus,
+  Underline,
+  Strikethrough,
+  Eraser,
+  Sliders,
+  PenLine,
+  Maximize2,
+  AlertCircle,
+  Trash2,
+  AlertTriangle,
+  Share2,
 } from "lucide-react";
 import { api } from "@/lib/client/api";
 import type {
@@ -54,9 +65,16 @@ import { ContactTooltip } from "@/components/ContactTooltip";
 import { usePrefs } from "@/components/prefs/PrefsProvider";
 import { useCallbackRef } from "@/components/util/useCallbackRef";
 import { useOnEscape } from "@/components/util/useOnEscape";
+import { useBackClose } from "@/components/util/useBackClose";
 import { useFloating } from "@/components/util/useFloating";
-import { avatarColor, displayNameFor, normalizeSubject } from "@/lib/utils";
+import { useKeyboardViewport } from "@/components/util/useKeyboardViewport";
+import { avatarColor, displayNameFor, emailDomainSuggestions, normalizeSubject } from "@/lib/utils";
 import { formatTime, formatDaySeparator, sameDay } from "@/lib/client/format";
+import { getMessages, saveMessages } from "@/lib/client/snapshot";
+import { fontFamilyFor, activeSignatureBody, signatureToAppend } from "@/lib/prefs/prefs";
+import { EmailSourceView } from "@/components/EmailSourceView";
+import { BottomSheet, SheetRow } from "@/components/ui/BottomSheet";
+import { toReaderHtml } from "@/lib/mail/reader";
 
 // Composer palette: text colors and (lighter) highlight colors.
 const TEXT_COLORS = ["#dc2626", "#ea580c", "#16a34a", "#2563eb", "#7c3aed", "#0d9488", "#111827"];
@@ -73,7 +91,30 @@ function reactionEmoji(body: string | null): string | null {
   return /\p{Extended_Pictographic}/u.test(s) ? s : null;
 }
 
-const UNDO_MS = 5000; // window to cancel a send before it actually goes out
+// How far (px) a horizontal swipe must travel before it counts as "reply".
+const SWIPE_TRIGGER = 56;
+
+// ── Copy-to-clipboard formatting (Telegram-style transcript) ───────────────
+// One message copies as just its text; several copy as
+// "[DD/MM/YYYY HH:MM] Sender: text" blocks separated by a blank line.
+function copyStamp(ms: number): string {
+  const d = new Date(ms);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()} ${d.getHours()}:${p(d.getMinutes())}`;
+}
+function bodyForCopy(m: MessageDTO): string {
+  return (m.bodyText?.trim() || m.snippet || "").trim();
+}
+function senderForCopy(m: MessageDTO): string {
+  if (m.direction === "out") return m.fromName?.trim() || "אני";
+  return displayNameFor(m.fromName, m.fromEmail ?? "");
+}
+function buildCopyText(msgs: MessageDTO[]): string {
+  if (msgs.length === 1) return bodyForCopy(msgs[0]);
+  return msgs
+    .map((m) => `[${copyStamp(m.date)}] ${senderForCopy(m)}: ${bodyForCopy(m)}`)
+    .join("\n\n");
+}
 
 type SendPayload = {
   body: string;
@@ -94,7 +135,8 @@ export function ChatScreen({
   threadId: string;
   accountEmail: string;
 }) {
-  const { prefs } = usePrefs();
+  const { prefs, update } = usePrefs();
+  const router = useRouter();
   const [thread, setThread] = useState<ThreadDTO | null>(null);
   const [contact, setContact] = useState<ContactDTO | null>(null);
   const [messages, setMessages] = useState<MessageDTO[]>([]);
@@ -115,6 +157,13 @@ export function ChatScreen({
     files: File[];
     replyTo: MessageDTO | null;
   } | null>(null);
+  // The id of the optimistic bubble for the currently-held send, so undo can
+  // pull it back and a flush can swap it for the real (server-confirmed) row.
+  const pendingTempIdRef = useRef<string | null>(null);
+  // Payloads of failed sends, kept by their bubble id so "retry" can re-fire them.
+  const failedPayloadsRef = useRef<Map<string, SendPayload>>(new Map());
+  const [undoLeft, setUndoLeft] = useState(0);
+  const undoTickRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const editorRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -129,8 +178,48 @@ export function ChatScreen({
   const [fromAddress, setFromAddress] = useState(accountEmail);
   const [error, setError] = useState<string | null>(null);
 
+  // Telegram-style multi-select: long-press a bubble to enter, tap to add/remove.
+  // Defined up here (before useBackClose, which closes it) to avoid a TDZ.
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [forwardOpen, setForwardOpen] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const enterSelect = useCallback((id: string) => {
+    setSelectionMode(true);
+    setSelectedIds(new Set([id]));
+  }, []);
+  const toggleSelect = useCallback((id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      if (next.size === 0) setSelectionMode(false);
+      return next;
+    });
+  }, []);
+  const exitSelect = useCallback(() => {
+    setSelectionMode(false);
+    setSelectedIds(new Set());
+  }, []);
+
   const scrollRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+  // Fit the chat to the space above the keyboard so opening it doesn't pan the
+  // view (background + bubbles) off-screen — see the hook for the why.
+  const screenRef = useRef<HTMLDivElement>(null);
+  useKeyboardViewport(screenRef);
+
+  // The device Back button closes the in-chat search bar (like its own ✕) before
+  // it would ever leave the chat — mirroring the on-screen affordance.
+  useBackClose(() => {
+    setSearchOpen(false);
+    setChatQuery("");
+  }, searchOpen);
+
+  // The device Back button also leaves selection mode before exiting the chat.
+  useBackClose(exitSelect, selectionMode);
 
   function scrollToBottom(behavior: ScrollBehavior = "auto") {
     requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ behavior, block: "end" }));
@@ -153,11 +242,100 @@ export function ChatScreen({
     });
   }
 
+  // Build the optimistic bubble for a just-sent message — shown instantly with a
+  // "sending" clock, before the server confirms. It carries the same recipients
+  // (so the cast-diff lines don't spuriously fire) and the explicit reply target.
+  function buildOptimistic(
+    tempId: string,
+    bodyText: string,
+    bodyHtml: string | null,
+    replyParent: MessageDTO | null,
+    attachedCount: number,
+  ): MessageDTO {
+    return {
+      id: tempId,
+      threadId,
+      direction: "out",
+      fromEmail: fromAddress,
+      fromName: null,
+      to: recipients,
+      cc: [],
+      subject: thread?.subject ?? null,
+      date: Date.now(),
+      snippet: bodyText.slice(0, 100),
+      attachments: [],
+      bodyText,
+      bodyHtml,
+      quoted: null,
+      hasBody: true,
+      seen: true,
+      flagged: false,
+      hasAttachments: attachedCount > 0,
+      inReplyTo: replyParent?.messageId ?? null,
+      messageId: null,
+      verified: false,
+      otp: null,
+      calendar: null,
+      rsvpStatus: null,
+      tracking: null,
+      amount: null,
+      sendState: "sending",
+    };
+  }
+
+  // Swap an optimistic bubble for the real, server-confirmed row (drops the temp).
+  function settleOptimistic(tempId: string | null, message: MessageDTO) {
+    setMessages((prev) => {
+      const map = new Map<string, MessageDTO>();
+      for (const m of prev) if (m.id !== tempId) map.set(m.id, m);
+      map.set(message.id, message);
+      return [...map.values()].sort((a, b) => a.date - b.date || a.id.localeCompare(b.id));
+    });
+  }
+
+  // Mark an optimistic bubble as failed (keeps it on screen with a retry control).
+  function failOptimistic(tempId: string | null) {
+    if (!tempId) return;
+    setMessages((prev) =>
+      prev.map((m) => (m.id === tempId ? { ...m, sendState: "failed" } : m)),
+    );
+  }
+
+  // Re-fire a failed send (its payload was stashed by id when it failed).
+  function retrySend(tempId: string) {
+    const payload = failedPayloadsRef.current.get(tempId);
+    if (!payload) return;
+    setMessages((prev) =>
+      prev.map((m) => (m.id === tempId ? { ...m, sendState: "sending" } : m)),
+    );
+    api
+      .send({ threadId, contactId, ...payload })
+      .then(({ message }) => {
+        failedPayloadsRef.current.delete(tempId);
+        settleOptimistic(tempId, message);
+      })
+      .catch(() => failOptimistic(tempId));
+  }
+
   // Load cached messages instantly, then open the thread (pull bodies + mark read).
   useEffect(() => {
     let alive = true;
-    setLoading(true);
-    setMessages([]);
+    // Paint the persisted snapshot first (plain-text bubbles, zero network) so the
+    // chat opens instantly on a return visit and stays readable if the connection
+    // is down; the fetch below then replaces it with the real rows and rich bodies.
+    const snap = getMessages(accountEmail, threadId);
+    let shown = false;
+    if (snap) {
+      setThread(snap.thread);
+      setContact(snap.contact);
+      setMessages(snap.messages);
+      setLoading(false);
+      shown = true;
+      scrollToBottom();
+    } else {
+      setLoading(true);
+      setMessages([]);
+    }
     setBodiesError(false);
     (async () => {
       try {
@@ -166,7 +344,9 @@ export function ChatScreen({
         setThread(cached.thread);
         setContact(cached.contact);
         setMessages(cached.messages);
+        saveMessages(accountEmail, threadId, cached.thread, cached.contact, cached.messages);
         setLoading(false);
+        shown = true;
         scrollToBottom();
 
         const needsBodies = cached.messages.some((m) => !m.hasBody);
@@ -180,10 +360,18 @@ export function ChatScreen({
           setThread(full.thread);
           setContact(full.contact);
           setBodiesError(!!full.bodiesError);
+          // Keep the snapshot's bubbles in sync with the freshly fetched bodies.
+          saveMessages(accountEmail, threadId, full.thread, full.contact, full.messages);
           if (stick) scrollToBottom();
         }
       } catch (e) {
-        if (alive) setError(e instanceof Error ? e.message : "טעינה נכשלה");
+        // Don't throw the user to a hard error when we're simply offline (the global
+        // banner already says so) or when there's already a cached thread on screen —
+        // only surface a real failure that left us with nothing to show.
+        const offline = typeof navigator !== "undefined" && !navigator.onLine;
+        if (alive && !shown && !offline) {
+          setError(e instanceof Error ? e.message : "טעינה נכשלה");
+        }
       } finally {
         if (alive) {
           setLoading(false);
@@ -194,7 +382,7 @@ export function ChatScreen({
     return () => {
       alive = false;
     };
-  }, [threadId]);
+  }, [threadId, accountEmail]);
 
   // Retry the body/read fetch after an IMAP hiccup.
   async function retryBodies() {
@@ -252,6 +440,16 @@ export function ChatScreen({
     const t = setTimeout(() => setSyncNote(null), 3000);
     return () => clearTimeout(t);
   }, [syncNote]);
+
+  // Escape leaves selection mode (desktop).
+  useEffect(() => {
+    if (!selectionMode) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") exitSelect();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selectionMode, exitSelect]);
 
   // Restore the per-thread draft (and clear the composer when switching threads).
   useEffect(() => {
@@ -383,6 +581,61 @@ export function ChatScreen({
     }
   }
 
+  // ── Selection-mode actions (operate on one or more selected messages) ──────
+  const selectedMessages = useMemo(
+    () => visibleMessages.filter((m) => selectedIds.has(m.id)),
+    [visibleMessages, selectedIds],
+  );
+
+  async function copySelected() {
+    if (selectedMessages.length === 0) return;
+    try {
+      await navigator.clipboard.writeText(buildCopyText(selectedMessages));
+      setSyncNote(
+        selectedMessages.length > 1
+          ? `${selectedMessages.length} הודעות הועתקו`
+          : "ההודעה הועתקה",
+      );
+    } catch {
+      setError("ההעתקה נכשלה");
+    }
+    exitSelect();
+  }
+
+  function replySelected() {
+    if (selectedMessages.length === 1) setReplyTo(selectedMessages[0]);
+    exitSelect();
+  }
+
+  // Toggle stars as a group: if all are already starred, unstar them all;
+  // otherwise star the ones that aren't.
+  function starSelected() {
+    const msgs = selectedMessages;
+    if (msgs.length === 0) return;
+    const allFlagged = msgs.every((m) => m.flagged);
+    for (const m of msgs) {
+      if (allFlagged ? m.flagged : !m.flagged) void toggleFlag(m);
+    }
+    exitSelect();
+  }
+
+  // "Delete for me" — drop the selected messages from the timeline optimistically,
+  // then move each to the server-side Trash. A failure re-pulls to reconverge.
+  async function deleteSelected() {
+    const ids = [...selectedIds];
+    if (ids.length === 0) return;
+    setDeleting(true);
+    setMessages((prev) => prev.filter((m) => !selectedIds.has(m.id)));
+    const results = await Promise.allSettled(ids.map((id) => api.deleteMessage(id)));
+    setDeleting(false);
+    setConfirmDelete(false);
+    exitSelect();
+    if (results.some((r) => r.status === "rejected")) {
+      setError("חלק מההודעות לא נמחקו");
+      void refresh(false);
+    }
+  }
+
   // Display-name lookup for everyone who's appeared on the thread — used to label
   // the cast-change system lines.
   const castNames = useMemo(() => {
@@ -469,16 +722,60 @@ export function ChatScreen({
     setComposerEmpty((editorRef.current?.innerText ?? "").trim().length === 0);
   }
 
+  // Insert the active signature at the cursor (advanced-mode button).
+  function insertSignature() {
+    const sig = activeSignatureBody(prefs);
+    if (!sig) return;
+    editorRef.current?.focus();
+    document.execCommand("insertText", false, `\n\n${sig}`);
+    setComposerEmpty((editorRef.current?.innerText ?? "").trim().length === 0);
+    scheduleDraftSave();
+  }
+
+  // Default text styling chosen in Settings — applied to the live editor.
+  function composerStyle(): React.CSSProperties {
+    const s: React.CSSProperties = {};
+    const ff = fontFamilyFor(prefs.composeFont);
+    if (ff) s.fontFamily = ff;
+    if (prefs.composeSize) s.fontSize = `${prefs.composeSize}px`;
+    if (prefs.composeColor) s.color = prefs.composeColor;
+    return s;
+  }
+
+  function escapeHtml(s: string): string {
+    return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+
+  // Carry the default styling + signature into the HTML the recipient receives.
+  function buildSendHtml(innerHtml: string, sig: string): string {
+    let h = innerHtml;
+    if (sig) h = `${h}<br><br>${escapeHtml(sig).replace(/\n/g, "<br>")}`;
+    const parts: string[] = [];
+    const ff = fontFamilyFor(prefs.composeFont);
+    if (ff) parts.push(`font-family:${ff}`);
+    if (prefs.composeSize) parts.push(`font-size:${prefs.composeSize}px`);
+    if (prefs.composeColor) parts.push(`color:${prefs.composeColor}`);
+    return parts.length ? `<div style="${parts.join(";")}">${h}</div>` : h;
+  }
+
   // Actually send a held message. `silent` (on unmount) sends without touching
   // state — the message still lands and shows up on the next sync.
   function flushPendingNow(silent = false) {
     const payload = pendingPayloadRef.current;
     if (!payload) return;
+    // Capture the held bubble's id locally so concurrent flushes (a previous
+    // send being flushed as a new one is queued) each settle their own row.
+    const tempId = pendingTempIdRef.current;
     pendingPayloadRef.current = null;
     pendingRestoreRef.current = null;
+    pendingTempIdRef.current = null;
     if (pendingTimerRef.current) {
       clearTimeout(pendingTimerRef.current);
       pendingTimerRef.current = null;
+    }
+    if (undoTickRef.current) {
+      clearInterval(undoTickRef.current);
+      undoTickRef.current = null;
     }
     const promise = api.send({ threadId, contactId, ...payload });
     if (silent) {
@@ -486,10 +783,15 @@ export function ChatScreen({
       return;
     }
     setPendingUndo(false);
+    setUndoLeft(0);
     setRecipientsDirty(false);
     promise
-      .then(({ message }) => mergeIn([message]))
-      .catch((e) => setError(e instanceof Error ? e.message : "השליחה נכשלה"));
+      .then(({ message }) => settleOptimistic(tempId, message))
+      .catch(() => {
+        // Surface the failure on the bubble itself (with a retry), not a banner.
+        if (tempId) failedPayloadsRef.current.set(tempId, payload);
+        failOptimistic(tempId);
+      });
   }
 
   // Cancel a held send and restore the composer to what it was.
@@ -498,15 +800,27 @@ export function ChatScreen({
       clearTimeout(pendingTimerRef.current);
       pendingTimerRef.current = null;
     }
+    if (undoTickRef.current) {
+      clearInterval(undoTickRef.current);
+      undoTickRef.current = null;
+    }
+    setUndoLeft(0);
     const restore = pendingRestoreRef.current;
+    // Pull the optimistic bubble back out of the timeline.
+    const tempId = pendingTempIdRef.current;
+    if (tempId) setMessages((prev) => prev.filter((m) => m.id !== tempId));
     pendingPayloadRef.current = null;
     pendingRestoreRef.current = null;
+    pendingTempIdRef.current = null;
     setPendingUndo(false);
     if (restore && editorRef.current) {
       editorRef.current.innerHTML = restore.html;
       setComposerEmpty((editorRef.current.innerText ?? "").trim().length === 0);
       setFiles(restore.files);
       setReplyTo(restore.replyTo);
+      // Put the caret back in the restored text so the keyboard stays open and
+      // you can keep editing the message you just pulled back.
+      editorRef.current.focus();
     }
   }
 
@@ -525,10 +839,16 @@ export function ChatScreen({
     // Hold the send briefly so it can be undone (Gmail-style). If a previous
     // send is still in its undo window, flush it first so nothing is lost.
     flushPendingNow();
+    // Append the signature (when the mode says to) and carry the default text
+    // styling into the HTML so the recipient sees the same.
+    const sig = signatureToAppend(prefs, false);
+    const bodyText = sig ? (text ? `${text}\n\n${sig}` : sig) : text;
+    const sendBody = bodyText || files.map((f) => f.name).join(", ");
+    const sendHtml = text || sig ? buildSendHtml(text ? html : "", sig) : null;
     pendingPayloadRef.current = {
       // The text part must be non-empty; fall back to the filenames.
-      body: text || files.map((f) => f.name).join(", "),
-      bodyHtml: text ? html : null,
+      body: sendBody,
+      bodyHtml: sendHtml,
       replyToMessageId: replyTo?.messageId ?? null,
       // Override the cast only when the user edited recipients; otherwise the
       // server computes the usual reply-all set.
@@ -540,14 +860,34 @@ export function ChatScreen({
       files: files.length ? files : undefined,
     };
     pendingRestoreRef.current = { html, files: [...files], replyTo };
+    // Show the message in the timeline immediately (optimistic), with a "sending"
+    // clock until the server confirms — undo/flush/error all track it by this id.
+    const tempId = `pending:${crypto.randomUUID()}`;
+    pendingTempIdRef.current = tempId;
+    mergeIn([buildOptimistic(tempId, sendBody, sendHtml, replyTo, files.length)]);
     el.innerHTML = "";
+    // Keep the editor focused (caret back in the now-empty box) so the keyboard
+    // doesn't dismiss — you can fire off the next message without re-tapping.
+    el.focus();
     if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
     api.deleteDraft(threadId).catch(() => {});
     setComposerEmpty(true);
     setFiles([]);
     setReplyTo(null);
+    // You just sent — always ride the timeline down to your new bubble.
+    scrollToBottom("smooth");
+    // Hold for the configured undo window, or send immediately when undo-send is off.
+    const undoMs = prefs.undoSend ? prefs.undoSendSeconds * 1000 : 0;
+    if (undoMs <= 0) {
+      flushPendingNow();
+      return;
+    }
     setPendingUndo(true);
-    pendingTimerRef.current = setTimeout(() => flushPendingNow(), UNDO_MS);
+    setUndoLeft(prefs.undoSendSeconds);
+    undoTickRef.current = setInterval(() => {
+      setUndoLeft((n) => (n > 1 ? n - 1 : 0));
+    }, 1000);
+    pendingTimerRef.current = setTimeout(() => flushPendingNow(), undoMs);
   }
 
   function pickFiles(list: FileList | null) {
@@ -615,15 +955,19 @@ export function ChatScreen({
     setRecipientsDirty(true);
   }
   function addRecipient() {
-    const entered = window.prompt("הוסף נמען לשיחה (כתובת אימייל):", "");
-    const email = entered?.trim().toLowerCase();
-    if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return;
+    setAddOpen(true);
+  }
+  // Fold a picked contact / typed address into the cast for the next send.
+  function commitRecipient(address: string, name: string | null) {
+    const email = address.trim().toLowerCase();
+    if (!email) return;
     setRecipients((prev) =>
       prev.some((r) => (r.address ?? "").toLowerCase() === email)
         ? prev
-        : [...prev, { address: email, name: null }],
+        : [...prev, { address: email, name }],
     );
     setRecipientsDirty(true);
+    setAddOpen(false);
   }
   function resetRecipients() {
     setRecipients(participants);
@@ -651,7 +995,23 @@ export function ChatScreen({
         : thread?.subject?.trim() || contact?.email;
 
   return (
-    <div className="app-screen mx-auto flex max-w-2xl flex-col" style={{ background: "var(--chat-bg)" }}>
+    <div
+      ref={screenRef}
+      className="app-screen chat-wallpaper mx-auto flex max-w-2xl flex-col"
+      style={{ backgroundColor: "var(--chat-bg)" }}
+    >
+      {selectionMode ? (
+        <SelectionBar
+          count={selectedIds.size}
+          canReply={selectedIds.size === 1}
+          onCancel={exitSelect}
+          onCopy={() => void copySelected()}
+          onReply={replySelected}
+          onStar={starSelected}
+          onForward={() => setForwardOpen(true)}
+          onDelete={() => setConfirmDelete(true)}
+        />
+      ) : (
       <Header
         back
         backHref={`/chats/${contactId}`}
@@ -697,6 +1057,7 @@ export function ChatScreen({
           </>
         }
       />
+      )}
 
       {searchOpen && (
         <div
@@ -753,6 +1114,37 @@ export function ChatScreen({
         />
       )}
 
+      {confirmDelete && (
+        <DeleteConfirm
+          count={selectedIds.size}
+          busy={deleting}
+          onCancel={() => setConfirmDelete(false)}
+          onConfirm={() => void deleteSelected()}
+        />
+      )}
+
+      {forwardOpen && (
+        <ForwardSheet
+          messageIds={[...selectedIds]}
+          onClose={() => setForwardOpen(false)}
+          onDone={(dest) => {
+            setForwardOpen(false);
+            exitSelect();
+            // Open the target conversation; the device Back returns to this one.
+            router.push(`/chats/${dest.contactId}/${dest.threadId}`);
+          }}
+        />
+      )}
+
+      {addOpen && (
+        <AddRecipientSheet
+          accountEmail={accountEmail}
+          existing={recipients}
+          onClose={() => setAddOpen(false)}
+          onPick={commitRecipient}
+        />
+      )}
+
       {syncNote && (
         <div
           className="flex items-center justify-center py-1 text-center text-xs"
@@ -762,22 +1154,31 @@ export function ChatScreen({
         </div>
       )}
 
-      {/* Messages */}
+      {/* Messages — bottom-aligned (mt-auto) so a short thread sits just above the
+          composer, like a real chat, and stays put when the keyboard opens. */}
       <div
         ref={scrollRef}
-        className="scroll-area flex-1 overflow-y-auto px-3 py-3"
-        style={{ backgroundImage: "var(--wallpaper)" }}
+        className="scroll-area flex flex-1 flex-col overflow-y-auto px-3 py-3"
       >
         {loading ? (
           <div className="flex h-full items-center justify-center" style={{ color: "var(--muted)" }}>
             <Loader2 className="h-8 w-8 animate-spin" />
           </div>
         ) : (
-          <div className="mx-auto flex max-w-xl flex-col gap-1.5">
+          <div className="mx-auto mt-auto flex w-full max-w-xl flex-col gap-1.5">
             {visibleMessages.map((m, i) => {
               const prev = visibleMessages[i - 1];
               const showDay = !prev || !sameDay(prev.date, m.date);
-              const parent = m.inReplyTo ? byMessageId.get(m.inReplyTo) : undefined;
+              // Resolve the in-reply-to target, but only *quote* it when it's an
+              // earlier message — not the bubble right above. Every mail carries
+              // an In-Reply-To header for threading (we set it to the last message
+              // even on a plain send, so providers keep it in the conversation);
+              // rendering that as a Telegram-style reply quote would make every
+              // ordinary message look like an explicit reply to the one above it.
+              // A reply that jumps *back* to an older message is the meaningful one.
+              const replyParent = m.inReplyTo ? byMessageId.get(m.inReplyTo) : undefined;
+              const parent =
+                replyParent && replyParent.id !== prev?.id ? replyParent : undefined;
               // In a group, label an incoming bubble with its sender — but only
               // on the first of a run from that person (WhatsApp-style).
               const showSender =
@@ -803,6 +1204,7 @@ export function ChatScreen({
                 <div
                   key={m.id}
                   data-mid={m.id}
+                  className="bubble-enter"
                   style={
                     chatQuery && matches[matchIdx] === m.id
                       ? { borderRadius: 10, outline: "2px solid var(--accent)" }
@@ -827,6 +1229,11 @@ export function ChatScreen({
                     onRsvp={(status) => respondRsvp(m, status)}
                     reactions={reactionsByParent.get(m.id)}
                     onReact={(emoji) => react(m, emoji)}
+                    onRetry={() => retrySend(m.id)}
+                    selectionMode={selectionMode}
+                    selected={selectedIds.has(m.id)}
+                    onToggleSelect={() => toggleSelect(m.id)}
+                    onEnterSelect={() => enterSelect(m.id)}
                   />
                 </div>
               );
@@ -859,6 +1266,30 @@ export function ChatScreen({
         </div>
       )}
 
+      {/* Recipient editor — whisper to a subset / loop someone in / drop someone.
+          A compact "loop in" affordance for an unedited 1:1, the full bar else.
+          Kept above the reply/undo bars so "to"/attach is always the topmost panel. */}
+      {!isGroup && !recipientsDirty ? (
+        <button
+          onClick={addRecipient}
+          className="mx-3 mt-2 flex items-center gap-1.5 self-start rounded-full px-2.5 py-1 text-[11px] font-medium"
+          style={{ background: "var(--chat-panel)", border: "1px solid var(--border)", color: "var(--muted)" }}
+        >
+          <UserPlus className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+          צרף מישהו לשיחה
+        </button>
+      ) : (
+        <RecipientBar
+          recipients={recipients}
+          dirty={recipientsDirty}
+          isWhisper={isWhisper}
+          includeHistory={includeHistory}
+          onRemove={removeRecipient}
+          onAdd={addRecipient}
+          onReset={resetRecipients}
+        />
+      )}
+
       {/* Reply preview */}
       {replyTo && (
         <div
@@ -884,29 +1315,6 @@ export function ChatScreen({
             <X className="h-4 w-4" style={{ color: "var(--muted)" }} />
           </button>
         </div>
-      )}
-
-      {/* Recipient editor — whisper to a subset / loop someone in / drop someone.
-          A compact "loop in" affordance for an unedited 1:1, the full bar else. */}
-      {!isGroup && !recipientsDirty ? (
-        <button
-          onClick={addRecipient}
-          className="mx-3 mt-2 flex items-center gap-1.5 self-start rounded-full px-2.5 py-1 text-[11px] font-medium"
-          style={{ background: "var(--chat-panel)", border: "1px solid var(--border)", color: "var(--muted)" }}
-        >
-          <UserPlus className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-          צרף מישהו לשיחה
-        </button>
-      ) : (
-        <RecipientBar
-          recipients={recipients}
-          dirty={recipientsDirty}
-          isWhisper={isWhisper}
-          includeHistory={includeHistory}
-          onRemove={removeRecipient}
-          onAdd={addRecipient}
-          onReset={resetRecipients}
-        />
       )}
 
       {/* Pending attachment previews */}
@@ -951,14 +1359,31 @@ export function ChatScreen({
           className="mx-3 mt-2 flex items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-[12px]"
           style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
         >
-          <span style={{ color: "var(--muted)" }}>ההודעה נשלחת…</span>
-          <button
-            onClick={undoPending}
-            className="flex items-center gap-1 font-semibold"
-            style={{ color: "var(--accent)" }}
-          >
-            <RotateCcw className="h-3.5 w-3.5" /> בטל שליחה
-          </button>
+          <span style={{ color: "var(--muted)" }}>
+            ההודעה נשלחת{undoLeft > 0 ? ` בעוד ${undoLeft}…` : "…"}
+          </span>
+          {/* "Send now" is the primary action here (used far more than undo), so
+              it's the filled pill; "undo" stays a quiet text button beside it. */}
+          <div className="flex items-center gap-2">
+            <button
+              // Don't steal focus from the editor — keep the keyboard open so you
+              // can carry on sending after "send now".
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => flushPendingNow()}
+              className="flex items-center gap-1.5 rounded-full px-3 py-1 font-semibold text-white shadow-sm active:scale-95"
+              style={{ background: "var(--accent)" }}
+            >
+              <Send className="h-3.5 w-3.5" /> שלח עכשיו
+            </button>
+            <button
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={undoPending}
+              className="flex items-center gap-1 px-1.5 font-medium"
+              style={{ color: "var(--muted)" }}
+            >
+              <RotateCcw className="h-3.5 w-3.5" /> בטל
+            </button>
+          </div>
         </div>
       )}
 
@@ -1009,6 +1434,16 @@ export function ChatScreen({
             <FormatButton label="נטוי" onClick={() => format("italic")}>
               <Italic className="h-4 w-4" />
             </FormatButton>
+            {prefs.composerAdvanced && (
+              <>
+                <FormatButton label="קו תחתון" onClick={() => format("underline")}>
+                  <Underline className="h-4 w-4" />
+                </FormatButton>
+                <FormatButton label="קו חוצה" onClick={() => format("strikeThrough")}>
+                  <Strikethrough className="h-4 w-4" />
+                </FormatButton>
+              </>
+            )}
             <FormatButton label="רשימה" onClick={() => format("insertUnorderedList")}>
               <List className="h-4 w-4" />
             </FormatButton>
@@ -1017,6 +1452,26 @@ export function ChatScreen({
             </FormatButton>
             <FormatButton label="צבע" onClick={() => setPaletteOpen((v) => !v)}>
               <Palette className="h-4 w-4" />
+            </FormatButton>
+            {prefs.composerAdvanced && (
+              <>
+                <FormatButton label="נקה עיצוב" onClick={() => format("removeFormat")}>
+                  <Eraser className="h-4 w-4" />
+                </FormatButton>
+                <FormatButton label="הוסף חתימה" onClick={insertSignature}>
+                  <PenLine className="h-4 w-4" />
+                </FormatButton>
+              </>
+            )}
+            <div className="flex-1" />
+            <FormatButton
+              label="מצב מתקדם"
+              onClick={() => update({ composerAdvanced: !prefs.composerAdvanced })}
+            >
+              <Sliders
+                className="h-4 w-4"
+                style={{ color: prefs.composerAdvanced ? "var(--accent)" : undefined }}
+              />
             </FormatButton>
           </div>
           {paletteOpen && (
@@ -1057,7 +1512,8 @@ export function ChatScreen({
                   void send();
                 }
               }}
-              className="composer-input max-h-32 flex-1 overflow-y-auto py-1.5 text-sm outline-none"
+              className={`composer-input ${prefs.composerAdvanced ? "max-h-64 min-h-[4.5rem]" : "max-h-32"} flex-1 overflow-y-auto py-1.5 text-sm outline-none`}
+              style={composerStyle()}
             />
             <button
               onClick={() => fileInputRef.current?.click()}
@@ -1069,6 +1525,9 @@ export function ChatScreen({
           </div>
         </div>
         <button
+          // Keep focus in the editor when tapping send (don't let the button
+          // steal it) so the on-screen keyboard stays open for the next message.
+          onMouseDown={(e) => e.preventDefault()}
           onClick={send}
           disabled={composerEmpty && files.length === 0}
           className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white disabled:opacity-50"
@@ -1178,7 +1637,15 @@ function RecipientBar({
   return (
     <div
       className="mx-3 mt-2 flex flex-wrap items-center gap-1.5 rounded-lg px-2 py-1.5"
-      style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
+      style={{
+        background: "var(--chat-panel)",
+        border: "1px solid var(--border)",
+        // The recipient chips/labels are controls, not content — a tap shouldn't
+        // smear a text selection across the names. (Message bodies stay selectable.)
+        userSelect: "none",
+        WebkitUserSelect: "none",
+        WebkitTouchCallout: "none",
+      }}
     >
       <span className="text-[11px] font-medium" style={{ color: "var(--muted)" }}>
         אל:
@@ -1530,6 +1997,18 @@ function RsvpCard({
   );
 }
 
+// Shown inside a bubble while its body is still being fetched from IMAP — a
+// gentle two-line shimmer instead of a bare "…", so the bubble feels alive and
+// hints that text is on its way.
+function BodySkeleton() {
+  return (
+    <div className="my-0.5 flex flex-col gap-1.5" role="status" aria-label="טוען תוכן…">
+      <span className="skeleton-line h-2.5 w-36 max-w-full" />
+      <span className="skeleton-line h-2.5 w-24 max-w-full" />
+    </div>
+  );
+}
+
 // A centered, non-bubble line for email events with no chat equivalent.
 function SystemBubble({ text }: { text: string }) {
   return (
@@ -1564,6 +2043,7 @@ function DetailsOverlay({
   onClose: () => void;
 }) {
   useOnEscape(onClose);
+  useBackClose(onClose);
   return (
     <div
       className="fixed inset-0 z-50 flex flex-col"
@@ -1668,52 +2148,216 @@ function RecipientsSection({ message }: { message: MessageDTO }) {
   );
 }
 
-// Renders sanitized email HTML and, when remote images were held back for
-// privacy, offers a one-tap reveal that swaps the stashed URLs into src.
+// A compact pill button for the email-body toolbar.
+function EmailChip({
+  icon,
+  label,
+  onClick,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      onClick={onClick}
+      className="flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-opacity hover:opacity-80"
+      style={{ background: "rgba(0,0,0,0.06)", color: "var(--muted)" }}
+    >
+      {icon}
+      {label}
+    </button>
+  );
+}
+
+// A two-state segmented toggle for how a rich email renders: "נקי" (the clean,
+// in-theme reader projection) vs "מקורי" (the faithful designed paper render).
+function ViewToggle({
+  view,
+  onChange,
+}: {
+  view: "paper" | "reader";
+  onChange: (v: "paper" | "reader") => void;
+}) {
+  const seg = (v: "paper" | "reader", label: string) => {
+    const active = view === v;
+    return (
+      <button
+        onClick={() => onChange(v)}
+        aria-pressed={active}
+        className="px-2.5 py-0.5 text-[11px] font-medium transition-colors"
+        style={
+          active
+            ? { background: "var(--accent)", color: "var(--accent-text)" }
+            : { color: "var(--muted)" }
+        }
+      >
+        {label}
+      </button>
+    );
+  };
+  return (
+    <div
+      className="inline-flex overflow-hidden rounded-full"
+      style={{ border: "1px solid var(--border)" }}
+      role="group"
+      aria-label="תצוגת ההודעה"
+    >
+      {seg("reader", "נקי")}
+      {seg("paper", "מקורי")}
+    </div>
+  );
+}
+
+// The email-body toolbar — the view toggle, a show/hide-images toggle (paper
+// view only), and "show original". Rendered above the body, and again below it
+// for long mail so the controls are always within reach.
+function EmailControls({
+  canReader,
+  view,
+  onView,
+  showImages,
+  imagesShown,
+  onToggleImages,
+  showSource,
+  onSource,
+}: {
+  canReader: boolean;
+  view: "paper" | "reader";
+  onView: (v: "paper" | "reader") => void;
+  showImages: boolean;
+  imagesShown: boolean;
+  onToggleImages: () => void;
+  showSource: boolean;
+  onSource: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {canReader && <ViewToggle view={view} onChange={onView} />}
+      {showImages && (
+        <EmailChip
+          icon={
+            imagesShown ? <EyeOff className="h-3 w-3" /> : <ImageIcon className="h-3 w-3" />
+          }
+          label={imagesShown ? "הסתר תמונות" : "הצג תמונות"}
+          onClick={onToggleImages}
+        />
+      )}
+      {showSource && (
+        <EmailChip icon={<Maximize2 className="h-3 w-3" />} label="הצג מקור" onClick={onSource} />
+      )}
+    </div>
+  );
+}
+
+// Renders sanitized email HTML with a toolbar: a clean/original view toggle, a
+// reversible show/hide for held-back remote images, and "show original".
 function HtmlBody({
   html,
   className,
   style,
+  messageId,
 }: {
   html: string;
   className?: string;
   style?: React.CSSProperties;
+  // When set (main body only), offer "show original" — the faithful iframe view.
+  messageId?: string;
 }) {
+  const { prefs } = usePrefs();
   const ref = useRef<HTMLDivElement>(null);
-  const [revealed, setRevealed] = useState(false);
+  const [sourceOpen, setSourceOpen] = useState(false);
+  // Whether held-back remote images are currently shown — seeded from the global
+  // "always load images" pref, but a reversible per-message toggle either way.
+  const [imagesShown, setImagesShown] = useState(prefs.loadRemoteImages);
+  // Inline render mode for rich mail: "paper" = the faithful white-canvas render;
+  // "reader" = a clean, color-stripped, linearized projection in the app theme.
+  const [view, setView] = useState<"paper" | "reader">("paper");
   const blocked = useMemo(() => html.includes("data-blocked-src"), [html]);
+  // "Rich" = the sender used table layout, images, or explicit colours — mail
+  // authored for a white page. Such bodies get the white "paper" canvas so their
+  // dark-on-white text stays readable in our themed (often dark) bubble. Plain
+  // text bodies keep inheriting the bubble, where they already read fine. Only
+  // the main body (default styling) gets paper; the quoted variant passes its
+  // own className and stays inline.
+  const rich = useMemo(() => /<table[\s>]|<img\b|style="/i.test(html), [html]);
 
-  const reveal = () => {
-    ref.current?.querySelectorAll("img[data-blocked-src]").forEach((img) => {
-      const src = img.getAttribute("data-blocked-src");
-      if (src) {
-        img.setAttribute("src", src);
-        img.setAttribute("loading", "lazy");
-        img.setAttribute("referrerpolicy", "no-referrer");
-        img.removeAttribute("data-blocked-src");
-      }
-    });
-    setRevealed(true);
-  };
+  // Follow the global "always load images" pref when it changes in Settings.
+  useEffect(() => {
+    setImagesShown(prefs.loadRemoteImages);
+  }, [prefs.loadRemoteImages]);
+
+  // Rich main bodies (the quoted variant passes its own className) can switch
+  // between the faithful paper render and the clean reader projection, and open
+  // the fully-faithful "show original" iframe.
+  const canReader = rich && !className;
+  const showSource = canReader && !!messageId;
+  const readerHtml = useMemo(() => (canReader ? toReaderHtml(html) : html), [canReader, html]);
+  // The images control only makes sense in paper view (reader strips them).
+  const showImagesBtn = view === "paper" && blocked;
+  // Reversibly swap held-back URLs into src when images are shown; toggling off
+  // just re-renders the original blocked markup (CSS hides it again).
+  const paperHtml = useMemo(
+    () =>
+      imagesShown && blocked
+        ? html.replace(/data-blocked-src=/g, 'loading="lazy" referrerpolicy="no-referrer" src=')
+        : html,
+    [imagesShown, blocked, html],
+  );
+  const displayHtml = view === "reader" && canReader ? readerHtml : paperHtml;
+  const paper = rich && (!canReader || view === "paper");
+  const hasControls = canReader || showImagesBtn || showSource;
+
+  // Repeat the toolbar at the foot only for tall bodies — so you don't have to
+  // scroll back up to switch views — while short mail isn't double-barred.
+  // Measured live with a ResizeObserver, since images load late and grow it.
+  const [tall, setTall] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || !hasControls) {
+      setTall(false);
+      return;
+    }
+    const measure = () => setTall(el.scrollHeight > 320);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [hasControls, displayHtml]);
+
+  const controls = hasControls ? (
+    <EmailControls
+      canReader={canReader}
+      view={view}
+      onView={setView}
+      showImages={showImagesBtn}
+      imagesShown={imagesShown}
+      onToggleImages={() => setImagesShown((v) => !v)}
+      showSource={showSource}
+      onSource={() => setSourceOpen(true)}
+    />
+  ) : null;
 
   return (
     <>
-      {blocked && !revealed && (
-        <button
-          onClick={reveal}
-          className="mb-1 flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium"
-          style={{ background: "rgba(0,0,0,0.06)", color: "var(--muted)" }}
-        >
-          <ImageIcon className="h-3 w-3" /> הצג תמונות חיצוניות
-        </button>
-      )}
+      {controls && <div className="mb-1.5">{controls}</div>}
       <div
         ref={ref}
-        className={className ?? "email-html text-[14px] leading-relaxed"}
+        className={
+          className ?? `email-html text-[14px] leading-relaxed${paper ? " email-paper" : ""}`
+        }
         style={style}
         dir="auto"
-        dangerouslySetInnerHTML={{ __html: html }}
+        dangerouslySetInnerHTML={{ __html: displayHtml }}
       />
+      {controls && tall && (
+        <div className="mt-1.5 pt-1.5" style={{ borderTop: "1px solid var(--border)" }}>
+          {controls}
+        </div>
+      )}
+      {sourceOpen && messageId && (
+        <EmailSourceView messageId={messageId} onClose={() => setSourceOpen(false)} />
+      )}
     </>
   );
 }
@@ -1773,6 +2417,11 @@ function Bubble({
   onRsvp,
   reactions,
   onReact,
+  onRetry,
+  selectionMode,
+  selected,
+  onToggleSelect,
+  onEnterSelect,
 }: {
   message: MessageDTO;
   parent?: MessageDTO;
@@ -1783,11 +2432,20 @@ function Bubble({
   onRsvp: (status: "accepted" | "declined" | "tentative") => void;
   reactions?: { emoji: string; count: number; mine: boolean }[];
   onReact: (emoji: string) => void;
+  onRetry: () => void;
+  selectionMode: boolean;
+  selected: boolean;
+  onToggleSelect: () => void;
+  onEnterSelect: () => void;
 }) {
   const out = message.direction === "out";
   const text = message.bodyText?.trim() || message.snippet || "";
   const empty = !message.hasBody && !message.snippet && !message.bodyHtml;
   const senderColor = avatarColor(message.fromEmail || message.fromName || "");
+  // An optimistic bubble (still "sending" or "failed") — its actions (reply,
+  // react, flag) target a row the server hasn't acknowledged, so we hide them
+  // until it settles into a real message.
+  const pending = !!message.sendState;
   // Unfurl a shared link — only for plain-text messages, to avoid previewing the
   // first tracking/unsubscribe link buried in an HTML newsletter.
   const linkUrl = message.bodyHtml ? null : firstUrl(text);
@@ -1800,32 +2458,146 @@ function Bubble({
     () => setReactOpen(false),
   );
 
-  // Long-press to reply on touch devices (hover/double-click don't exist there).
+  // Touch gestures (Telegram/WhatsApp-style):
+  //  · long-press        → enter selection mode (select this bubble)
+  //  · horizontal swipe  → reply
+  //  · double-tap/click  → open the reaction picker (wired on the bubble below)
+  // While already selecting, a short tap toggles this bubble.
   const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const startPress = () => {
-    pressTimer.current = setTimeout(onReply, 450);
-  };
+  const touchRef = useRef<{ x: number; y: number; mode: "none" | "swipe" | "scroll" } | null>(
+    null,
+  );
+  const swipeXRef = useRef(0);
+  // Swallow the click the browser synthesizes after a long-press or a swipe, so
+  // it doesn't immediately toggle the selection back off / follow a link.
+  const suppressClickRef = useRef(false);
+  const [swipeX, setSwipeX] = useState(0);
+  const [swiping, setSwiping] = useState(false);
+
   const cancelPress = () => {
     if (pressTimer.current) clearTimeout(pressTimer.current);
     pressTimer.current = null;
   };
+  const onTouchStart = (e: React.TouchEvent) => {
+    if (pending) return;
+    const t = e.touches[0];
+    touchRef.current = { x: t.clientX, y: t.clientY, mode: "none" };
+    if (!selectionMode) {
+      pressTimer.current = setTimeout(() => {
+        suppressClickRef.current = true;
+        window.getSelection()?.removeAllRanges();
+        onEnterSelect();
+      }, 500);
+    }
+  };
+  const onTouchMove = (e: React.TouchEvent) => {
+    const start = touchRef.current;
+    if (!start) return;
+    const t = e.touches[0];
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    if (start.mode === "none" && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) {
+      cancelPress(); // any travel cancels the long-press
+      start.mode = Math.abs(dx) > Math.abs(dy) ? "swipe" : "scroll";
+    }
+    if (start.mode === "swipe" && !selectionMode) {
+      const clamped = Math.max(-90, Math.min(90, dx));
+      swipeXRef.current = clamped;
+      setSwiping(true);
+      setSwipeX(clamped);
+    }
+  };
+  const onTouchEnd = () => {
+    cancelPress();
+    const start = touchRef.current;
+    touchRef.current = null;
+    if (start?.mode === "swipe") {
+      if (Math.abs(swipeXRef.current) >= SWIPE_TRIGGER && !selectionMode) onReply();
+      suppressClickRef.current = true;
+    }
+    swipeXRef.current = 0;
+    setSwiping(false);
+    setSwipeX(0);
+  };
+  const onClickCapture = (e: React.MouseEvent) => {
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    if (selectionMode) {
+      e.preventDefault();
+      e.stopPropagation();
+      window.getSelection()?.removeAllRanges();
+      if (!pending) onToggleSelect();
+    }
+  };
 
   // In RTL, the sender's own messages sit on the left (justify-end), the other
   // party's on the right (justify-start) — matching WhatsApp/Telegram Hebrew.
+  // The gestures live on this full-width row (not the bubble) so a long-press,
+  // swipe-to-reply, or selection tap registers anywhere across the row — the
+  // empty space beside the bubble included — not just on the bubble itself.
   return (
-    <div className={`flex ${out ? "justify-end" : "justify-start"}`} dir="rtl">
+    <div
+      className={`relative flex ${out ? "justify-end" : "justify-start"}`}
+      dir="rtl"
+      onTouchStart={onTouchStart}
+      onTouchMove={onTouchMove}
+      onTouchEnd={onTouchEnd}
+      onClickCapture={onClickCapture}
+    >
+      {/* Reply hint revealed as the bubble is dragged sideways. */}
+      {swipeX !== 0 && (
+        <div
+          className="pointer-events-none absolute top-1/2 flex -translate-y-1/2 items-center"
+          style={{
+            ...(swipeX > 0 ? { left: 12 } : { right: 12 }),
+            opacity: Math.min(1, Math.abs(swipeX) / SWIPE_TRIGGER),
+          }}
+        >
+          <CornerUpLeft className="h-5 w-5" style={{ color: "var(--accent)" }} />
+        </div>
+      )}
       <div
-        onDoubleClick={onReply}
-        onTouchStart={startPress}
-        onTouchEnd={cancelPress}
-        onTouchMove={cancelPress}
-        className="group relative max-w-[85%] rounded-lg px-2.5 py-1.5 shadow-sm"
+        onDoubleClick={pending || selectionMode ? undefined : () => setReactOpen(true)}
+        onMouseDown={(e) => {
+          // Double-click is our "react" gesture — stop the browser's word-select
+          // on it. A single click/drag (detail === 1) still selects text normally.
+          if (e.detail > 1) e.preventDefault();
+        }}
+        className={`group relative max-w-[85%] rounded-lg px-2.5 py-1.5 shadow-sm ${
+          selectionMode ? "cursor-pointer" : ""
+        }`}
         style={{
           background: out ? "var(--bubble-out)" : "var(--bubble-in)",
           borderTopRightRadius: out ? undefined : 2,
           borderTopLeftRadius: out ? 2 : undefined,
+          opacity: message.sendState === "sending" ? 0.75 : 1,
+          transform: swipeX ? `translateX(${swipeX}px)` : undefined,
+          transition: swiping ? "none" : "transform .18s ease-out",
+          outline: selected ? "2px solid var(--accent)" : undefined,
+          outlineOffset: 2,
+          // In selection mode a tap selects the MESSAGE — don't also let the
+          // browser highlight the text. Outside it, text stays selectable.
+          userSelect: selectionMode ? "none" : undefined,
+          WebkitUserSelect: selectionMode ? "none" : undefined,
         }}
       >
+        {selectionMode && (
+          <span
+            className="absolute z-10 flex h-5 w-5 items-center justify-center rounded-full shadow"
+            style={{
+              top: -6,
+              ...(out ? { left: -6 } : { right: -6 }),
+              border: selected ? "none" : "2px solid var(--border)",
+              background: selected ? "var(--accent)" : "var(--chat-panel)",
+            }}
+          >
+            {selected && <Check className="h-3 w-3 text-white" />}
+          </span>
+        )}
         {showSender && !out && (
           <div
             className="mb-0.5 text-[12px] font-semibold leading-tight"
@@ -1869,9 +2641,9 @@ function Bubble({
         {message.amount && <ReceiptChip amount={message.amount} />}
 
         {empty ? (
-          <span className="text-sm italic opacity-60">…</span>
+          <BodySkeleton />
         ) : message.bodyHtml ? (
-          <HtmlBody html={message.bodyHtml} />
+          <HtmlBody html={message.bodyHtml} messageId={message.id} />
         ) : (
           <div className="whitespace-pre-wrap break-words text-[14px] leading-relaxed" dir="auto">
             {text}
@@ -1922,15 +2694,17 @@ function Bubble({
         )}
 
         <div className="mt-0.5 flex items-center justify-end gap-1.5">
-          <button
-            ref={anchorRef}
-            onClick={() => setReactOpen((v) => !v)}
-            aria-label="הוסף תגובה"
-            title="הוסף תגובה"
-            className="flex items-center opacity-40 transition-opacity group-hover:opacity-100"
-          >
-            <SmilePlus className="h-3.5 w-3.5" style={{ color: "var(--muted)" }} />
-          </button>
+          {!pending && !selectionMode && (
+            <button
+              ref={anchorRef}
+              onClick={() => setReactOpen((v) => !v)}
+              aria-label="הוסף תגובה"
+              title="הוסף תגובה"
+              className="flex items-center opacity-40 transition-opacity group-hover:opacity-100"
+            >
+              <SmilePlus className="h-3.5 w-3.5" style={{ color: "var(--muted)" }} />
+            </button>
+          )}
           {reactOpen &&
             mounted &&
             createPortal(
@@ -1960,18 +2734,20 @@ function Bubble({
               </div>,
               document.body,
             )}
-          <button
-            onClick={onToggleFlag}
-            aria-label={message.flagged ? "ביטול כוכב" : "סימון בכוכב"}
-            title={message.flagged ? "ביטול כוכב" : "סימון בכוכב"}
-            className={message.flagged ? "" : "opacity-40 transition-opacity group-hover:opacity-100"}
-          >
-            <Star
-              className="h-3.5 w-3.5"
-              style={{ color: message.flagged ? "#f5b301" : "var(--muted)" }}
-              fill={message.flagged ? "#f5b301" : "none"}
-            />
-          </button>
+          {!pending && !selectionMode && (
+            <button
+              onClick={onToggleFlag}
+              aria-label={message.flagged ? "ביטול כוכב" : "סימון בכוכב"}
+              title={message.flagged ? "ביטול כוכב" : "סימון בכוכב"}
+              className={message.flagged ? "" : "opacity-40 transition-opacity group-hover:opacity-100"}
+            >
+              <Star
+                className="h-3.5 w-3.5"
+                style={{ color: message.flagged ? "#f5b301" : "var(--muted)" }}
+                fill={message.flagged ? "#f5b301" : "none"}
+              />
+            </button>
+          )}
           {/* Before the body is fetched we only know there's an attachment, not
               its details — show a hint paperclip until the chips arrive. */}
           {message.hasAttachments && message.attachments.length === 0 && (
@@ -1986,19 +2762,537 @@ function Bubble({
               />
             </span>
           )}
-          <span className="text-[10px]" style={{ color: "var(--muted)" }}>
-            {formatTime(message.date)}
-          </span>
+          {/* Delivery state: a clock while the send is in flight, a tap-to-retry
+              on failure, otherwise the sent time (WhatsApp-style ticks analog). */}
+          {message.sendState === "sending" ? (
+            <span
+              className="flex items-center text-[10px]"
+              style={{ color: "var(--muted)" }}
+              title="שולח…"
+              aria-label="שולח…"
+            >
+              <Clock className="h-3 w-3" />
+            </span>
+          ) : message.sendState === "failed" ? (
+            <button
+              onClick={onRetry}
+              className="flex items-center gap-0.5 text-[10px] font-semibold"
+              style={{ color: "#dc2626" }}
+              title="השליחה נכשלה — לחץ לניסיון חוזר"
+            >
+              <AlertCircle className="h-3 w-3" /> נסה שוב
+            </button>
+          ) : (
+            <span className="text-[10px]" style={{ color: "var(--muted)" }}>
+              {formatTime(message.date)}
+            </span>
+          )}
         </div>
 
-        <button
-          onClick={onReply}
-          className="absolute -bottom-2 left-1 rounded-full bg-black/10 p-1 opacity-50 transition-opacity group-hover:opacity-100"
-          aria-label="השב"
-        >
-          <CornerUpLeft className="h-3 w-3" />
-        </button>
+        {!pending && !selectionMode && (
+          <button
+            onClick={onReply}
+            className="absolute -bottom-2 left-1 rounded-full bg-black/10 p-1 opacity-50 transition-opacity group-hover:opacity-100"
+            aria-label="השב"
+          >
+            <CornerUpLeft className="h-3 w-3" />
+          </button>
+        )}
       </div>
     </div>
+  );
+}
+
+// The top bar shown while selecting messages — replaces the chat header.
+function SelectionBar({
+  count,
+  canReply,
+  onCancel,
+  onCopy,
+  onReply,
+  onStar,
+  onForward,
+  onDelete,
+}: {
+  count: number;
+  canReply: boolean;
+  onCancel: () => void;
+  onCopy: () => void;
+  onReply: () => void;
+  onStar: () => void;
+  onForward: () => void;
+  onDelete: () => void;
+}) {
+  const IconBtn = ({
+    label,
+    onClick,
+    children,
+  }: {
+    label: string;
+    onClick: () => void;
+    children: React.ReactNode;
+  }) => (
+    <button
+      onClick={onClick}
+      aria-label={label}
+      title={label}
+      className="flex h-9 w-9 items-center justify-center rounded-full active:bg-black/10"
+    >
+      {children}
+    </button>
+  );
+  return (
+    <div
+      className="flex items-center gap-1 px-2 py-2"
+      style={{ background: "var(--chat-header)", borderBottom: "1px solid var(--border)" }}
+      dir="rtl"
+    >
+      <IconBtn label="ביטול בחירה" onClick={onCancel}>
+        <X className="h-5 w-5" />
+      </IconBtn>
+      <span className="flex-1 ps-1 text-sm font-semibold tabular-nums">{count} נבחרו</span>
+      <IconBtn label="העתקה" onClick={onCopy}>
+        <Copy className="h-5 w-5" />
+      </IconBtn>
+      {canReply && (
+        <IconBtn label="השב" onClick={onReply}>
+          <CornerUpLeft className="h-5 w-5" />
+        </IconBtn>
+      )}
+      <IconBtn label="כוכב" onClick={onStar}>
+        <Star className="h-5 w-5" />
+      </IconBtn>
+      <IconBtn label="העבר" onClick={onForward}>
+        <Share2 className="h-5 w-5" />
+      </IconBtn>
+      <IconBtn label="מחיקה" onClick={onDelete}>
+        <Trash2 className="h-5 w-5" style={{ color: "#dc2626" }} />
+      </IconBtn>
+    </div>
+  );
+}
+
+// Confirm "delete for me" — makes the email truth explicit: this only removes
+// the message from YOUR mailbox; the other side still has their copy.
+function DeleteConfirm({
+  count,
+  busy,
+  onCancel,
+  onConfirm,
+}: {
+  count: number;
+  busy: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  useOnEscape(onCancel);
+  useBackClose(onCancel);
+  return (
+    <div
+      className="fixed inset-0 z-[60] flex items-center justify-center p-6"
+      style={{ background: "rgba(0,0,0,0.45)" }}
+      onClick={onCancel}
+    >
+      <div
+        className="w-full max-w-xs rounded-2xl p-4"
+        style={{ background: "var(--chat-panel)" }}
+        onClick={(e) => e.stopPropagation()}
+        dir="rtl"
+      >
+        <div className="mb-2 flex items-center gap-2">
+          <span
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+            style={{ background: "#fee2e2" }}
+          >
+            <AlertTriangle className="h-5 w-5" style={{ color: "#dc2626" }} />
+          </span>
+          <span className="text-base font-semibold">
+            {count > 1 ? `מחיקת ${count} הודעות` : "מחיקת ההודעה"}
+          </span>
+        </div>
+        <p className="mb-1 text-sm leading-relaxed" style={{ color: "var(--muted)" }}>
+          ההודעה תימחק <span className="font-semibold">רק אצלך</span> (תועבר לפח שלך).
+        </p>
+        <p className="mb-4 text-sm leading-relaxed" style={{ color: "var(--muted)" }}>
+          זה <span className="font-semibold">לא</span> מוחק את ההודעה אצל הצד השני — באימייל אי
+          אפשר לבטל הודעה שכבר נשלחה.
+        </p>
+        <div className="flex justify-end gap-2">
+          <button
+            onClick={onCancel}
+            disabled={busy}
+            className="rounded-full px-4 py-1.5 text-sm font-medium disabled:opacity-50"
+            style={{ background: "var(--chat-header)" }}
+          >
+            ביטול
+          </button>
+          <button
+            onClick={onConfirm}
+            disabled={busy}
+            className="flex items-center gap-1.5 rounded-full px-4 py-1.5 text-sm font-semibold text-white disabled:opacity-60"
+            style={{ background: "#dc2626" }}
+          >
+            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+            מחק אצלי
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+
+// Forward selected messages — into an EXISTING topic of a contact, a NEW topic
+// with them, or a brand-new conversation to a typed address. Email's native
+// modes only: "inline" (Fwd with attribution + files), "plain" (content only,
+// no credit — an honest new message), "eml" (the raw original attached).
+function ForwardSheet({
+  messageIds,
+  onClose,
+  onDone,
+}: {
+  messageIds: string[];
+  onClose: () => void;
+  onDone: (dest: { threadId: string; contactId: string }) => void;
+}) {
+  const [contacts, setContacts] = useState<ContactDTO[]>([]);
+  const [q, setQ] = useState("");
+  const [mode, setMode] = useState<"inline" | "plain" | "eml">("inline");
+  const [sending, setSending] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  // Step 2: a chosen contact whose existing topics we pick among.
+  const [picked, setPicked] = useState<ContactDTO | null>(null);
+  const [threads, setThreads] = useState<ThreadDTO[] | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    api
+      .contacts()
+      .then((r) => alive && setContacts(r.contacts))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  // Load the chosen contact's topics for the second step.
+  useEffect(() => {
+    if (!picked) {
+      setThreads(null);
+      return;
+    }
+    let alive = true;
+    api
+      .threads(picked.id)
+      .then((r) => alive && setThreads(r.threads))
+      .catch(() => alive && setThreads([]));
+    return () => {
+      alive = false;
+    };
+  }, [picked]);
+
+  const ql = q.trim().toLowerCase();
+  const filtered = useMemo(
+    () =>
+      contacts.filter(
+        (c) => !ql || c.name.toLowerCase().includes(ql) || c.email.toLowerCase().includes(ql),
+      ),
+    [contacts, ql],
+  );
+  const manualEmail = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(q.trim()) ? q.trim().toLowerCase() : null;
+  const emailGuesses = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    const add = (e: string) => {
+      const l = e.toLowerCase();
+      if (!seen.has(l)) {
+        seen.add(l);
+        out.push(l);
+      }
+    };
+    if (manualEmail) add(manualEmail);
+    for (const g of emailDomainSuggestions(q)) add(g);
+    return out;
+  }, [q, manualEmail]);
+
+  async function doForward(target: {
+    to?: { address: string; name: string | null }[];
+    contactId?: string;
+    threadId?: string;
+  }) {
+    if (sending) return;
+    setSending(true);
+    setErr(null);
+    try {
+      const res = await api.forward(messageIds, target, mode);
+      onDone({ threadId: res.threadId, contactId: res.contactId });
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "ההעברה נכשלה");
+      setSending(false);
+    }
+  }
+
+  const MODES: { key: "inline" | "plain" | "eml"; label: string; hint: string }[] = [
+    { key: "inline", label: "רגיל", hint: "העברה עם ייחוס (מאת/תאריך/נושא) והקבצים המצורפים." },
+    { key: "plain", label: "תוכן בלבד", hint: "תוכן בלבד, בלי ייחוס — נשלח כהודעה חדשה." },
+    { key: "eml", label: "כקובץ מקור", hint: "האימייל המקורי מצורף כקובץ .eml, נאמן לחלוטין." },
+  ];
+  const activeHint = MODES.find((m) => m.key === mode)?.hint ?? "";
+
+  return (
+    <BottomSheet
+      onClose={onClose}
+      title={
+        picked
+          ? `העברה אל ${picked.name}`
+          : `העברת ${messageIds.length > 1 ? `${messageIds.length} הודעות` : "הודעה"}`
+      }
+    >
+      <div dir="rtl">
+        <div className="flex gap-1 px-4 pb-1">
+          {MODES.map((m) => (
+            <button
+              key={m.key}
+              onClick={() => setMode(m.key)}
+              className="flex-1 rounded-full px-2 py-1.5 text-[12px] font-medium"
+              style={
+                mode === m.key
+                  ? { background: "var(--accent)", color: "#fff" }
+                  : { background: "var(--chat-header)", color: "var(--muted)" }
+              }
+            >
+              {m.label}
+            </button>
+          ))}
+        </div>
+        <p className="px-4 pb-2 text-[11px]" style={{ color: "var(--muted)" }}>
+          {activeHint}
+        </p>
+
+        {err && (
+          <div className="px-4 pb-2 text-[12px]" style={{ color: "#dc2626" }} dir="auto">
+            {err}
+          </div>
+        )}
+
+        {sending ? (
+          <div
+            className="flex items-center justify-center gap-2 py-6 text-sm"
+            style={{ color: "var(--muted)" }}
+          >
+            <Loader2 className="h-4 w-4 animate-spin" /> שולח…
+          </div>
+        ) : picked ? (
+          // Step 2 — pick which existing topic to forward into, or start a new one.
+          <div className="pb-2">
+            <button
+              onClick={() => setPicked(null)}
+              className="flex items-center gap-1 px-4 pb-2 text-[12px] font-medium"
+              style={{ color: "var(--accent)" }}
+            >
+              <CornerUpLeft className="h-4 w-4" /> חזרה לאנשי הקשר
+            </button>
+            <SheetRow
+              icon={<Send className="h-5 w-5" />}
+              label="נושא חדש"
+              sub={picked.email}
+              onClick={() => doForward({ to: [{ address: picked.email, name: picked.name }] })}
+            />
+            {threads === null ? (
+              <div className="flex justify-center py-4" style={{ color: "var(--muted)" }}>
+                <Loader2 className="h-4 w-4 animate-spin" />
+              </div>
+            ) : threads.length === 0 ? (
+              <div className="px-4 py-3 text-center text-[12px]" style={{ color: "var(--muted)" }}>
+                אין נושאים קיימים — ייפתח נושא חדש
+              </div>
+            ) : (
+              threads.map((t) => (
+                <SheetRow
+                  key={t.id}
+                  label={t.subject?.trim() || "(ללא נושא)"}
+                  sub={t.snippet ?? undefined}
+                  onClick={() => doForward({ threadId: t.id })}
+                />
+              ))
+            )}
+          </div>
+        ) : (
+          // Step 1 — pick a contact (→ its topics) or type a brand-new address.
+          <>
+            <div className="px-4 pb-2">
+              <input
+                autoFocus
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+                placeholder="חיפוש איש קשר או כתובת…"
+                className="h-9 w-full rounded-lg px-3 text-sm outline-none"
+                style={{ background: "var(--chat-header)", border: "1px solid var(--border)" }}
+              />
+            </div>
+            <div className="pb-2">
+              {emailGuesses
+                .filter((e) => !filtered.some((c) => c.email.toLowerCase() === e))
+                .map((e) => (
+                  <SheetRow
+                    key={e}
+                    icon={<Send className="h-5 w-5" />}
+                    label={`שלח אל ${e}`}
+                    onClick={() => doForward({ to: [{ address: e, name: null }] })}
+                  />
+                ))}
+              {filtered.slice(0, 40).map((c) => (
+                <SheetRow
+                  key={c.id}
+                  icon={<Avatar name={c.name} color={c.avatarColor} email={c.email} size={32} />}
+                  label={c.name}
+                  sub={c.email}
+                  onClick={() => setPicked(c)}
+                />
+              ))}
+              {filtered.length === 0 && emailGuesses.length === 0 && (
+                <div className="px-4 py-6 text-center text-sm" style={{ color: "var(--muted)" }}>
+                  לא נמצאו אנשי קשר
+                </div>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    </BottomSheet>
+  );
+}
+
+
+// "Add someone to this conversation" — the app-native picker that replaces the
+// old window.prompt: search your address book or type any address, tap to add.
+// Whoever you pick is folded into the cast for the next send (and, being new,
+// gets the conversation history looped in — see includeHistory above).
+function AddRecipientSheet({
+  accountEmail,
+  existing,
+  onClose,
+  onPick,
+}: {
+  accountEmail: string;
+  existing: AddressDTO[];
+  onClose: () => void;
+  onPick: (address: string, name: string | null) => void;
+}) {
+  const [contacts, setContacts] = useState<ContactDTO[]>([]);
+  const [q, setQ] = useState("");
+
+  useEffect(() => {
+    let alive = true;
+    api
+      .contacts()
+      .then((r) => alive && setContacts(r.contacts))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  // Hide everyone already on the next send (and yourself) — the picker only
+  // offers people you can actually add.
+  const taken = useMemo(() => {
+    const s = new Set<string>([accountEmail.toLowerCase()]);
+    for (const r of existing) s.add((r.address ?? "").toLowerCase());
+    return s;
+  }, [existing, accountEmail]);
+
+  const ql = q.trim().toLowerCase();
+  const filtered = useMemo(
+    () =>
+      contacts.filter(
+        (c) =>
+          !taken.has(c.email.toLowerCase()) &&
+          (!ql || c.name.toLowerCase().includes(ql) || c.email.toLowerCase().includes(ql)),
+      ),
+    [contacts, ql, taken],
+  );
+  const typed = q.trim().toLowerCase();
+  const isEmail = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(typed);
+  const manualEmail = isEmail && !taken.has(typed) ? typed : null;
+  const selfTyped = isEmail && typed === accountEmail.toLowerCase();
+  const emailGuesses = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    const add = (e: string) => {
+      const l = e.toLowerCase();
+      if (!seen.has(l) && !taken.has(l)) {
+        seen.add(l);
+        out.push(l);
+      }
+    };
+    if (manualEmail) add(manualEmail);
+    for (const g of emailDomainSuggestions(q)) add(g);
+    return out;
+  }, [q, manualEmail, taken]);
+
+  // Enter commits a valid typed address, else the top matching contact — so
+  // typing a name and hitting Enter picks that person.
+  function commitTyped() {
+    if (manualEmail) onPick(manualEmail, null);
+    else if (filtered.length) onPick(filtered[0].email, filtered[0].name);
+    else if (emailGuesses.length) onPick(emailGuesses[0], null);
+  }
+
+  return (
+    <BottomSheet onClose={onClose} title="הוספת נמען לשיחה">
+      <div dir="rtl">
+        <p className="px-4 pb-2 text-[12px]" style={{ color: "var(--muted)" }}>
+          בחר איש קשר, או הקלד כל כתובת אימייל. הנמען החדש יצורף לשיחה ותתקבל אצלו ההיסטוריה.
+        </p>
+        <div className="px-4 pb-2">
+          <input
+            autoFocus
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                commitTyped();
+              }
+            }}
+            placeholder="חיפוש איש קשר או כתובת…"
+            dir="auto"
+            className="h-9 w-full rounded-lg px-3 text-sm outline-none"
+            style={{ background: "var(--chat-header)", border: "1px solid var(--border)" }}
+          />
+        </div>
+        {selfTyped && (
+          <div className="px-4 pb-2 text-[12px]" style={{ color: "#dc2626" }} dir="auto">
+            זו הכתובת שלך
+          </div>
+        )}
+        <div className="pb-2">
+          {emailGuesses
+            .filter((e) => !filtered.some((c) => c.email.toLowerCase() === e))
+            .map((e) => (
+              <SheetRow
+                key={e}
+                icon={<UserPlus className="h-5 w-5" style={{ color: "var(--accent)" }} />}
+                label={`צרף את ${e}`}
+                onClick={() => onPick(e, null)}
+              />
+            ))}
+          {filtered.slice(0, 40).map((c) => (
+            <SheetRow
+              key={c.id}
+              icon={<Avatar name={c.name} color={c.avatarColor} email={c.email} size={32} />}
+              label={c.name}
+              sub={c.email}
+              onClick={() => onPick(c.email, c.name)}
+            />
+          ))}
+          {filtered.length === 0 && emailGuesses.length === 0 && (
+            <div className="px-4 py-6 text-center text-sm" style={{ color: "var(--muted)" }}>
+              {q.trim() ? "לא נמצאו אנשי קשר" : "אין אנשי קשר נוספים להוספה"}
+            </div>
+          )}
+        </div>
+      </div>
+    </BottomSheet>
   );
 }

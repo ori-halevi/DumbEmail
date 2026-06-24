@@ -1,9 +1,11 @@
 "use client";
 
 import { useOnEscape } from "@/components/util/useOnEscape";
+import { useBackClose } from "@/components/util/useBackClose";
 
 // The app's standard modal idiom: a dimmed backdrop with a panel that slides up
-// from the bottom (WhatsApp/Telegram-style). Tap outside or Esc to dismiss.
+// from the bottom (WhatsApp/Telegram-style). Tap outside, Esc, or the device
+// Back button to dismiss.
 export function BottomSheet({
   onClose,
   title,
@@ -14,6 +16,7 @@ export function BottomSheet({
   children: React.ReactNode;
 }) {
   useOnEscape(onClose);
+  useBackClose(onClose);
   return (
     <div className="fixed inset-0 z-50 flex flex-col justify-end" onClick={onClose}>
       <div className="absolute inset-0 bg-black/40" />

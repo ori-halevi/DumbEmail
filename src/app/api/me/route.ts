@@ -1,18 +1,23 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { getSessionAccount } from "@/lib/auth/session";
+import { getSessionAccount, getSessionAccounts } from "@/lib/auth/session";
 import { isAdminEmail } from "@/lib/auth/admin";
 import { getAccountById, setAccountDisplayName } from "@/lib/db/queries";
-import { accountDTO } from "@/lib/api/serialize";
+import { accountDTO, sessionAccountDTO } from "@/lib/api/serialize";
 
 export const runtime = "nodejs";
 
 export async function GET() {
   const account = await getSessionAccount();
   if (!account) return NextResponse.json({ account: null }, { status: 401 });
+  // The full set of logged-in accounts powers the multi-account switcher; the
+  // singular `account` stays for callers that only need the active one.
+  const session = await getSessionAccounts();
   return NextResponse.json({
     account: accountDTO(account),
     isAdmin: isAdminEmail(account.email),
+    accounts: (session?.accounts ?? [account]).map(sessionAccountDTO),
+    activeId: session?.activeId ?? account.id,
   });
 }
 

@@ -1,37 +1,117 @@
-// Cookie-backed session: maps a request to the logged-in account.
+// Cookie-backed session: maps a request to the logged-in account(s).
+//
+// The session can hold several accounts at once with one marked "active". Most
+// of the app only cares about the active account, so `getSessionAccount()` keeps
+// its single-account signature and every existing route keeps working unchanged.
+// The multi-account surface (list / add / switch / remove) sits alongside it.
 import { cookies } from "next/headers";
 import { env } from "../env";
 import { getAccountById } from "../db/queries";
 import type { AccountRow } from "../db/types";
-import { signSession, verifySession } from "./token";
+import { signSession, verifySession, type SessionData } from "./token";
 
 const COOKIE = "de_session";
 
-export async function startSession(account: AccountRow): Promise<void> {
-  const token = await signSession({ accountId: account.id, email: account.email });
-  const store = await cookies();
-  store.set(COOKIE, token, {
+function cookieOpts() {
+  return {
     httpOnly: true,
-    sameSite: "lax",
+    sameSite: "lax" as const,
     secure: process.env.NODE_ENV === "production",
     path: "/",
     maxAge: env.sessionTtlHours * 3600,
-  });
+  };
 }
 
+async function readSession(): Promise<SessionData | null> {
+  const store = await cookies();
+  const token = store.get(COOKIE)?.value;
+  if (!token) return null;
+  return verifySession(token);
+}
+
+async function writeSession(data: SessionData): Promise<void> {
+  const token = await signSession(data);
+  const store = await cookies();
+  store.set(COOKIE, token, cookieOpts());
+}
+
+/**
+ * Add an account to the session and make it active (or, if it's the very first
+ * login, start a single-account session). Re-adding an account already present
+ * just promotes it to active — no duplicates.
+ */
+export async function addAccountToSession(account: AccountRow): Promise<void> {
+  const cur = await readSession();
+  const entry = { accountId: account.id, email: account.email };
+  const accounts = (cur?.accounts ?? []).filter((a) => a.accountId !== account.id);
+  accounts.push(entry);
+  await writeSession({ accounts, active: account.id });
+}
+
+/** Tear down the whole session (log out of every account). */
 export async function clearSession(): Promise<void> {
   const store = await cookies();
   store.delete(COOKIE);
 }
 
-/** The logged-in account, or null if no/invalid session. */
+/** The active account, or null if no/invalid session. Falls back to the first
+ *  still-existing account if the active one was deleted. */
 export async function getSessionAccount(): Promise<AccountRow | null> {
-  const store = await cookies();
-  const token = store.get(COOKIE)?.value;
-  if (!token) return null;
-  const claims = await verifySession(token);
-  if (!claims) return null;
-  return getAccountById(claims.accountId) ?? null;
+  const data = await readSession();
+  if (!data) return null;
+  // Try the active id first, then any other entry still present in the DB.
+  const ids = [data.active, ...data.accounts.map((a) => a.accountId)];
+  for (const id of ids) {
+    const acct = getAccountById(id);
+    if (acct) return acct;
+  }
+  return null;
+}
+
+/** Every logged-in account that still exists, plus which one is active. */
+export async function getSessionAccounts(): Promise<{
+  accounts: AccountRow[];
+  activeId: string;
+} | null> {
+  const data = await readSession();
+  if (!data) return null;
+  const accounts = data.accounts
+    .map((e) => getAccountById(e.accountId))
+    .filter((a): a is AccountRow => !!a);
+  if (!accounts.length) return null;
+  const activeId = accounts.some((a) => a.id === data.active)
+    ? data.active
+    : accounts[0].id;
+  return { accounts, activeId };
+}
+
+/** Make `accountId` the active account. Returns it, or null if it isn't part of
+ *  the current session (so the caller can answer 400). */
+export async function switchActiveAccount(accountId: string): Promise<AccountRow | null> {
+  const data = await readSession();
+  if (!data) return null;
+  if (!data.accounts.some((a) => a.accountId === accountId)) return null;
+  const acct = getAccountById(accountId);
+  if (!acct) return null;
+  await writeSession({ accounts: data.accounts, active: accountId });
+  return acct;
+}
+
+/** Remove one account from the session. Returns the now-active account, or null
+ *  if that was the last one (the cookie is cleared in that case). */
+export async function removeAccountFromSession(
+  accountId: string,
+): Promise<AccountRow | null> {
+  const data = await readSession();
+  if (!data) return null;
+  const accounts = data.accounts.filter((a) => a.accountId !== accountId);
+  if (!accounts.length) {
+    await clearSession();
+    return null;
+  }
+  const active = data.active === accountId ? accounts[0].accountId : data.active;
+  await writeSession({ accounts, active });
+  return getAccountById(active) ?? getAccountById(accounts[0].accountId) ?? null;
 }
 
 /**

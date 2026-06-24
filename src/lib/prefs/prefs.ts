@@ -1,6 +1,7 @@
 // Shared shapes + helpers for user preferences (language + theme). Pure, usable
 // on both server (cookie/Accept-Language) and client (navigator).
 import { DEFAULT_THEME, isThemeKey, type ThemeKey } from "@/lib/themes";
+import { DEFAULT_WALLPAPER, isWallpaperKey, type WallpaperKey } from "@/lib/wallpapers";
 
 export type Locale = "en" | "he";
 export type LangPref = Locale | "system";
@@ -16,30 +17,159 @@ export const LEGACY_THEME_KEY = "theme";
 export const SYNC_INTERVALS = [30, 60, 180, 300] as const;
 export type SyncInterval = (typeof SYNC_INTERVALS)[number];
 
+/** Allowed undo-send window lengths (seconds) offered in Settings. */
+export const UNDO_SECONDS = [3, 5, 10, 30] as const;
+export type UndoSeconds = (typeof UNDO_SECONDS)[number];
+
+/** Composer default font. "default" = inherit the app font. */
+export type ComposeFont = "default" | "sans" | "serif" | "mono";
+export const COMPOSE_FONTS: ComposeFont[] = ["default", "sans", "serif", "mono"];
+
+/** Composer default text size (px). 0 = inherit the app default. */
+export const COMPOSE_SIZES = [0, 13, 15, 17, 20] as const;
+export type ComposeSize = (typeof COMPOSE_SIZES)[number];
+
+/** One saved signature. */
+export interface SignatureItem {
+  id: string;
+  name: string;
+  body: string;
+}
+/** When the active signature is appended: never / only new conversations / every message. */
+export type SignatureMode = "off" | "newChat" | "always";
+
+/** The CSS font-family for a composer font choice ("" = inherit). */
+export function fontFamilyFor(f: ComposeFont): string {
+  switch (f) {
+    case "sans":
+      return "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif";
+    case "serif":
+      return "Georgia, 'Times New Roman', serif";
+    case "mono":
+      return "ui-monospace, SFMono-Regular, Menlo, monospace";
+    default:
+      return "";
+  }
+}
+
 export interface Prefs {
   lang: LangPref;
   theme: ThemeKey;
+  /** Chat wallpaper (background texture behind the message bubbles). */
+  chatWallpaper: WallpaperKey;
   /** Pull new mail automatically while the app is open. */
   autoSync: boolean;
   /** How often the open list/chat polls for new mail (seconds). */
   syncIntervalSec: SyncInterval;
+  /** Play the envelope-rain flourish over the list when a sync brings in mail. */
+  syncBurst: boolean;
   /** Enter sends the message (off → Enter is a newline, button sends). */
   enterToSend: boolean;
+  /** Auto-load remote images in received mail. Off (default) holds them back so
+   *  tracking pixels can't phone home until you reveal them. */
+  loadRemoteImages: boolean;
   /** Personal signature appended to the body of new conversations you start. */
   signature: string;
+  /** Hold an outgoing message briefly so it can be undone (Gmail-style). Off → send immediately. */
+  undoSend: boolean;
+  /** How long (seconds) the undo-send window lasts. */
+  undoSendSeconds: UndoSeconds;
+  /** Composer default font / size (px; 0 = inherit) / text color ("" = theme default). */
+  composeFont: ComposeFont;
+  composeSize: ComposeSize;
+  composeColor: string;
+  /** Whether the composer opens in advanced mode (more tools, taller editor). */
+  composerAdvanced: boolean;
+  /** Saved signatures, the chosen one, and when it's appended. */
+  signatures: SignatureItem[];
+  activeSignatureId: string | null;
+  signatureMode: SignatureMode;
 }
 
 export const DEFAULT_PREFS: Prefs = {
   lang: "system",
   theme: DEFAULT_THEME,
+  chatWallpaper: DEFAULT_WALLPAPER,
   autoSync: true,
   syncIntervalSec: 60,
+  syncBurst: true,
   enterToSend: true,
+  loadRemoteImages: false,
   signature: "",
+  undoSend: true,
+  undoSendSeconds: 5,
+  composeFont: "default",
+  composeSize: 0,
+  composeColor: "",
+  composerAdvanced: false,
+  signatures: [],
+  activeSignatureId: null,
+  signatureMode: "newChat",
 };
 
 function isSyncInterval(v: unknown): v is SyncInterval {
   return typeof v === "number" && (SYNC_INTERVALS as readonly number[]).includes(v);
+}
+
+function isUndoSeconds(v: unknown): v is UndoSeconds {
+  return typeof v === "number" && (UNDO_SECONDS as readonly number[]).includes(v);
+}
+
+function isComposeFont(v: unknown): v is ComposeFont {
+  return v === "default" || v === "sans" || v === "serif" || v === "mono";
+}
+function isComposeSize(v: unknown): v is ComposeSize {
+  return typeof v === "number" && (COMPOSE_SIZES as readonly number[]).includes(v);
+}
+function isSignatureMode(v: unknown): v is SignatureMode {
+  return v === "off" || v === "newChat" || v === "always";
+}
+function sanitizeSignatures(raw: unknown[]): SignatureItem[] {
+  const out: SignatureItem[] = [];
+  for (const item of raw.slice(0, 12)) {
+    if (item && typeof item === "object") {
+      const r = item as Record<string, unknown>;
+      const id = typeof r.id === "string" ? r.id.slice(0, 64) : "";
+      const name = typeof r.name === "string" ? r.name.slice(0, 80) : "";
+      const body = typeof r.body === "string" ? r.body.slice(0, 2000) : "";
+      if (id) out.push({ id, name, body });
+    }
+  }
+  return out;
+}
+
+/** The body of the currently selected signature (falls back to the legacy single signature). */
+export function activeSignatureBody(p: Prefs): string {
+  if (p.signatures.length) {
+    const sig = p.signatures.find((s) => s.id === p.activeSignatureId) ?? p.signatures[0];
+    return (sig?.body ?? "").trim();
+  }
+  return (p.signature ?? "").trim();
+}
+
+/** The signature text to append given the mode, or "" if none applies. */
+export function signatureToAppend(p: Prefs, isNewConversation: boolean): string {
+  if (p.signatureMode === "off") return "";
+  if (p.signatureMode === "newChat" && !isNewConversation) return "";
+  return activeSignatureBody(p);
+}
+
+/** Wrap a plain-text body in the user's default font/size/color so a new
+ *  conversation looks like their chosen style. Returns null when no style is set
+ *  (the caller then sends plain text only). */
+export function styledBodyHtml(p: Prefs, text: string): string | null {
+  const parts: string[] = [];
+  const ff = fontFamilyFor(p.composeFont);
+  if (ff) parts.push(`font-family:${ff}`);
+  if (p.composeSize) parts.push(`font-size:${p.composeSize}px`);
+  if (p.composeColor) parts.push(`color:${p.composeColor}`);
+  if (!parts.length) return null;
+  const esc = text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/\n/g, "<br>");
+  return `<div style="${parts.join(";")}">${esc}</div>`;
 }
 
 export function isLocale(v: unknown): v is Locale {
@@ -85,11 +215,29 @@ export function sanitizePrefs(raw: unknown): Partial<Prefs> {
     const r = raw as Record<string, unknown>;
     if (isLangPref(r.lang)) out.lang = r.lang;
     if (isThemeKey(r.theme)) out.theme = r.theme;
+    if (isWallpaperKey(r.chatWallpaper)) out.chatWallpaper = r.chatWallpaper;
     if (typeof r.autoSync === "boolean") out.autoSync = r.autoSync;
     if (isSyncInterval(r.syncIntervalSec)) out.syncIntervalSec = r.syncIntervalSec;
+    if (typeof r.syncBurst === "boolean") out.syncBurst = r.syncBurst;
     if (typeof r.enterToSend === "boolean") out.enterToSend = r.enterToSend;
+    if (typeof r.loadRemoteImages === "boolean") out.loadRemoteImages = r.loadRemoteImages;
     // Cap a stored signature so a runaway value can't bloat the cookie/DB row.
     if (typeof r.signature === "string") out.signature = r.signature.slice(0, 2000);
+    if (typeof r.undoSend === "boolean") out.undoSend = r.undoSend;
+    if (isUndoSeconds(r.undoSendSeconds)) out.undoSendSeconds = r.undoSendSeconds;
+    if (isComposeFont(r.composeFont)) out.composeFont = r.composeFont;
+    if (isComposeSize(r.composeSize)) out.composeSize = r.composeSize;
+    if (typeof r.composeColor === "string") {
+      // Only a hex color (or empty) — it's interpolated into an outgoing style.
+      const c = r.composeColor.slice(0, 32);
+      if (c === "" || /^#[0-9a-fA-F]{3,8}$/.test(c)) out.composeColor = c;
+    }
+    if (typeof r.composerAdvanced === "boolean") out.composerAdvanced = r.composerAdvanced;
+    if (Array.isArray(r.signatures)) out.signatures = sanitizeSignatures(r.signatures);
+    if (r.activeSignatureId === null || typeof r.activeSignatureId === "string")
+      out.activeSignatureId =
+        typeof r.activeSignatureId === "string" ? r.activeSignatureId.slice(0, 64) : null;
+    if (isSignatureMode(r.signatureMode)) out.signatureMode = r.signatureMode;
   }
   return out;
 }

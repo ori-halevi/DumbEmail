@@ -1,16 +1,20 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Settings, ShieldCheck, Bookmark, LogOut } from "lucide-react";
+import { Settings, ShieldCheck, Bookmark, LogOut, Plus } from "lucide-react";
 import { Avatar } from "@/components/Avatar";
+import { AccountRow } from "@/components/AccountRow";
 import { BottomSheet, SheetRow } from "@/components/ui/BottomSheet";
 import { usePrefs } from "@/components/prefs/PrefsProvider";
 import { api } from "@/lib/client/api";
+import { clearSnapshots } from "@/lib/client/snapshot";
+import type { SessionAccountDTO } from "@/lib/api/dto";
 import { avatarColor, displayNameFor } from "@/lib/utils";
 
 // The profile menu — opened by tapping the avatar in the header. A WhatsApp-style
-// account card on top, then quick routes: personal area (settings), the admin
-// dashboard (admins only), saved messages, and log out.
+// account card on top, then the multi-account switcher (all logged-in accounts +
+// "add account"), then quick routes and log-out.
 export function ProfileSheet({
   email,
   displayName,
@@ -28,12 +32,55 @@ export function ProfileSheet({
   const { t } = usePrefs();
   const name = displayNameFor(displayName, email);
 
-  async function logout() {
+  // All logged-in accounts (for the switcher). Fetched on open so the unread
+  // badges are fresh. Falls back to just the active one if the call fails.
+  const [accounts, setAccounts] = useState<SessionAccountDTO[]>([]);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    api
+      .me()
+      .then((r) => {
+        if (!alive) return;
+        if (r.accounts?.length) setAccounts(r.accounts);
+        if (r.activeId) setActiveId(r.activeId);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  async function switchTo(id: string) {
+    if (busy || id === activeId) return;
+    setBusy(true);
     try {
-      await api.logout();
-    } finally {
+      await api.switchAccount(id);
+      // Hard navigation: re-boots the app (and prefs/theme) for the new account.
+      window.location.assign("/chats");
+    } catch {
+      setBusy(false);
+    }
+  }
+
+  async function logout(all: boolean) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const r = await api.logout(all);
+      clearSnapshots();
+      if (r.active) window.location.assign("/chats");
+      else router.replace("/login");
+    } catch {
       router.replace("/login");
     }
+  }
+
+  function addAccount() {
+    onClose();
+    router.push("/login?add=1");
   }
 
   function go(path: string) {
@@ -41,9 +88,11 @@ export function ProfileSheet({
     router.push(path);
   }
 
+  const multiple = accounts.length > 1;
+
   return (
     <BottomSheet onClose={onClose}>
-      {/* Account card */}
+      {/* Account card — the active account */}
       <div className="flex items-center gap-3 px-4 pb-3 pt-4">
         <Avatar name={name} color={avatarColor(email)} email={email} size={52} />
         <div className="min-w-0">
@@ -53,6 +102,32 @@ export function ProfileSheet({
           </div>
         </div>
       </div>
+
+      <div style={{ borderTop: "1px solid var(--border)" }} />
+
+      {/* Account switcher */}
+      <div className="px-4 pb-1 pt-2 text-[12px] font-semibold uppercase tracking-wide" style={{ color: "var(--muted)" }}>
+        {t("profile.accounts")}
+      </div>
+      <ul className="pb-1">
+        {accounts.map((a) => (
+          <li key={a.id}>
+            <AccountRow
+              account={a}
+              active={a.id === activeId}
+              disabled={busy}
+              onClick={() => switchTo(a.id)}
+            />
+          </li>
+        ))}
+        <li>
+          <SheetRow
+            icon={<Plus className="h-5 w-5" />}
+            label={t("profile.addAccount")}
+            onClick={addAccount}
+          />
+        </li>
+      </ul>
 
       <div style={{ borderTop: "1px solid var(--border)" }} />
 
@@ -93,11 +168,21 @@ export function ProfileSheet({
         <li>
           <SheetRow
             icon={<LogOut className="h-5 w-5" />}
-            label={t("common.logout")}
+            label={multiple ? t("profile.logoutCurrent") : t("common.logout")}
             danger
-            onClick={logout}
+            onClick={() => logout(false)}
           />
         </li>
+        {multiple && (
+          <li>
+            <SheetRow
+              icon={<LogOut className="h-5 w-5" />}
+              label={t("profile.logoutAll")}
+              danger
+              onClick={() => logout(true)}
+            />
+          </li>
+        )}
       </ul>
     </BottomSheet>
   );

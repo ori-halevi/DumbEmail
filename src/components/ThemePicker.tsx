@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { Settings, Check } from "lucide-react";
 import { useOnEscape } from "@/components/util/useOnEscape";
+import { useBackClose } from "@/components/util/useBackClose";
 import { THEMES, type ThemeKey } from "@/lib/themes";
 import { usePrefs } from "@/components/prefs/PrefsProvider";
 import type { LangPref } from "@/lib/prefs/prefs";
@@ -46,6 +47,7 @@ export function ThemePicker() {
 function Sheet({ onClose }: { onClose: () => void }) {
   const { prefs, setLang, setTheme, t } = usePrefs();
   useOnEscape(onClose);
+  useBackClose(onClose);
 
   return (
     <div className="max-h-[80vh] overflow-y-auto">

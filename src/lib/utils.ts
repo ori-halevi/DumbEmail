@@ -13,6 +13,36 @@ export function normalizeEmail(addr: string | null | undefined): string {
   return (addr ?? "").trim().toLowerCase();
 }
 
+// Common providers offered as completions once the user types "name@…". Not
+// only Gmail — the partial after "@" filters the list (empty → show all).
+const COMMON_EMAIL_DOMAINS = [
+  "gmail.com",
+  "outlook.com",
+  "hotmail.com",
+  "yahoo.com",
+  "icloud.com",
+  "proton.me",
+  "walla.co.il",
+];
+
+/**
+ * Domain auto-complete for an email being typed: given "john@" or "john@gm",
+ * suggest "john@gmail.com" etc. Returns [] unless the input is a single, sane
+ * local-part followed by exactly one "@" and a (possibly empty) partial domain.
+ */
+export function emailDomainSuggestions(query: string, limit = 5): string[] {
+  const s = (query ?? "").trim();
+  const at = s.indexOf("@");
+  if (at <= 0) return []; // need a non-empty local part and an "@"
+  if (s.indexOf("@", at + 1) !== -1) return []; // more than one "@"
+  const local = s.slice(0, at);
+  const partial = s.slice(at + 1).toLowerCase();
+  if (/\s/.test(s)) return []; // addresses don't contain whitespace
+  return COMMON_EMAIL_DOMAINS.filter((d) => d.startsWith(partial))
+    .slice(0, limit)
+    .map((d) => `${local.toLowerCase()}@${d}`);
+}
+
 /**
  * Normalize a subject for subject-fallback threading: strip Re:/Fwd:/etc.
  * prefixes (Hebrew "תגובה"/"העברה" too) and collapse whitespace.

@@ -20,8 +20,12 @@ function resolveAndCache(email: string): Promise<AvatarCacheRow | null> {
   const existing = inFlight.get(email);
   if (existing) return existing;
   const job = (async () => {
-    const found = await resolveAvatar(email);
-    putAvatar(email, found?.source ?? "none", found?.contentType ?? null, found?.data ?? null);
+    const { avatar, transient } = await resolveAvatar(email);
+    // No photo + a transient failure (quota/5xx/network) → cache as 'throttled'
+    // (short TTL) so we retry in minutes instead of poisoning a negative for a
+    // week. A clean miss caches as 'none'; a hit caches its real source.
+    const source = avatar?.source ?? (transient ? "throttled" : "none");
+    putAvatar(email, source, avatar?.contentType ?? null, avatar?.data ?? null);
     return getFreshAvatar(email) ?? null;
   })().finally(() => inFlight.delete(email));
   inFlight.set(email, job);

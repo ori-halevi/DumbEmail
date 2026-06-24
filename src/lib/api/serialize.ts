@@ -13,6 +13,7 @@ import { sanitizeEmailHtml } from "../mail/html";
 import { splitQuotedHtml, splitQuotedText } from "../mail/quote";
 import { extractOtp, extractReceiptTotal, extractTracking, isVerified } from "../mail/inspect";
 import type { AccountStatsRow, AdminOverview } from "../db/queries";
+import { getUnreadCount } from "../db/queries";
 import type {
   AccountDTO,
   AdminAccountDTO,
@@ -23,6 +24,7 @@ import type {
   ContactDTO,
   GroupThreadDTO,
   MessageDTO,
+  SessionAccountDTO,
   ThreadDTO,
 } from "./dto";
 
@@ -63,6 +65,17 @@ export function accountDTO(a: AccountRow): AccountDTO {
     displayName: a.display_name,
     lastSyncAt: a.last_sync_at,
     status: a.status,
+  };
+}
+
+/** Serialize one logged-in account for the switcher, with its unread badge. */
+export function sessionAccountDTO(a: AccountRow): SessionAccountDTO {
+  return {
+    id: a.id,
+    email: a.email,
+    displayName: a.display_name,
+    status: a.status,
+    unreadCount: a.status === "active" ? getUnreadCount(a.id) : 0,
   };
 }
 

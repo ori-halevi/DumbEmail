@@ -59,6 +59,11 @@ export function PrefsProvider({
   const [prefs, setPrefs] = useState<Prefs>(initialPrefs ?? DEFAULT_PREFS);
   const [mounted, setMounted] = useState(false);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The latest prefs awaiting their debounced DB save. Held so we can flush it
+  // synchronously if the page is hidden/closed before the timer fires —
+  // otherwise the save is lost and the next load's getSettings() clobbers the
+  // cookie's newer value with the stale DB row.
+  const pendingSave = useRef<Prefs | null>(null);
 
   // Before mount we MUST render the server-resolved locale so hydration matches;
   // after mount we can resolve "system" against the real browser languages.
@@ -80,6 +85,11 @@ export function PrefsProvider({
     const tc = THEMES.find((t) => t.key === prefs.theme)?.themeColor;
     if (meta && tc) meta.setAttribute("content", tc);
   }, [prefs.theme]);
+
+  // Reflect the chat wallpaper onto <html> (drives the [data-wallpaper] presets).
+  useEffect(() => {
+    document.documentElement.dataset.wallpaper = prefs.chatWallpaper;
+  }, [prefs.chatWallpaper]);
 
   // Keep the cookie in sync so the next server render is flash-free.
   useEffect(() => {
@@ -111,12 +121,51 @@ export function PrefsProvider({
       });
   }, []);
 
-  const persist = useCallback((next: Prefs) => {
-    if (saveTimer.current) clearTimeout(saveTimer.current);
-    saveTimer.current = setTimeout(() => {
+  // Send the pending prefs now. On page hide/unload we use a keepalive fetch so
+  // the request survives the page going away (sendBeacon can't issue a PUT).
+  const flushSave = useCallback((onUnload = false) => {
+    if (saveTimer.current) {
+      clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+    }
+    const next = pendingSave.current;
+    if (!next) return;
+    pendingSave.current = null;
+    if (onUnload && typeof fetch !== "undefined") {
+      fetch("/api/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(next),
+        keepalive: true,
+      }).catch(() => {});
+    } else {
       api.putSettings(next as unknown as Record<string, unknown>).catch(() => {});
-    }, 400);
+    }
   }, []);
+
+  const persist = useCallback(
+    (next: Prefs) => {
+      pendingSave.current = next;
+      if (saveTimer.current) clearTimeout(saveTimer.current);
+      saveTimer.current = setTimeout(() => flushSave(false), 400);
+    },
+    [flushSave],
+  );
+
+  // Don't lose an in-flight (debounced) save when the tab is backgrounded or
+  // closed — flush it immediately.
+  useEffect(() => {
+    const onPageHide = () => flushSave(true);
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") flushSave(true);
+    };
+    window.addEventListener("pagehide", onPageHide);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("pagehide", onPageHide);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [flushSave]);
 
   const update = useCallback(
     (patch: Partial<Prefs>) =>
@@ -130,6 +179,26 @@ export function PrefsProvider({
 
   const setLang = useCallback((lang: LangPref) => update({ lang }), [update]);
   const setTheme = useCallback((theme: ThemeKey) => update({ theme }), [update]);
+
+  // One-time migration: lift a legacy single signature into the new multi-list
+  // so it's editable in Settings (the signature fallback already *applied* it).
+  // Runs once after the DB prefs hydrate.
+  const migratedSigRef = useRef(false);
+  useEffect(() => {
+    if (migratedSigRef.current || !mounted) return;
+    if (prefs.signatures.length === 0 && prefs.signature.trim()) {
+      migratedSigRef.current = true;
+      const id =
+        typeof crypto !== "undefined" && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `sig-${Date.now()}`;
+      update({
+        signatures: [{ id, name: "", body: prefs.signature.trim() }],
+        activeSignatureId: id,
+        signature: "",
+      });
+    }
+  }, [mounted, prefs.signatures.length, prefs.signature, update]);
 
   const t = useMemo(() => makeT(locale), [locale]);
   const value = useMemo<PrefsCtx>(

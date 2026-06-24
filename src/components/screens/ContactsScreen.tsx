@@ -1,21 +1,27 @@
 "use client";
 
 import { useCallbackRef } from "@/components/util/useCallbackRef";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { RefreshCw, Search, Loader2, Mail, History, AlertCircle, MessageSquare, Megaphone, Bot, MoreVertical, Pin, BellOff, Archive, ArchiveRestore, Clock, X, MailX, Bookmark, Users, Pencil, UserPlus, Send } from "lucide-react";
+import { RefreshCw, Search, Loader2, Mail, History, AlertCircle, MessageSquare, MessageSquarePlus, Megaphone, Bot, MoreVertical, Pin, BellOff, Archive, ArchiveRestore, Clock, X, MailX, Bookmark, Users, Pencil, UserPlus, Send, ChevronRight } from "lucide-react";
 import { api } from "@/lib/client/api";
 import type { ContactDTO, GroupThreadDTO, SearchResultDTO } from "@/lib/api/dto";
 import { Avatar } from "@/components/Avatar";
 import { Header } from "@/components/Header";
 import { LanguageButton } from "@/components/LanguageButton";
 import { ProfileSheet } from "@/components/ProfileSheet";
+import { SyncBurst, type Burst } from "@/components/SyncBurst";
 import { ContactTooltip } from "@/components/ContactTooltip";
 import { useOnEscape } from "@/components/util/useOnEscape";
+import { useBackClose, useExitConfirm } from "@/components/util/useBackClose";
+import { useKeyboardViewport } from "@/components/util/useKeyboardViewport";
 import { usePrefs, useT } from "@/components/prefs/PrefsProvider";
+import { signatureToAppend, styledBodyHtml, dirFor } from "@/lib/prefs/prefs";
 import type { TFunction } from "@/lib/i18n";
 import { formatListStamp } from "@/lib/client/format";
+import { getInbox, saveInbox } from "@/lib/client/snapshot";
+import { warmInbox } from "@/lib/client/warm";
 import { avatarColor, displayNameFor } from "@/lib/utils";
 
 // The inbox split into messenger-style buckets. People/channels/bots are
@@ -43,7 +49,7 @@ export function ContactsScreen({
   lastSyncAt: number | null;
 }) {
   const router = useRouter();
-  const { prefs, t } = usePrefs();
+  const { prefs, locale, t } = usePrefs();
   const [contacts, setContacts] = useState<ContactDTO[]>([]);
   const [groups, setGroups] = useState<GroupThreadDTO[]>([]);
   const [search, setSearch] = useState("");
@@ -65,21 +71,129 @@ export function ContactsScreen({
   // New-conversation flow: a FAB → a tiny menu → the compose overlay. "direct"
   // opens a 1:1 (with a new or existing contact); "group" starts a group chat.
   const [compose, setCompose] = useState<null | "menu" | "direct" | "group">(null);
+  // A typed-but-unknown email the user chose to start a chat with from search.
+  const [directSeed, setDirectSeed] = useState<string | null>(null);
   const [msgResults, setMsgResults] = useState<SearchResultDTO[]>([]);
   const [searchingMsgs, setSearchingMsgs] = useState(false);
+  const [remoteSearching, setRemoteSearching] = useState(false);
+  const [remoteNote, setRemoteNote] = useState<string | null>(null);
+  const [remoteMore, setRemoteMore] = useState(false);
   const [booting, setBooting] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [statusError, setStatusError] = useState(false);
+  // The sync flourish: a new object (fresh id) restarts the overlay even when the
+  // count repeats. burstSeq just gives each firing a unique key.
+  const [burst, setBurst] = useState<Burst | null>(null);
+  const burstSeq = useRef(0);
+
+  // The device Back button dismisses the compose FAB's little chat/group menu
+  // (like tapping its backdrop) instead of leaving the inbox.
+  useBackClose(() => setCompose(null), compose === "menu");
+
+  // With an active search, Back just clears it (like the box's ✕) and returns to
+  // the plain inbox — never an exit from the app while a search is on screen.
+  useBackClose(() => setSearch(""), search.length > 0);
+
+  // At the root inbox, leaving the app takes two Back presses: the first shows a
+  // hint, a second (within a couple seconds) actually exits.
+  const exitPrompting = useExitConfirm();
+
+  // Swipe between tabs (Telegram-style): drag the list sideways to step through
+  // the tab row. Direction-aware — in RTL the tabs read right-to-left, so a
+  // rightward drag advances; in LTR a leftward drag does. Vertical scrolling is
+  // left alone — we only engage once a gesture is clearly horizontal. Disabled
+  // while searching (the list then spans every bucket, so tabs don't apply).
+  const isRTL = dirFor(locale) === "rtl";
+  const listRef = useRef<HTMLDivElement>(null);
+  const swipeRef = useRef<{ x: number; y: number; mode: "none" | "swipe" | "scroll" } | null>(null);
+  const dragXRef = useRef(0);
+  const [dragX, setDragX] = useState(0);
+  const [sliding, setSliding] = useState(false);
+  const setDrag = (v: number) => {
+    dragXRef.current = v;
+    setDragX(v);
+  };
+
+  // The tab one step from the current one in the drag's direction, or null at an
+  // edge. A leftward drag (dx < 0) is "forward" in LTR and "backward" in RTL.
+  function tabAfterDrag(dx: number): TabKey | null {
+    const i = TABS.findIndex((tb) => tb.key === tab);
+    const forward = isRTL ? dx > 0 : dx < 0;
+    const next = i + (forward ? 1 : -1);
+    return next >= 0 && next < TABS.length ? TABS[next].key : null;
+  }
+
+  function onSwipeStart(e: React.TouchEvent) {
+    if (search || booting) return; // swipe-nav only on the plain, settled list
+    const touch = e.touches[0];
+    swipeRef.current = { x: touch.clientX, y: touch.clientY, mode: "none" };
+  }
+  function onSwipeMove(e: React.TouchEvent) {
+    const s = swipeRef.current;
+    if (!s) return;
+    const touch = e.touches[0];
+    const dx = touch.clientX - s.x;
+    const dy = touch.clientY - s.y;
+    // Lock the gesture once it's travelled enough: a clearly horizontal move is a
+    // tab swipe, anything else stays a vertical scroll we keep our hands off.
+    if (s.mode === "none" && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) {
+      s.mode = Math.abs(dx) > Math.abs(dy) * 1.3 ? "swipe" : "scroll";
+      if (s.mode === "swipe") setSliding(false);
+    }
+    if (s.mode === "swipe") {
+      const w = listRef.current?.clientWidth ?? 320;
+      // Rubber-band at the ends (no tab that way) so the edge pushes back instead
+      // of dragging into emptiness.
+      const resist = tabAfterDrag(dx) ? 1 : 0.25;
+      setDrag(Math.max(-w, Math.min(w, dx * resist)));
+    }
+  }
+  function onSwipeEnd() {
+    const s = swipeRef.current;
+    swipeRef.current = null;
+    if (!s || s.mode !== "swipe") return;
+    const w = listRef.current?.clientWidth ?? 320;
+    const trigger = Math.max(56, w * 0.22);
+    const dx = dragXRef.current;
+    const next = Math.abs(dx) >= trigger ? tabAfterDrag(dx) : null;
+    if (next) {
+      // Slide the incoming tab in from the edge the drag was heading toward.
+      const enterFrom = dx < 0 ? w : -w;
+      selectTab(next);
+      setSliding(false);
+      setDrag(enterFrom);
+      requestAnimationFrame(() => {
+        setSliding(true);
+        setDrag(0);
+      });
+    } else if (dx !== 0) {
+      // Below the threshold — spring back to where we started.
+      setSliding(true);
+      setDrag(0);
+    }
+  }
 
   const reload = useCallbackRef(async () => {
     const [{ contacts }, { groups }] = await Promise.all([api.contacts(), api.groups()]);
     setContacts(contacts);
     setGroups(groups);
+    saveInbox(accountEmail, contacts, groups);
   });
 
-  const runSync = useCallbackRef(async (label: string) => {
+  // Kick off the sync flourish over the list. A real downpour of envelopes when
+  // mail actually arrived (scaled to how much); a quiet light-sweep when a manual
+  // refresh found nothing. Background polls with nothing new stay silent, and the
+  // whole thing is opt-out via prefs — the status pill is the honest signal.
+  function fireBurst(count: number, manual: boolean) {
+    if (!prefs.syncBurst) return;
+    if (count <= 0 && !manual) return;
+    burstSeq.current += 1;
+    setBurst({ id: burstSeq.current, kind: count > 0 ? "rain" : "shimmer", count });
+  }
+
+  const runSync = useCallbackRef(async (label: string, opts?: { manual?: boolean }) => {
     setSyncing(true);
     setStatusError(false);
     setStatus(label);
@@ -87,6 +201,7 @@ export function ContactsScreen({
       const { newCount } = await api.sync();
       await reload();
       setStatus(newCount > 0 ? t("chats.added", { count: newCount }) : t("chats.allUpToDate"));
+      fireBurst(newCount, opts?.manual ?? false);
     } catch (e) {
       setStatusError(true);
       setStatus(e instanceof Error ? e.message : t("chats.syncFailed"));
@@ -104,6 +219,7 @@ export function ContactsScreen({
       if (newCount > 0) {
         setStatusError(false);
         setStatus(t("chats.added", { count: newCount }));
+        fireBurst(newCount, false);
       }
     } catch {
       /* transient — next tick retries */
@@ -133,9 +249,18 @@ export function ContactsScreen({
     if (saved && TABS.some((t) => t.key === saved)) setTab(saved as TabKey);
   }, []);
 
-  // Boot: show cached contacts instantly, then sync (initial on first login).
+  // Boot: paint the persisted top-chats snapshot instantly (no boot spinner on a
+  // return visit), then fetch the full list and sync. Reading localStorage in an
+  // effect — not in initial state — keeps the SSR/CSR markup identical, so there's
+  // no hydration mismatch; the snapshot just lands a frame later (still instant).
   useEffect(() => {
     let alive = true;
+    const snap = getInbox(accountEmail);
+    if (snap) {
+      setContacts(snap.contacts);
+      setGroups(snap.groups);
+      setBooting(false);
+    }
     (async () => {
       try {
         const [{ contacts }, { groups }] = await Promise.all([
@@ -145,9 +270,13 @@ export function ContactsScreen({
         if (alive) {
           setContacts(contacts);
           setGroups(groups);
+          saveInbox(accountEmail, contacts, groups);
+          // Preload the first thread of each top chat in the background so they
+          // open instantly and survive a connection drop.
+          void warmInbox(accountEmail, contacts, groups);
         }
       } catch {
-        /* ignore — sync will populate */
+        /* ignore — the snapshot stays on screen; sync will populate when back online */
       } finally {
         if (alive) setBooting(false);
       }
@@ -163,6 +292,8 @@ export function ContactsScreen({
   // mailbox (not just contact names) and show matching messages below.
   useEffect(() => {
     const q = search.trim();
+    setRemoteNote(null);
+    setRemoteMore(false);
     if (q.length < 2) {
       setMsgResults([]);
       setSearchingMsgs(false);
@@ -181,6 +312,36 @@ export function ContactsScreen({
     }, 300);
     return () => clearTimeout(handle);
   }, [search]);
+
+  // Search the whole mailbox on the server (IMAP), importing matches that were
+  // never synced — then refresh contacts and the local results so the new hits
+  // show up as real, openable messages. `all` pulls a big batch (with a warning).
+  async function searchServer(all = false) {
+    const q = search.trim();
+    if (q.length < 2 || remoteSearching) return;
+    setRemoteSearching(true);
+    setRemoteNote(null);
+    try {
+      const { imported, more } = await api.searchRemote(q, all ? 500 : 40);
+      setRemoteMore(more);
+      await reload();
+      try {
+        const { results } = await api.searchMessages(q);
+        setMsgResults(results);
+      } catch {
+        /* keep the prior results on a refresh hiccup */
+      }
+      setRemoteNote(
+        imported > 0
+          ? t("chats.searchServerDone", { count: imported })
+          : t("chats.searchServerNone"),
+      );
+    } catch (e) {
+      setRemoteNote(e instanceof Error ? e.message : t("common.loadFailed"));
+    } finally {
+      setRemoteSearching(false);
+    }
+  }
 
   async function loadOlder() {
     setLoadingOlder(true);
@@ -250,6 +411,12 @@ export function ContactsScreen({
     return [...list].sort((a, b) => Number(b.pinned) - Number(a.pinned));
   }, [contacts, visibleBase, search, tab]);
 
+  // As soon as the search box looks like an email that isn't already a contact,
+  // offer to open a chat with that address (assuming @gmail.com on a bare "@").
+  const searchEmail = emailCandidate(search);
+  const searchEmailKnown =
+    searchEmail !== null && contacts.some((c) => c.email.toLowerCase() === searchEmail);
+
   async function applyState(
     contactId: string,
     patch: { pinned?: boolean; muted?: boolean; archived?: boolean; snoozedUntil?: number | null },
@@ -302,12 +469,11 @@ export function ContactsScreen({
     <div className="app-screen relative mx-auto flex max-w-2xl flex-col" style={{ background: "var(--chat-panel)" }}>
       <Header
         title={t("app.name")}
-        subtitle={accountEmail}
         actions={
           <>
             <LanguageButton />
             <button
-              onClick={() => runSync(t("chats.syncing"))}
+              onClick={() => runSync(t("chats.syncing"), { manual: true })}
               disabled={syncing}
               className="flex h-9 w-9 items-center justify-center rounded-full active:bg-black/10"
               aria-label={t("chats.sync")}
@@ -316,10 +482,22 @@ export function ContactsScreen({
             </button>
             <button
               onClick={() => setShowProfile(true)}
-              className="ms-1 flex shrink-0 items-center justify-center rounded-full active:opacity-80"
+              className="ms-1 flex min-w-0 shrink items-center gap-2 rounded-full active:opacity-80"
               aria-label={t("profile.title")}
               title={t("profile.title")}
             >
+              <span className="flex min-w-0 max-w-[42vw] flex-col leading-tight">
+                <span className="truncate text-[13px] font-semibold">
+                  {displayNameFor(displayName, accountEmail)}
+                </span>
+                <span
+                  className="truncate text-[11px]"
+                  style={{ color: "var(--muted)" }}
+                  dir="ltr"
+                >
+                  {accountEmail}
+                </span>
+              </span>
               <Avatar
                 name={displayNameFor(displayName, accountEmail)}
                 color={avatarColor(accountEmail)}
@@ -400,12 +578,58 @@ export function ContactsScreen({
         </div>
       )}
 
-      {/* List */}
-      <div className="scroll-area flex-1 overflow-y-auto">
+      {/* List — drag sideways to move between tabs. The sync flourish overlays
+          this box as a non-scrolling sibling, so the heap stays put while rows
+          scroll underneath it. */}
+      <div className="relative flex min-h-0 flex-1 flex-col">
+      <div
+        ref={listRef}
+        className="scroll-area flex-1 overflow-y-auto"
+        onTouchStart={onSwipeStart}
+        onTouchMove={onSwipeMove}
+        onTouchEnd={onSwipeEnd}
+        onTouchCancel={onSwipeEnd}
+      >
+        <div
+          className="flex min-h-full flex-col"
+          style={{
+            transform: dragX ? `translateX(${dragX}px)` : undefined,
+            transition: sliding ? "transform 240ms cubic-bezier(0.22,0.61,0.36,1)" : undefined,
+            willChange: dragX || sliding ? "transform" : undefined,
+          }}
+          onTransitionEnd={() => setSliding(false)}
+        >
         {booting ? (
-          <CenterMsg icon={<Loader2 className="h-8 w-8 animate-spin" />} text={t("common.loading")} />
+          <CenterMsg grow icon={<Loader2 className="h-8 w-8 animate-spin" />} text={t("common.loading")} />
         ) : (
           <>
+            {/* Type an email that isn't a contact yet → start a chat with it */}
+            {searchEmail && !searchEmailKnown && (
+              <button
+                onClick={() => {
+                  setDirectSeed(searchEmail);
+                  setCompose("direct");
+                }}
+                className="flex w-full items-center gap-3 px-3 py-3 text-start active:bg-black/5"
+                style={{ borderBottom: "1px solid var(--border)" }}
+              >
+                <div
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white"
+                  style={{ background: "var(--accent)" }}
+                >
+                  <MessageSquarePlus className="h-5 w-5" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-[14px] font-medium">
+                    {t("chats.startChatWith", { email: searchEmail })}
+                  </div>
+                  <div className="truncate text-[12px]" style={{ color: "var(--muted)" }} dir="ltr">
+                    {searchEmail}
+                  </div>
+                </div>
+              </button>
+            )}
+
             {tab === "group"
               ? filteredGroups.length > 0 && (
                   <ul>
@@ -415,11 +639,16 @@ export function ContactsScreen({
                   </ul>
                 )
               : filtered.length > 0 && (
-                  <ul>
-                    {filtered.map((c) => (
-                      <ContactRow key={c.id} contact={c} onMenu={() => setMenuContact(c)} />
-                    ))}
-                  </ul>
+                  <>
+                    {search.trim().length >= 1 && (
+                      <SectionHeader>{t("chats.section.contacts")}</SectionHeader>
+                    )}
+                    <ul>
+                      {filtered.map((c) => (
+                        <ContactRow key={c.id} contact={c} onMenu={() => setMenuContact(c)} />
+                      ))}
+                    </ul>
+                  </>
                 )}
 
             {/* Message search results (mailbox-wide) */}
@@ -441,6 +670,40 @@ export function ContactsScreen({
                     ))}
                   </ul>
                 )}
+
+                {/* Search the whole mailbox on the server (beyond the local cache) */}
+                <div className="px-3 pb-3 pt-1">
+                  <button
+                    onClick={() => searchServer(false)}
+                    disabled={remoteSearching}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-medium disabled:opacity-60"
+                    style={{ border: "1px solid var(--border)", color: "var(--accent)" }}
+                  >
+                    {remoteSearching ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Search className="h-4 w-4" />
+                    )}
+                    {t("chats.searchServer")}
+                  </button>
+                  {remoteNote && (
+                    <p className="mt-2 text-center text-[12px]" style={{ color: "var(--muted)" }}>
+                      {remoteNote}
+                    </p>
+                  )}
+                  {remoteMore && !remoteSearching && (
+                    <button
+                      onClick={() => {
+                        if (window.confirm(t("chats.searchServerAllWarn"))) void searchServer(true);
+                      }}
+                      className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl py-2 text-[12px] font-medium"
+                      style={{ border: "1px dashed var(--border)", color: "var(--muted)" }}
+                    >
+                      <AlertCircle className="h-3.5 w-3.5" />
+                      {t("chats.searchServerAll")}
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 
@@ -468,6 +731,7 @@ export function ContactsScreen({
             {(tab === "group" ? filteredGroups.length === 0 : filtered.length === 0) &&
               !search && (
                 <CenterMsg
+                  grow
                   icon={tab === "group" ? <Users className="h-10 w-10" /> : <Mail className="h-10 w-10" />}
                   text={
                     syncing
@@ -489,6 +753,9 @@ export function ContactsScreen({
             )}
           </>
         )}
+        </div>
+      </div>
+        <SyncBurst burst={burst} onDone={() => setBurst(null)} />
       </div>
 
       {menuContact && (
@@ -536,12 +803,32 @@ export function ContactsScreen({
         </div>
       )}
 
+      {/* "Press Back again to exit" — shown after the first exit-Back at the root */}
+      {exitPrompting && (
+        <div
+          className="pointer-events-none absolute inset-x-0 bottom-6 z-40 flex justify-center px-4"
+          role="status"
+          aria-live="polite"
+        >
+          <span
+            className="rounded-full px-4 py-2 text-[13px] font-medium text-white shadow-lg"
+            style={{ background: "rgba(0,0,0,0.82)" }}
+          >
+            {t("chats.pressBackToExit")}
+          </span>
+        </div>
+      )}
+
       {(compose === "direct" || compose === "group") && (
         <ComposeOverlay
           mode={compose}
           contacts={contacts}
           accountEmail={accountEmail}
-          onClose={() => setCompose(null)}
+          initialEmail={compose === "direct" ? directSeed ?? undefined : undefined}
+          onClose={() => {
+            setCompose(null);
+            setDirectSeed(null);
+          }}
         />
       )}
     </div>
@@ -642,21 +929,23 @@ function ContactRow({ contact, onMenu }: { contact: ContactDTO; onMenu: () => vo
         <Avatar name={contact.name} color={contact.avatarColor} email={contact.email} />
         <div className="min-w-0 flex-1">
           <div className="flex items-baseline justify-between gap-2">
-            <span className="flex min-w-0 items-center gap-1">
+            <span className="flex min-w-0 items-baseline gap-1.5">
               {contact.senderType === "channel" && (
-                <Megaphone className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--muted)" }} />
+                <Megaphone className="h-3.5 w-3.5 shrink-0 self-center" style={{ color: "var(--muted)" }} />
               )}
               {contact.senderType === "bot" && (
-                <Bot className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--muted)" }} />
+                <Bot className="h-3.5 w-3.5 shrink-0 self-center" style={{ color: "var(--muted)" }} />
               )}
-              <ContactTooltip
-                email={contact.email}
-                name={contact.name}
-                senderType={contact.senderType}
-                className="truncate text-[15px] font-semibold"
-              >
-                {contact.name}
-              </ContactTooltip>
+              <span className="min-w-0 truncate text-[15px] font-semibold">{contact.name}</span>
+              {contact.email && contact.email !== contact.name && (
+                <span
+                  className="min-w-0 shrink truncate text-[12px]"
+                  style={{ color: "var(--muted)" }}
+                  dir="ltr"
+                >
+                  {contact.email}
+                </span>
+              )}
             </span>
             <span
               className="flex shrink-0 items-center gap-1 text-[11px]"
@@ -673,7 +962,7 @@ function ContactRow({ contact, onMenu }: { contact: ContactDTO; onMenu: () => vo
               dir="auto"
             >
               {contact.muted && <BellOff className="h-3 w-3 shrink-0" />}
-              <span className="truncate">{contact.lastSnippet || contact.email}</span>
+              <span className="truncate">{contact.lastSnippet}</span>
             </span>
             {contact.unreadCount > 0 && (
               <span
@@ -787,6 +1076,9 @@ function ActionSheet({
   const t = useT();
   useOnEscape(onClose);
   const [mode, setMode] = useState<"main" | "snooze">("main");
+  // Back mirrors the sheet's own affordance: from the snooze sub-menu it steps
+  // back to the main list (like its "back" row); from the main list it closes.
+  useBackClose(() => (mode === "snooze" ? setMode("main") : onClose()));
   const snoozed = contact.snoozedUntil != null && contact.snoozedUntil > Date.now();
   return (
     <div className="fixed inset-0 z-50 flex flex-col justify-end" onClick={onClose}>
@@ -897,6 +1189,7 @@ function SavedOverlay({ onClose }: { onClose: () => void }) {
   const t = useT();
   const [saved, setSaved] = useState<SearchResultDTO[] | null>(null);
   useOnEscape(onClose);
+  useBackClose(onClose);
   useEffect(() => {
     let alive = true;
     api
@@ -938,10 +1231,10 @@ function SavedOverlay({ onClose }: { onClose: () => void }) {
   );
 }
 
-function CenterMsg({ icon, text }: { icon: React.ReactNode; text: string }) {
+function CenterMsg({ icon, text, grow }: { icon: React.ReactNode; text: string; grow?: boolean }) {
   return (
     <div
-      className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center"
+      className={`flex ${grow ? "flex-1" : "h-full"} flex-col items-center justify-center gap-3 px-6 text-center`}
       style={{ color: "var(--muted)" }}
     >
       {icon}
@@ -952,6 +1245,19 @@ function CenterMsg({ icon, text }: { icon: React.ReactNode; text: string }) {
 
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
+// Turn what's typed into a startable email once it looks like one. The instant an
+// "@" appears we assume @gmail.com (the common case) and keep assuming it while
+// the domain is still a prefix of "gmail.com"; type any other real domain and we
+// honour it (only once it's a valid address). No "@" yet → it's a name search.
+function emailCandidate(raw: string): string | null {
+  const s = raw.trim().toLowerCase();
+  if (!s || /\s/.test(s) || !s.includes("@")) return null;
+  const [local, domain] = s.split("@");
+  if (!local) return null;
+  if (domain === "" || "gmail.com".startsWith(domain)) return `${local}@gmail.com`;
+  return EMAIL_RE.test(s) ? s : null;
+}
+
 // Start a new conversation. One recipient → a 1:1 chat (with a new address you
 // type, or an existing contact you pick); two or more → a real group (one email
 // to a shared To-set, so everyone sees each other). The subject is the topic /
@@ -960,22 +1266,46 @@ function ComposeOverlay({
   mode,
   contacts,
   accountEmail,
+  initialEmail,
   onClose,
 }: {
   mode: "direct" | "group";
   contacts: ContactDTO[];
   accountEmail: string;
+  initialEmail?: string;
   onClose: () => void;
 }) {
   const router = useRouter();
   const { prefs, t } = usePrefs();
-  const [recipients, setRecipients] = useState<{ address: string; name: string | null }[]>([]);
+  const [recipients, setRecipients] = useState<{ address: string; name: string | null }[]>(
+    initialEmail ? [{ address: initialEmail.toLowerCase(), name: null }] : [],
+  );
   const [input, setInput] = useState("");
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
+  const [showSubject, setShowSubject] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useOnEscape(onClose);
+
+  // The 1:1 "new chat" view is a full-screen fixed overlay with a composer at the
+  // bottom. Pin it to the visual viewport so opening the keyboard doesn't pan the
+  // whole thing (and its background) upward — only the composer rides the keyboard.
+  const directOverlayRef = useRef<HTMLDivElement>(null);
+  const directView = mode === "direct" && recipients.length === 1;
+  useKeyboardViewport(directOverlayRef, directView);
+
+  // Back mirrors the header affordance: from the 1:1 chat view it steps back to
+  // the recipient picker (like the view's ‹ arrow); otherwise it closes compose.
+  useBackClose(() => {
+    if (directView) {
+      setRecipients([]);
+      setError(null);
+      setShowSubject(false);
+    } else {
+      onClose();
+    }
+  });
 
   const selfLc = accountEmail.toLowerCase();
 
@@ -993,6 +1323,21 @@ function ComposeOverlay({
       )
       .slice(0, 6);
   }, [input, contacts, recipients, selfLc]);
+
+  // Messenger-style picker for a 1:1 chat — your whole address book (filtered by
+  // what's typed), tap to open the chat. Plus a "start with this email" row when
+  // a brand-new address is typed.
+  const pickList = useMemo(() => {
+    const q = input.trim().toLowerCase();
+    return contacts
+      .filter(
+        (c) =>
+          c.email.toLowerCase() !== selfLc &&
+          (!q || c.name.toLowerCase().includes(q) || c.email.toLowerCase().includes(q)),
+      )
+      .slice(0, 60);
+  }, [contacts, input, selfLc]);
+  const typedEmail = EMAIL_RE.test(input.trim().toLowerCase()) ? input.trim().toLowerCase() : null;
 
   function addRecipient(address: string, name: string | null) {
     const a = address.trim().toLowerCase();
@@ -1048,14 +1393,16 @@ function ComposeOverlay({
     }
     setSending(true);
     setError(null);
-    // Append the user's signature to the first message of a new conversation.
-    const sig = prefs.signature.trim();
+    // Append the active signature to the first message of a new conversation
+    // (honouring the off / new-chat / always mode chosen in Settings).
+    const sig = signatureToAppend(prefs, true);
     const finalBody = sig ? `${body.trim()}\n\n${sig}` : body.trim();
     try {
       const res = await api.compose({
         to: recips.map((r) => ({ address: r.address, name: r.name })),
         subject: subject.trim(),
         body: finalBody,
+        bodyHtml: styledBodyHtml(prefs, finalBody),
       });
       router.push(`/chats/${res.contactId}/${res.threadId}`);
     } catch (e) {
@@ -1064,7 +1411,119 @@ function ComposeOverlay({
     }
   }
 
+  const isDirect = mode === "direct";
   const groupish = mode === "group" || recipients.length >= 2;
+
+  // Direct chat with the recipient chosen — a real, empty chat you just type in
+  // (no email form). The first message creates the conversation.
+  if (isDirect && recipients.length === 1) {
+    const r = recipients[0];
+    return (
+      <div
+        ref={directOverlayRef}
+        className="chat-wallpaper fixed inset-x-0 top-0 z-50 flex h-[100dvh] flex-col overflow-hidden"
+        style={{ backgroundColor: "var(--chat-bg)" }}
+      >
+        <div
+          className="flex items-center gap-3 px-2 py-2"
+          style={{ background: "var(--chat-header)", borderBottom: "1px solid var(--border)" }}
+        >
+          <button
+            onClick={() => {
+              setRecipients([]);
+              setError(null);
+              setShowSubject(false);
+            }}
+            className="flex h-9 w-9 items-center justify-center rounded-full active:bg-black/10"
+            aria-label={t("common.back")}
+          >
+            <ChevronRight className="h-6 w-6" />
+          </button>
+          <Avatar name={r.name || r.address} color={avatarColor(r.address)} email={r.address} size={38} />
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[15px] font-semibold" dir="auto">
+              {r.name || r.address}
+            </div>
+            <div className="truncate text-[12px]" style={{ color: "var(--muted)" }} dir="ltr">
+              {r.address}
+            </div>
+          </div>
+          <button
+            onClick={onClose}
+            aria-label={t("common.close")}
+            className="flex h-9 w-9 items-center justify-center rounded-full active:bg-black/10"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        <div
+          className="flex flex-1 flex-col items-center justify-center gap-2 px-8 text-center"
+          style={{ color: "var(--muted)" }}
+        >
+          <MessageSquare className="h-12 w-12" />
+          <p className="text-sm">{t("chats.startHint")}</p>
+        </div>
+
+        {error && (
+          <div
+            className="mx-3 mb-2 rounded-lg px-3 py-2 text-center text-xs"
+            style={{ background: "#fee2e2", color: "#b91c1c" }}
+          >
+            {error}
+          </div>
+        )}
+
+        {showSubject ? (
+          <input
+            value={subject}
+            onChange={(e) => setSubject(e.target.value)}
+            placeholder={t("chats.subjectPlaceholder")}
+            dir="auto"
+            autoFocus
+            className="w-full bg-transparent px-3 py-2 text-sm outline-none"
+            style={{ background: "var(--chat-header)", borderTop: "1px solid var(--border)" }}
+          />
+        ) : (
+          <button
+            onClick={() => setShowSubject(true)}
+            className="px-3 py-1.5 text-start text-[12px] font-medium"
+            style={{ color: "var(--accent)" }}
+          >
+            + {t("chats.addSubject")}
+          </button>
+        )}
+
+        <div className="flex items-end gap-2 px-2 py-2" style={{ background: "var(--chat-header)" }}>
+          <textarea
+            value={body}
+            onChange={(e) => setBody(e.target.value)}
+            onKeyDown={(e) => {
+              if (prefs.enterToSend && e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void submit();
+              }
+            }}
+            placeholder={t("chats.bodyPlaceholder")}
+            dir="auto"
+            rows={1}
+            autoFocus
+            className="composer-input max-h-32 flex-1 resize-none rounded-2xl px-3 py-2 text-sm outline-none"
+            style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
+          />
+          <button
+            onClick={submit}
+            disabled={sending || !body.trim()}
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white disabled:opacity-50"
+            style={{ background: "var(--accent)" }}
+            aria-label={t("chats.send")}
+          >
+            {sending ? <Loader2 className="h-5 w-5 animate-spin" /> : <Send className="h-5 w-5" />}
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col" style={{ background: "var(--chat-panel)" }}>
@@ -1076,15 +1535,17 @@ function ComposeOverlay({
           <X className="h-5 w-5" />
         </button>
         <span className="flex-1 font-semibold">{groupish ? t("chats.newGroup") : t("chats.newChat")}</span>
-        <button
-          onClick={submit}
-          disabled={sending}
-          className="flex items-center gap-1.5 rounded-full px-4 py-1.5 text-sm font-semibold text-white disabled:opacity-50"
-          style={{ background: "var(--accent)" }}
-        >
-          {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-          {t("chats.send")}
-        </button>
+        {!isDirect && (
+          <button
+            onClick={submit}
+            disabled={sending}
+            className="flex items-center gap-1.5 rounded-full px-4 py-1.5 text-sm font-semibold text-white disabled:opacity-50"
+            style={{ background: "var(--accent)" }}
+          >
+            {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+            {t("chats.send")}
+          </button>
+        )}
       </div>
 
       <div className="scroll-area flex-1 overflow-y-auto">
@@ -1132,50 +1593,101 @@ function ComposeOverlay({
               {t("chats.groupRecipientsHint", { count: recipients.length })}
             </div>
           )}
+          {isDirect && recipients.length === 0 && (
+            <div className="mt-1.5 text-[11px]" style={{ color: "var(--muted)" }}>
+              {t("chats.pickContact")}
+            </div>
+          )}
         </div>
 
-        {/* Existing-contact suggestions */}
-        {suggestions.length > 0 && (
-          <ul style={{ borderBottom: "1px solid var(--border)" }}>
-            {suggestions.map((c) => (
-              <li key={c.id}>
-                <button
-                  onClick={() => addRecipient(c.email, c.name)}
-                  className="flex w-full items-center gap-3 px-3 py-2 text-start active:bg-black/5"
+        {isDirect ? (
+          <>
+            {/* Open a chat with a freshly typed address */}
+            {typedEmail && !contacts.some((c) => c.email.toLowerCase() === typedEmail) && (
+              <button
+                onClick={() => addRecipient(typedEmail, null)}
+                className="flex w-full items-center gap-3 px-3 py-2.5 text-start active:bg-black/5"
+                style={{ borderBottom: "1px solid var(--border)" }}
+              >
+                <div
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+                  style={{ background: "var(--chat-header)" }}
                 >
-                  <Avatar name={c.name} color={c.avatarColor} email={c.email} size={36} />
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-[14px] font-medium" dir="auto">
-                      {c.name}
+                  <Send className="h-4 w-4" style={{ color: "var(--accent)" }} />
+                </div>
+                <span className="truncate text-[13px] font-medium" dir="ltr">
+                  {t("chats.startChatWith", { email: typedEmail })}
+                </span>
+              </button>
+            )}
+            {/* Your address book — tap to open the chat */}
+            <ul>
+              {pickList.map((c) => (
+                <li key={c.id}>
+                  <button
+                    onClick={() => addRecipient(c.email, c.name)}
+                    className="flex w-full items-center gap-3 px-3 py-2 text-start active:bg-black/5"
+                  >
+                    <Avatar name={c.name} color={c.avatarColor} email={c.email} size={38} />
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[14px] font-medium" dir="auto">
+                        {c.name}
+                      </div>
+                      <div className="truncate text-[12px]" style={{ color: "var(--muted)" }} dir="ltr">
+                        {c.email}
+                      </div>
                     </div>
-                    <div className="truncate text-[12px]" style={{ color: "var(--muted)" }} dir="ltr">
-                      {c.email}
-                    </div>
-                  </div>
-                </button>
-              </li>
-            ))}
-          </ul>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </>
+        ) : (
+          <>
+            {/* Existing-contact suggestions */}
+            {suggestions.length > 0 && (
+              <ul style={{ borderBottom: "1px solid var(--border)" }}>
+                {suggestions.map((c) => (
+                  <li key={c.id}>
+                    <button
+                      onClick={() => addRecipient(c.email, c.name)}
+                      className="flex w-full items-center gap-3 px-3 py-2 text-start active:bg-black/5"
+                    >
+                      <Avatar name={c.name} color={c.avatarColor} email={c.email} size={36} />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-[14px] font-medium" dir="auto">
+                          {c.name}
+                        </div>
+                        <div className="truncate text-[12px]" style={{ color: "var(--muted)" }} dir="ltr">
+                          {c.email}
+                        </div>
+                      </div>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            {/* Subject — the group name / topic */}
+            <input
+              value={subject}
+              onChange={(e) => setSubject(e.target.value)}
+              placeholder={t("chats.subjectGroupPlaceholder")}
+              dir="auto"
+              className="w-full bg-transparent px-3 py-2.5 text-sm outline-none"
+              style={{ borderBottom: "1px solid var(--border)" }}
+            />
+
+            {/* Body */}
+            <textarea
+              value={body}
+              onChange={(e) => setBody(e.target.value)}
+              placeholder={t("chats.bodyPlaceholder")}
+              dir="auto"
+              className="min-h-[180px] w-full resize-none bg-transparent px-3 py-3 text-sm outline-none"
+            />
+          </>
         )}
-
-        {/* Subject — the conversation topic (group name for a group) */}
-        <input
-          value={subject}
-          onChange={(e) => setSubject(e.target.value)}
-          placeholder={groupish ? t("chats.subjectGroupPlaceholder") : t("chats.subjectPlaceholder")}
-          dir="auto"
-          className="w-full bg-transparent px-3 py-2.5 text-sm outline-none"
-          style={{ borderBottom: "1px solid var(--border)" }}
-        />
-
-        {/* Body */}
-        <textarea
-          value={body}
-          onChange={(e) => setBody(e.target.value)}
-          placeholder={t("chats.bodyPlaceholder")}
-          dir="auto"
-          className="min-h-[180px] w-full resize-none bg-transparent px-3 py-3 text-sm outline-none"
-        />
 
         {error && (
           <div

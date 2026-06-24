@@ -9,10 +9,15 @@ import { detectSmtpServer } from "./providers";
 import { makeSnippet, normalizeEmail } from "../utils";
 import { textToHtml } from "../mail/quote";
 import { sanitizeEmailHtml } from "../mail/html";
+import { connectForAccount } from "../imap/client";
+import { withAccountLock } from "../imap/lock";
 import {
+  getAttachment,
   getContact,
+  getMessage,
   getThread,
   getThreadMessages,
+  listThreadsByContact,
   insertAttachment,
   insertSentMessage,
   listSendAsAddresses,
@@ -476,4 +481,209 @@ export async function composeNew(
     recomputeContact(contactId);
   });
   return { row, threadId, contactId };
+}
+
+// ── Forward: pass existing messages along to someone else ───────────────────
+// Email's real forwarding family — never a fabricated "share". Modes:
+//  · "inline"  → standard Fwd with the original From/Date/Subject/To block kept
+//                (attribution) + the original files re-attached. The default.
+//  · "plain"   → the content only, no attribution — an honest new message that
+//                happens to carry the same text (no provenance, no files).
+//  · "eml"     → the raw original message attached as a .eml (message/rfc822),
+//                fetched from IMAP — fully faithful, for reporting/escalation.
+export type ForwardMode = "inline" | "plain" | "eml";
+
+export interface ForwardInput {
+  messageIds: string[];
+  // Target — one of: an exact existing thread, an existing contact (→ their
+  // latest thread), or raw recipients for a brand-new conversation.
+  threadId?: string;
+  contactId?: string;
+  to?: { address: string; name: string | null }[];
+  cc?: { address: string; name: string | null }[];
+  mode: ForwardMode;
+  fromAddress?: string;
+}
+
+function escapeForwardHtml(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+// One forwarded message as text + html. `withHeader` adds the standard
+// "forwarded message" attribution block; without it, just the content.
+function forwardBlock(m: MessageRow, withHeader: boolean): { text: string; html: string } {
+  const text = (m.body_text?.trim() || m.snippet || "").trim();
+  const html = m.body_html?.trim() ? m.body_html : textToHtml(text);
+  if (!withHeader) return { text, html };
+  const from = `${m.from_name?.trim() || ""} <${m.from_email ?? ""}>`.trim();
+  const when = new Date(m.date).toLocaleString();
+  const toList = parseAddrArray(m.to_json)
+    .map((a) => a.address)
+    .filter(Boolean)
+    .join(", ");
+  const headerText =
+    `---------- הודעה שהועברה ----------\n` +
+    `מאת: ${from}\n` +
+    `תאריך: ${when}\n` +
+    (m.subject ? `נושא: ${m.subject}\n` : "") +
+    (toList ? `אל: ${toList}\n` : "");
+  const headerHtml =
+    `<div style="color:#555">---------- הודעה שהועברה ----------<br>` +
+    `מאת: ${escapeForwardHtml(from)}<br>` +
+    `תאריך: ${escapeForwardHtml(when)}<br>` +
+    (m.subject ? `נושא: ${escapeForwardHtml(m.subject)}<br>` : "") +
+    (toList ? `אל: ${escapeForwardHtml(toList)}<br>` : "") +
+    `</div>`;
+  return { text: `${headerText}\n${text}`, html: `${headerHtml}<br>${html}` };
+}
+
+// Re-attach the originals' (non-inline) files, loaded from the cache.
+function collectAttachments(account: AccountRow, msgs: MessageRow[]): OutgoingAttachment[] {
+  const out: OutgoingAttachment[] = [];
+  for (const m of msgs) {
+    let metas: AttachmentMeta[] = [];
+    try {
+      metas = JSON.parse(m.attachments_json ?? "[]");
+    } catch {
+      metas = [];
+    }
+    for (const meta of metas) {
+      if (meta.inline) continue; // cid inline images belong to the body, not files
+      const att = getAttachment(account.id, m.id, meta.index);
+      if (att?.data) {
+        out.push({
+          filename: meta.filename || att.filename || "attachment",
+          content: att.data as Buffer,
+          contentType: meta.contentType || att.content_type || "application/octet-stream",
+        });
+      }
+    }
+  }
+  return out;
+}
+
+// Fetch each original's raw RFC822 from IMAP and wrap it as a .eml attachment.
+async function fetchEmlAttachments(
+  account: AccountRow,
+  msgs: MessageRow[],
+): Promise<OutgoingAttachment[]> {
+  const fetchable = msgs.filter((m) => m.imap_uid > 0);
+  if (fetchable.length === 0) return [];
+  const out: OutgoingAttachment[] = [];
+  await withAccountLock(account.id, async () => {
+    const client = await connectForAccount(account);
+    try {
+      const byMailbox = new Map<string, MessageRow[]>();
+      for (const m of fetchable) {
+        const list = byMailbox.get(m.mailbox) ?? [];
+        list.push(m);
+        byMailbox.set(m.mailbox, list);
+      }
+      for (const [mailbox, list] of byMailbox) {
+        const lock = await client.getMailboxLock(mailbox);
+        try {
+          for (const m of list) {
+            const full = await client.fetchOne(String(m.imap_uid), { source: true }, { uid: true });
+            if (!full || !full.source) continue;
+            const safe =
+              (m.subject ?? "message").trim().replace(/[\\/:*?"<>|]+/g, "_").slice(0, 60) ||
+              "message";
+            out.push({
+              filename: `${safe}.eml`,
+              content: full.source as Buffer,
+              contentType: "message/rfc822",
+            });
+          }
+        } finally {
+          lock.release();
+        }
+      }
+    } finally {
+      await client.logout().catch(() => {});
+    }
+  });
+  return out;
+}
+
+export async function forwardMessages(
+  account: AccountRow,
+  input: ForwardInput,
+): Promise<{ row: MessageRow; threadId: string; contactId: string }> {
+  const msgs = input.messageIds
+    .map((id) => getMessage(account.id, id))
+    .filter((m): m is MessageRow => !!m)
+    .sort((a, b) => a.date - b.date);
+  if (msgs.length === 0) throw new Error("לא נמצאו הודעות להעברה");
+
+  const base = (msgs[0].subject ?? "").trim();
+  const subject = base ? (/^\s*fwd?\s*:/i.test(base) ? base : `Fwd: ${base}`) : "Fwd:";
+
+  let body: string;
+  let bodyHtml: string | null;
+  let attachments: OutgoingAttachment[] = [];
+
+  if (input.mode === "eml") {
+    attachments = await fetchEmlAttachments(account, msgs);
+    if (attachments.length === 0) throw new Error("לא ניתן לאחזר את ההודעה המקורית מהשרת");
+    body = msgs.length > 1 ? "ההודעות המקוריות מצורפות כקבצים." : "ההודעה המקורית מצורפת כקובץ.";
+    bodyHtml = textToHtml(body);
+  } else {
+    const blocks = msgs.map((m) => forwardBlock(m, input.mode === "inline"));
+    body = blocks.map((b) => b.text).join("\n\n");
+    bodyHtml = blocks.map((b) => b.html).join("<br><br>");
+    if (input.mode === "inline") attachments = collectAttachments(account, msgs);
+  }
+
+  // Forward INTO an existing conversation when one is targeted — that's just a
+  // reply whose body carries the forwarded content (email-native). Falls back to
+  // a brand-new conversation for a raw address or a contact with no thread yet.
+  let targetThreadId: string | null = null;
+  let targetContactId: string | null = null;
+  if (input.threadId) {
+    const t = getThread(account.id, input.threadId);
+    if (!t) throw new Error("שיחה לא נמצאה");
+    targetThreadId = t.id;
+    targetContactId = t.contact_id;
+  } else if (input.contactId) {
+    const latest = listThreadsByContact(account.id, input.contactId)[0];
+    if (latest) {
+      targetThreadId = latest.id;
+      targetContactId = latest.contact_id;
+    } else {
+      const c = getContact(account.id, input.contactId);
+      if (!c) throw new Error("איש קשר לא נמצא");
+      return composeNew(account, {
+        to: [{ address: c.email, name: c.name }],
+        subject,
+        body,
+        bodyHtml,
+        fromAddress: input.fromAddress,
+        attachments,
+      });
+    }
+  }
+
+  if (targetThreadId && targetContactId) {
+    const row = await sendReply(account, {
+      threadId: targetThreadId,
+      contactId: targetContactId,
+      body,
+      bodyHtml,
+      replyToMessageId: null,
+      replyAll: true,
+      attachments,
+    });
+    return { row, threadId: targetThreadId, contactId: targetContactId };
+  }
+
+  if (!input.to || input.to.length === 0) throw new Error("בחר יעד להעברה");
+  return composeNew(account, {
+    to: input.to,
+    cc: input.cc,
+    subject,
+    body,
+    bodyHtml,
+    fromAddress: input.fromAddress,
+    attachments,
+  });
 }

@@ -1,14 +1,29 @@
 "use client";
 
-import { useState } from "react";
-import { useRouter } from "next/navigation";
-import { Mail, Loader2, ChevronDown, KeyRound } from "lucide-react";
+import { Suspense, useEffect, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Mail, Loader2, ChevronDown, ChevronRight, KeyRound, BookOpen } from "lucide-react";
 import { api } from "@/lib/client/api";
+import { AccountRow } from "@/components/AccountRow";
+import { ConnectGuide } from "@/components/ConnectGuide";
 import { useT } from "@/components/prefs/PrefsProvider";
+import type { SessionAccountDTO } from "@/lib/api/dto";
 
 export default function LoginPage() {
+  // useSearchParams needs a Suspense boundary during prerender.
+  return (
+    <Suspense>
+      <LoginForm />
+    </Suspense>
+  );
+}
+
+function LoginForm() {
   const router = useRouter();
   const t = useT();
+  // "Add account" mode: reached from the profile menu while already logged in.
+  // Same form, but it keeps the other accounts and offers a way back.
+  const adding = useSearchParams().get("add") === "1";
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [advanced, setAdvanced] = useState(false);
@@ -16,6 +31,42 @@ export default function LoginPage() {
   const [imapPort, setImapPort] = useState("993");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showGuide, setShowGuide] = useState(false);
+
+  // Accounts already connected in this session. A user can land on /login while
+  // still signed in elsewhere (an old bookmark, a stray nav, or "add account") —
+  // surface those so they can jump straight back in instead of re-typing a password.
+  const [accounts, setAccounts] = useState<SessionAccountDTO[]>([]);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    api
+      .me()
+      .then((r) => {
+        if (!alive) return;
+        if (r.accounts?.length) setAccounts(r.accounts);
+        if (r.activeId) setActiveId(r.activeId);
+      })
+      .catch(() => {
+        /* not signed in — the plain login form is all that's needed */
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  async function switchTo(id: string) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await api.switchAccount(id);
+      window.location.assign("/chats");
+    } catch {
+      setBusy(false);
+    }
+  }
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -32,8 +83,16 @@ export default function LoginPage() {
     }
     setLoading(true);
     try {
-      await api.login(email.trim(), password, host, port);
-      router.replace("/chats");
+      // Most users are on Gmail — if they typed just the local part (no "@"),
+      // assume @gmail.com. The moment they type an "@" (any other domain), honour
+      // exactly what they wrote.
+      const raw = email.trim();
+      const fullEmail = raw.includes("@") ? raw : `${raw}@gmail.com`;
+      await api.login(fullEmail, password, host, port);
+      // When adding an account, hard-navigate so the app (and its prefs/theme)
+      // re-boots for the newly-active account.
+      if (adding) window.location.assign("/chats");
+      else router.replace("/chats");
     } catch (err) {
       setError(err instanceof Error ? err.message : t("login.failed"));
       setLoading(false);
@@ -46,6 +105,16 @@ export default function LoginPage() {
         className="w-full max-w-sm rounded-2xl p-6 shadow-xl"
         style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
       >
+        {(adding || accounts.length > 0) && (
+          <button
+            type="button"
+            onClick={() => router.replace("/chats")}
+            className="-ms-1 mb-2 flex h-9 w-9 items-center justify-center rounded-full active:bg-black/10"
+            aria-label={t("common.back")}
+          >
+            <ChevronRight className="h-6 w-6" />
+          </button>
+        )}
         <div className="mb-6 flex flex-col items-center text-center">
           <div
             className="mb-3 flex h-16 w-16 items-center justify-center rounded-2xl"
@@ -53,16 +122,19 @@ export default function LoginPage() {
           >
             <Mail className="h-9 w-9 text-white" />
           </div>
-          <h1 className="text-2xl font-bold">DumbEmail</h1>
+          <h1 className="text-2xl font-bold">
+            {adding ? t("login.addTitle") : "DumbEmail"}
+          </h1>
           <p className="mt-1 text-sm" style={{ color: "var(--muted)" }}>
-            {t("login.tagline")}
+            {adding ? t("login.addTagline") : t("login.tagline")}
           </p>
         </div>
 
         <form onSubmit={onSubmit} className="flex flex-col gap-3">
           <Field
             icon={<Mail className="h-5 w-5" />}
-            type="email"
+            type="text"
+            inputMode="email"
             placeholder={t("login.email")}
             value={email}
             onChange={setEmail}
@@ -70,6 +142,11 @@ export default function LoginPage() {
             required
             dir="ltr"
           />
+          {email.trim() && !email.includes("@") && (
+            <p className="-mt-2 px-1 text-[11px]" style={{ color: "var(--muted)" }} dir="ltr">
+              {t("login.assumedAddress", { email: `${email.trim()}@gmail.com` })}
+            </p>
+          )}
           <Field
             icon={<KeyRound className="h-5 w-5" />}
             type="password"
@@ -126,10 +203,47 @@ export default function LoginPage() {
           </button>
         </form>
 
-        <p className="mt-4 text-center text-xs leading-relaxed" style={{ color: "var(--muted)" }}>
+        <button
+          type="button"
+          onClick={() => setShowGuide(true)}
+          className="mt-3 flex h-11 w-full items-center justify-center gap-2 rounded-xl text-sm font-semibold active:opacity-80"
+          style={{ background: "var(--chat-bg)", border: "1px solid var(--border)" }}
+        >
+          <BookOpen className="h-5 w-5" />
+          {t("guide.open")}
+        </button>
+
+        <p className="mt-3 text-center text-xs leading-relaxed" style={{ color: "var(--muted)" }}>
           {t("login.gmailHelp")}
         </p>
+
+        {/* Accounts already signed in this session — an escape hatch back into
+            the app for someone who hit /login by mistake. */}
+        {accounts.length > 0 && (
+          <div className="-mx-6 mt-4" style={{ borderTop: "1px solid var(--border)" }}>
+            <div
+              className="px-4 pb-1 pt-3 text-start text-[12px] font-semibold uppercase tracking-wide"
+              style={{ color: "var(--muted)" }}
+            >
+              {t("login.connected")}
+            </div>
+            <ul className="pb-1">
+              {accounts.map((a) => (
+                <li key={a.id}>
+                  <AccountRow
+                    account={a}
+                    active={a.id === activeId}
+                    disabled={busy}
+                    onClick={() => switchTo(a.id)}
+                  />
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
       </div>
+
+      {showGuide && <ConnectGuide onClose={() => setShowGuide(false)} />}
     </div>
   );
 }

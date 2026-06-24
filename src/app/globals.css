@@ -8,14 +8,17 @@
    deep indigo, never pure black — so the app feels alive out of the box.
    A faint dotted wallpaper texture is light-on-dark / dark-on-light. ─────── */
 
-/* faint chat wallpaper texture — two reusable values */
+/* Chat wallpaper — a `--wallpaper` background-image (+ its tile size) layered
+   over the theme's --chat-bg by the .chat-wallpaper helper. The default is the
+   faint "classic" dotted texture; the user can switch it in Settings (applied via
+   <html data-wallpaper>, see the [data-wallpaper="…"] presets at the bottom of
+   this file). Patterns are built on color-mix of --fg/--accent, so they adapt to
+   every theme automatically. This :root value is the fallback before the
+   attribute is set; the presets below win once it is. */
 :root {
-  --wallpaper-dark:
-    radial-gradient(circle at 20% 30%, rgba(255, 255, 255, 0.018) 0 2px, transparent 2px),
-    radial-gradient(circle at 70% 60%, rgba(255, 255, 255, 0.018) 0 2px, transparent 2px);
-  --wallpaper-light:
-    radial-gradient(circle at 20% 30%, rgba(0, 0, 0, 0.015) 0 2px, transparent 2px),
-    radial-gradient(circle at 70% 60%, rgba(0, 0, 0, 0.015) 0 2px, transparent 2px);
+  --wallpaper:
+    radial-gradient(circle, color-mix(in srgb, var(--fg) 6%, transparent) 1.4px, transparent 1.5px);
+  --wallpaper-size: 22px 22px;
 }
 
 /* Default: Midnight (deep indigo). Applied when no data-theme is set yet. */
@@ -31,7 +34,6 @@
   --border: #2e3a59;
   --muted: #93a0c2;
   --fg: #eaeefb;
-  --wallpaper: var(--wallpaper-dark);
 }
 
 /* Forest — deep emerald/teal */
@@ -46,7 +48,6 @@
   --border: #265146;
   --muted: #87a89c;
   --fg: #e7f1ec;
-  --wallpaper: var(--wallpaper-dark);
 }
 
 /* Plum — deep purple/aubergine */
@@ -61,7 +62,6 @@
   --border: #3d2f5e;
   --muted: #a79bc4;
   --fg: #f0eaf8;
-  --wallpaper: var(--wallpaper-dark);
 }
 
 /* Light — the original clean daytime palette */
@@ -76,7 +76,6 @@
   --border: #e5e9ec;
   --muted: #667781;
   --fg: #111b21;
-  --wallpaper: var(--wallpaper-light);
 }
 
 /* Smooth the change when switching themes at runtime. */
@@ -102,9 +101,73 @@ body {
   overscroll-behavior-y: none;
 }
 
+/* A tap on a control shouldn't smear a text selection across its label — the
+   browser's own selection fighting our tap/long-press handlers (e.g. picking a
+   row, long-pressing a bubble). Tappable chrome is never meant to be selected;
+   message bodies and other content stay fully selectable. */
+button,
+[role="button"] {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
 /* Use small-viewport units so mobile browser chrome doesn't clip the layout. */
 .app-screen {
   height: 100svh;
+}
+
+/* ── Chat wallpaper ──────────────────────────────────────────────────────────
+   Lays the selected `--wallpaper` over whatever --chat-bg the surface already
+   has. Applied to the messages canvas (ChatScreen) and the new-chat overlay. The
+   tile is anchored at top-left so it stays put when the keyboard reflows the
+   content above it — only the bubbles move, the texture doesn't shift. */
+.chat-wallpaper {
+  background-image: var(--wallpaper, none);
+  background-size: var(--wallpaper-size, auto);
+  background-position: top center;
+  background-repeat: repeat;
+}
+
+/* Wallpaper presets — placed after the theme blocks so they win the cascade
+   (equal specificity → later rule). color-mix on --fg/--accent makes each one
+   adapt to the active theme. See src/lib/wallpapers.ts for the picker metadata. */
+[data-wallpaper="classic"] {
+  --wallpaper:
+    radial-gradient(circle, color-mix(in srgb, var(--fg) 6%, transparent) 1.4px, transparent 1.5px);
+  --wallpaper-size: 22px 22px;
+}
+[data-wallpaper="none"] {
+  --wallpaper: none;
+  --wallpaper-size: auto;
+}
+[data-wallpaper="grid"] {
+  --wallpaper:
+    linear-gradient(color-mix(in srgb, var(--fg) 6%, transparent) 1px, transparent 1px),
+    linear-gradient(90deg, color-mix(in srgb, var(--fg) 6%, transparent) 1px, transparent 1px);
+  --wallpaper-size: 28px 28px;
+}
+[data-wallpaper="diagonal"] {
+  --wallpaper: repeating-linear-gradient(
+    45deg,
+    color-mix(in srgb, var(--fg) 5%, transparent) 0 1px,
+    transparent 1px 12px
+  );
+  --wallpaper-size: auto;
+}
+[data-wallpaper="bubbles"] {
+  --wallpaper:
+    radial-gradient(circle at 30% 30%, color-mix(in srgb, var(--fg) 6.5%, transparent) 7px, transparent 8px),
+    radial-gradient(circle at 80% 75%, color-mix(in srgb, var(--fg) 5%, transparent) 4px, transparent 5px);
+  --wallpaper-size: 58px 58px;
+}
+/* "glow" is the colourful Telegram/Viber-style option — soft accent washes in the
+   corners, sized to cover (one full-bleed image rather than a tile). */
+[data-wallpaper="glow"] {
+  --wallpaper:
+    radial-gradient(60% 55% at 12% 0%, color-mix(in srgb, var(--accent) 24%, transparent), transparent 72%),
+    radial-gradient(55% 50% at 100% 100%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 72%);
+  --wallpaper-size: cover;
 }
 
 /* Thin, unobtrusive scrollbars */
@@ -193,4 +256,89 @@ body {
 .email-html pre {
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+/* "Paper" mode — heavily-designed mail (table layouts, inline colours, images)
+   is authored for a white page. Dropping it straight into a themed (often dark)
+   bubble makes the sender's dark-on-white text land on our dark background and
+   vanish. So such mail gets its own fixed white canvas with dark default text,
+   full-bleed to the bubble edges; the email's own colours then layer on top
+   exactly as the designer intended (a dark footer stays dark, etc.). Applied by
+   ChatScreen only to the main body of "rich" messages — see HtmlBody. */
+.email-html.email-paper {
+  margin-inline: -0.625rem; /* cancel the bubble's px-2.5 → use the full width */
+  margin-block: 0.25rem;
+  padding: 0.625rem 0.75rem;
+  background: #ffffff;
+  color: #1a1a1a;
+  border-radius: 6px;
+  overflow-x: auto; /* contain wide multi-column tables, don't stretch the bubble */
+}
+.email-html.email-paper a {
+  color: #1a56db; /* fixed high-contrast link blue on the white paper */
+}
+/* Theme tokens (muted/border) are tuned for the dark bubble; on white paper they
+   wash out, so pin readable values for the few elements that use them. */
+.email-html.email-paper blockquote {
+  color: #555555;
+  border-inline-start-color: rgba(0, 0, 0, 0.2);
+}
+/* Blocked remote images (privacy hold-back) and tracking pixels: keep them out
+   of the flow until the reader taps "show images". Keying off the attribute
+   (not the .blocked-img class) means a revealed image — attribute removed by
+   the reveal handler — automatically becomes visible again. */
+.email-html img[data-blocked-src] {
+  display: none;
+}
+
+/* A message body still being pulled from IMAP — a soft shimmer placeholder,
+   nicer than a bare "…". Built on currentColor so it contrasts the bubble on
+   every theme (light bars on the dark bubbles, dark on the light one). */
+@keyframes skeleton-shimmer {
+  0% {
+    background-position: 180% 0;
+  }
+  100% {
+    background-position: -180% 0;
+  }
+}
+.skeleton-line {
+  display: block;
+  border-radius: 999px;
+  background-color: color-mix(in srgb, currentColor 10%, transparent);
+  background-image: linear-gradient(
+    90deg,
+    transparent 18%,
+    color-mix(in srgb, currentColor 24%, transparent) 50%,
+    transparent 82%
+  );
+  background-size: 200% 100%;
+  background-repeat: no-repeat;
+  animation: skeleton-shimmer 1.5s ease-in-out infinite;
+}
+
+/* A gentle entrance for message bubbles, so threads and new mail ease in
+   rather than snapping into place. */
+@keyframes bubble-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.bubble-enter {
+  animation: bubble-in 0.22s ease-out both;
+}
+
+/* Respect users who'd rather not have motion. */
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-line {
+    animation: none;
+  }
+  .bubble-enter {
+    animation: none;
+  }
 }

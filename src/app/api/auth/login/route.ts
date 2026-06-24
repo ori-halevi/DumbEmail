@@ -4,7 +4,7 @@ import { detectImapServer } from "@/lib/imap/providers";
 import { verifyCredentials } from "@/lib/imap/client";
 import { encrypt } from "@/lib/crypto";
 import { createAccount } from "@/lib/db/queries";
-import { startSession } from "@/lib/auth/session";
+import { addAccountToSession } from "@/lib/auth/session";
 import { isAdminEmail, requireApproval } from "@/lib/auth/admin";
 import { accountDTO } from "@/lib/api/serialize";
 
@@ -59,6 +59,9 @@ export async function POST(req: Request) {
     appPasswordEnc: encrypt(password),
     status: initialStatus,
   });
-  await startSession(account);
+  // Adds this account to the session and makes it active. On a first login this
+  // is simply a one-account session; logging in again from the profile menu's
+  // "add account" grows the set without dropping the others.
+  await addAccountToSession(account);
   return NextResponse.json({ ok: true, account: accountDTO(account) });
 }

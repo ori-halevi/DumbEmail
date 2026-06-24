@@ -87,6 +87,18 @@ export function getAccountById(id: string): AccountRow | undefined {
     | undefined;
 }
 
+/** Count of unread incoming messages for an account — the badge shown next to
+ *  each account in the multi-account switcher. */
+export function getUnreadCount(id: string): number {
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS n FROM messages
+        WHERE account_id = ? AND seen = 0 AND direction = 'in'`,
+    )
+    .get(id) as { n: number } | undefined;
+  return row?.n ?? 0;
+}
+
 export function markAccountSynced(id: string): void {
   // Recover an 'error' account on a good sync, but leave 'pending'/'suspended'
   // (admin-gated states) untouched — a sync must never self-approve an account.
@@ -192,7 +204,8 @@ export function getContact(accountId: string, contactId: string): ContactRow | u
 
 const AVATAR_TTL_OK_MS = 30 * 24 * 60 * 60 * 1000; // personal photos: re-check monthly
 const AVATAR_TTL_LOGO_MS = 7 * 24 * 60 * 60 * 1000; // brand logos: weekly, so a refreshed logo isn't stuck stale
-const AVATAR_TTL_NONE_MS = 7 * 24 * 60 * 60 * 1000; // misses: re-probe weekly
+const AVATAR_TTL_NONE_MS = 7 * 24 * 60 * 60 * 1000; // definitive misses: re-probe weekly
+const AVATAR_TTL_THROTTLED_MS = 10 * 60 * 1000; // a transient/quota miss: retry in ~10 min
 
 // Domain-level (brand) sources change more often than a person's photo, so they
 // expire sooner — a rebranded company logo shouldn't linger for a month.
@@ -200,18 +213,22 @@ const LOGO_SOURCES = new Set(["bimi", "brandfetch", "favicon"]);
 
 /** A cached photo for `email`, or undefined if absent OR past its TTL (so the
  *  caller knows to re-resolve). A 'none' row that's still fresh IS returned — it
- *  means "we recently looked and found nothing", which the route serves as a 404. */
+ *  means "we recently looked and found nothing", which the route serves as a 404.
+ *  A 'throttled' row is a transient miss (a source was rate-limited/down) kept
+ *  only briefly so we retry soon instead of poisoning the cache for a week. */
 export function getFreshAvatar(email: string): AvatarCacheRow | undefined {
   const row = db
     .prepare(`SELECT * FROM avatar_cache WHERE email = ?`)
     .get(normalizeEmail(email)) as AvatarCacheRow | undefined;
   if (!row) return undefined;
   const ttl =
-    row.source === "none"
-      ? AVATAR_TTL_NONE_MS
-      : LOGO_SOURCES.has(row.source)
-        ? AVATAR_TTL_LOGO_MS
-        : AVATAR_TTL_OK_MS;
+    row.source === "throttled"
+      ? AVATAR_TTL_THROTTLED_MS
+      : row.source === "none"
+        ? AVATAR_TTL_NONE_MS
+        : LOGO_SOURCES.has(row.source)
+          ? AVATAR_TTL_LOGO_MS
+          : AVATAR_TTL_OK_MS;
   return Date.now() - row.fetched_at > ttl ? undefined : row;
 }
 
@@ -240,6 +257,16 @@ export interface MediaRow {
   content_type: string | null;
   size: number;
   date: number;
+}
+
+/** Every IMAP UID we already hold for a mailbox — to skip re-importing on a
+ *  server-side search. */
+export function listMailboxUids(accountId: string, mailbox: string): number[] {
+  return (
+    db
+      .prepare(`SELECT imap_uid FROM messages WHERE account_id = ? AND mailbox = ?`)
+      .all(accountId, mailbox) as { imap_uid: number }[]
+  ).map((r) => r.imap_uid);
 }
 
 /** All downloaded (non-inline) attachments shared with a contact, newest first. */
@@ -366,6 +393,78 @@ export function listGroupThreads(accountId: string): GroupThreadRow[] {
         ORDER BY (last_message_at IS NULL), last_message_at DESC`,
     )
     .all(accountId) as GroupThreadRow[];
+}
+
+/** Group threads (2+ others) this contact is a participant in — "groups in common". */
+export function listGroupsInCommon(accountId: string, email: string): GroupThreadRow[] {
+  const target = email.toLowerCase();
+  const rows = db
+    .prepare(
+      `SELECT id, contact_id, subject, snippet, last_message_at, unread_count, participants_json
+         FROM threads
+        WHERE account_id = ? AND is_group = 1
+        ORDER BY (last_message_at IS NULL), last_message_at DESC`,
+    )
+    .all(accountId) as GroupThreadRow[];
+  return rows.filter((r) => {
+    if (!r.participants_json) return false;
+    try {
+      const arr = JSON.parse(r.participants_json) as { address?: string | null }[];
+      return (
+        Array.isArray(arr) &&
+        arr.some((p) => (p.address ?? "").toLowerCase() === target)
+      );
+    } catch {
+      return false;
+    }
+  });
+}
+
+export interface SharedLinkRow {
+  url: string;
+  messageId: string;
+  threadId: string;
+  date: number;
+}
+
+/** URLs the contact shared (or we shared with them), newest first, de-duplicated.
+ *  Scans the visible plain-text bodies only, to avoid HTML tracking/asset noise. */
+export function listContactLinks(
+  accountId: string,
+  contactId: string,
+  max = 150,
+): SharedLinkRow[] {
+  const rows = db
+    .prepare(
+      `SELECT id, thread_id, date, body_text
+         FROM messages
+        WHERE account_id = ? AND contact_id = ? AND body_text IS NOT NULL
+        ORDER BY date DESC
+        LIMIT 400`,
+    )
+    .all(accountId, contactId) as {
+    id: string;
+    thread_id: string;
+    date: number;
+    body_text: string | null;
+  }[];
+  const out: SharedLinkRow[] = [];
+  const seen = new Set<string>();
+  const re = /https?:\/\/[^\s<>"'`)\]]+/gi;
+  for (const m of rows) {
+    const matches = m.body_text?.match(re);
+    if (!matches) continue;
+    for (const raw of matches) {
+      const url = raw.replace(/[.,;:!?)\]]+$/, "");
+      if (url.length < 8 || url.length > 2048) continue;
+      const key = url.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ url, messageId: m.id, threadId: m.thread_id, date: m.date });
+      if (out.length >= max) return out;
+    }
+  }
+  return out;
 }
 
 // ── Thread state (app-local: pin / mute / archive / snooze) ─────────────────

@@ -9,8 +9,11 @@ import type {
   MediaItemDTO,
   MessageDTO,
   SearchResultDTO,
+  SessionAccountDTO,
+  SharedLinkDTO,
   ThreadDTO,
 } from "../api/dto";
+import { reportOffline, reportOnline } from "./connection";
 
 /** A maintenance action for the admin dashboard. */
 export type AdminMaintenance =
@@ -21,10 +24,19 @@ export type AdminMaintenance =
 export type AdminStatus = "active" | "pending" | "suspended";
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    ...init,
-    headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
-  });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      ...init,
+      headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
+    });
+  } catch (e) {
+    // Network-layer failure (offline / weak connection) — flag it so the UI can
+    // fall back to cached data with an offline banner instead of a hard error.
+    reportOffline();
+    throw e;
+  }
+  reportOnline(); // got a response → the connection works
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error((data as { error?: string }).error ?? `שגיאה (${res.status})`);
@@ -33,7 +45,13 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  me: () => req<{ account: AccountDTO | null; isAdmin?: boolean }>("/api/me"),
+  me: () =>
+    req<{
+      account: AccountDTO | null;
+      isAdmin?: boolean;
+      accounts?: SessionAccountDTO[];
+      activeId?: string;
+    }>("/api/me"),
 
   // Edit own profile (display name). Returns the refreshed account.
   updateProfile: (patch: { displayName?: string }) =>
@@ -48,7 +66,20 @@ export const api = {
       body: JSON.stringify({ email, password, imapHost, imapPort }),
     }),
 
-  logout: () => req<{ ok: true }>("/api/auth/logout", { method: "POST" }),
+  // Switch the active account (no password — credentials are already stored).
+  switchAccount: (accountId: string) =>
+    req<{ ok: true; account: AccountDTO }>("/api/auth/switch", {
+      method: "POST",
+      body: JSON.stringify({ accountId }),
+    }),
+
+  // Default logs out only the active account (others stay); `all` logs out of
+  // everything. `active` is the account that's active afterwards, or null.
+  logout: (all = false) =>
+    req<{ ok: true; active: AccountDTO | null }>("/api/auth/logout", {
+      method: "POST",
+      body: JSON.stringify({ all }),
+    }),
 
   // ── User preferences (language, theme) — synced to the account in the DB ──
   getSettings: () => req<{ prefs: Record<string, unknown> }>("/api/settings"),
@@ -113,6 +144,14 @@ export const api = {
   searchMessages: (q: string) =>
     req<{ results: SearchResultDTO[] }>(`/api/search?q=${encodeURIComponent(q)}`),
 
+  // Search the whole mailbox on the server (IMAP), importing matches not yet
+  // synced. Returns how many were imported and whether more remain.
+  searchRemote: (q: string, max?: number) =>
+    req<{ ok: true; imported: number; more: boolean }>("/api/search/remote", {
+      method: "POST",
+      body: JSON.stringify({ q, max }),
+    }),
+
   saved: () => req<{ saved: SearchResultDTO[] }>("/api/saved"),
 
   threads: (contactId: string) =>
@@ -122,6 +161,12 @@ export const api = {
 
   media: (contactId: string) =>
     req<{ media: MediaItemDTO[] }>(`/api/contacts/${contactId}/media`),
+
+  // Groups in common + shared links for the contact profile sheet.
+  contactProfile: (contactId: string) =>
+    req<{ groups: GroupThreadDTO[]; links: SharedLinkDTO[] }>(
+      `/api/contacts/${contactId}/profile`,
+    ),
 
   linkPreview: (url: string) =>
     req<{ preview: LinkPreviewDTO | null }>(
@@ -164,6 +209,31 @@ export const api = {
       body: JSON.stringify({ flagged }),
     }),
 
+  // "Delete for me" — removes the message from your own mailbox (Trash), best
+  // effort on the server. The other side's copy is untouched.
+  deleteMessage: (messageId: string) =>
+    req<{ ok: true }>(`/api/messages/${messageId}`, { method: "DELETE" }),
+
+  // Forward messages to another contact/conversation. mode: "inline" (Fwd with
+  // attribution + files), "plain" (content only, no credit), "eml" (.eml attached).
+  forward: (
+    messageIds: string[],
+    target: {
+      to?: { address: string; name: string | null }[];
+      contactId?: string;
+      threadId?: string;
+    },
+    mode: "inline" | "plain" | "eml",
+  ) =>
+    req<{ ok: true; threadId: string; contactId: string }>("/api/forward", {
+      method: "POST",
+      body: JSON.stringify({ messageIds, mode, ...target }),
+    }),
+
+  // The faithful original HTML (fidelity-sanitized) for the "show original" view.
+  messageSource: (messageId: string) =>
+    req<{ html: string }>(`/api/messages/${messageId}/source`),
+
   rsvp: (messageId: string, status: "accepted" | "declined" | "tentative") =>
     req<{ ok: true; status: string }>(`/api/messages/${messageId}/rsvp`, {
       method: "POST",
@@ -204,7 +274,14 @@ export const api = {
       form.set("includeHistory", String(input.includeHistory ?? false));
       if (input.fromAddress) form.set("fromAddress", input.fromAddress);
       for (const f of input.files) form.append("files", f);
-      const res = await fetch("/api/send", { method: "POST", body: form });
+      let res: Response;
+      try {
+        res = await fetch("/api/send", { method: "POST", body: form });
+      } catch (e) {
+        reportOffline();
+        throw e;
+      }
+      reportOnline();
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error((data as { error?: string }).error ?? `שגיאה (${res.status})`);

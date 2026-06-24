@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useBackClose } from "@/components/util/useBackClose";
 
 // Anchored floating panel: position a portaled panel next to a trigger, CLAMPED
 // to the viewport so it never hides off the screen edges, and dismiss it on an
@@ -21,6 +22,10 @@ export function useFloating<A extends HTMLElement = HTMLElement>(
   onCloseRef.current = onClose;
 
   useEffect(() => setMounted(true), []);
+
+  // The device/browser Back button dismisses the popover too (like tap-outside),
+  // rather than navigating away from the page.
+  useBackClose(() => onCloseRef.current(), open);
 
   // Measure once the panel is in the DOM: prefer above the anchor, flip below
   // when there's no room, and clamp horizontally to the viewport.

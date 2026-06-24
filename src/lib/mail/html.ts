@@ -155,12 +155,96 @@ function safeImgUrl(raw: string | null): string | null {
   return null; // drop cid: inline parts and anything exotic
 }
 
+// ── Fidelity mode ──────────────────────────────────────────────────────────
+// For the inline bubble render we keep only colours (colorStyle). For the
+// "show original" view — which renders in an isolated, sandboxed iframe on a
+// white page — we keep a broader allowlist of *presentational* CSS so the
+// designer's layout (widths, padding, fonts, alignment) survives. Values are
+// still validated, so this stays XSS-safe even before the sandbox.
+const FIDELITY_PROPS = new Set([
+  "color", "background-color", "background",
+  "text-align", "vertical-align", "text-decoration", "text-transform", "white-space",
+  "font", "font-size", "font-weight", "font-style", "font-family", "line-height", "letter-spacing",
+  "width", "max-width", "min-width", "height", "max-height", "min-height",
+  "padding", "padding-top", "padding-right", "padding-bottom", "padding-left",
+  "margin", "margin-top", "margin-right", "margin-bottom", "margin-left",
+  "border", "border-top", "border-right", "border-bottom", "border-left",
+  "border-radius", "border-color", "border-width", "border-style",
+  "border-collapse", "border-spacing", "display",
+]);
+
+// A safe CSS *value*: rejects anything that could fetch a resource, run script,
+// escape the declaration, or smuggle markup. Only rgb()/rgba() function calls
+// are allowed (so no url()/gradients/expression()), leaving plain colours,
+// lengths, and font lists.
+function safeCssValue(v: string): string | null {
+  const s = v.trim();
+  if (!s || s.length > 300) return null;
+  const low = s.toLowerCase();
+  if (/url\(|expression|javascript:|@import|[<>\\{};]|\/\*/.test(low)) return null;
+  for (const fn of low.match(/[a-z-]+\s*\(/g) ?? []) {
+    const name = fn.replace(/[\s(]/g, "");
+    if (name !== "rgb" && name !== "rgba") return null;
+  }
+  if (!/^[a-zA-Z0-9\s,.#%()'"_+-]+$/.test(s)) return null;
+  return s;
+}
+
+// Build a vetted style="" from a tag's inline style + legacy presentation
+// attributes (align/valign/bgcolor/width/height/color), property-allowlisted.
+function fidelityStyle(attrs: string): string {
+  const decls: string[] = [];
+  const seen = new Set<string>();
+  const push = (prop: string, val: string | null | undefined) => {
+    const p = prop.toLowerCase();
+    if (!val || seen.has(p)) return;
+    const safe = safeCssValue(val);
+    if (safe) {
+      decls.push(`${p}:${safe}`);
+      seen.add(p);
+    }
+  };
+  const style = getAttr(attrs, "style") ?? "";
+  for (const part of style.split(";")) {
+    const idx = part.indexOf(":");
+    if (idx < 0) continue;
+    const prop = part.slice(0, idx).trim().toLowerCase();
+    if (FIDELITY_PROPS.has(prop)) push(prop, part.slice(idx + 1));
+  }
+  const align = getAttr(attrs, "align");
+  if (align && /^(left|right|center|justify)$/i.test(align)) push("text-align", align);
+  const valign = getAttr(attrs, "valign");
+  if (valign && /^(top|middle|bottom|baseline)$/i.test(valign)) push("vertical-align", valign);
+  push("background-color", safeColor(getAttr(attrs, "bgcolor")));
+  push("color", safeColor(getAttr(attrs, "color")));
+  for (const dim of ["width", "height"] as const) {
+    const raw = (getAttr(attrs, dim) ?? "").trim();
+    if (/^\d{1,5}$/.test(raw)) push(dim, `${raw}px`);
+    else if (/^\d{1,5}%$/.test(raw)) push(dim, raw);
+  }
+  return decls.length ? ` style="${decls.join(";")}"` : "";
+}
+
+// colspan/rowspan have no CSS equivalent, so keep them as (integer-validated)
+// attributes on table cells in fidelity mode.
+function spanAttrs(attrs: string): string {
+  let out = "";
+  for (const a of ["colspan", "rowspan"] as const) {
+    const v = (getAttr(attrs, a) ?? "").trim();
+    if (/^\d{1,3}$/.test(v)) out += ` ${a}="${v}"`;
+  }
+  return out;
+}
+
 export interface SanitizeOptions {
   // Resolve a message's cid: inline image to a servable URL; return null to drop.
   resolveCid?: (cid: string) => string | null;
   // Hold back remote (third-party) images so tracking pixels don't auto-load;
   // the client can reveal them on demand. cid:/data: images are never remote.
   blockRemoteImages?: boolean;
+  // Keep the broader presentational-CSS allowlist (FIDELITY_PROPS) for an
+  // isolated/sandboxed "show original" render. Off → colours only.
+  fidelity?: boolean;
 }
 
 /** Resolve an <img src>: cid: parts via the caller, otherwise the URL allowlist. */
@@ -178,6 +262,23 @@ function imgSrc(
   const safe = safeImgUrl(raw);
   if (!safe) return null;
   return { src: safe, remote: /^https?:/i.test(safe) }; // data:image is local
+}
+
+function cleanInvisibleNoise(html: string): string {
+  // Marketing mail pads the top of the body with a "preheader": long runs of
+  // zero-width characters and &nbsp; that fatten the inbox-preview line but show
+  // as an ugly blob of whitespace in the open message. We build the patterns
+  // from code points so this source stays free of literal invisible characters.
+  const esc = (c: number) => "\\u" + c.toString(16).padStart(4, "0");
+  // CGJ, zero-width space, word joiner, BOM, soft hyphen — never meaningful in
+  // body text. We keep U+200D (emoji ZWJ) and the bidi marks, which carry
+  // meaning, and only collapse ZWNJ (U+200C) when it appears in runs.
+  const INVIS = [0x034f, 0x200b, 0x2060, 0xfeff, 0x00ad].map(esc).join("");
+  const NBSP = "(?:&nbsp;|&#0*160;|&#x0*a0;|" + esc(0x00a0) + ")";
+  return html
+    .replace(new RegExp("[" + INVIS + "]+", "g"), "")
+    .replace(new RegExp(esc(0x200c) + "{2,}", "g"), "")
+    .replace(new RegExp(NBSP + "(?:\\s|" + NBSP + "){2,}", "gi"), " ");
 }
 
 /**
@@ -203,16 +304,21 @@ export function sanitizeEmailHtml(html: string, opts: SanitizeOptions = {}): str
         if (!r) return ""; // can't show safely (unresolved cid:) → drop
         const alt = getAttr(attrs, "alt");
         const altAttr = alt ? ` alt="${escapeAttr(alt)}"` : "";
+        // In fidelity mode keep the image's own sizing so layout holds together.
+        const styleAttr = opts.fidelity ? fidelityStyle(attrs) : "";
         // A remote image we're holding back: stash the URL so the client can
         // load it on demand, and emit no src so nothing fetches yet.
         if (r.remote && opts.blockRemoteImages) {
-          return `<img data-blocked-src="${escapeAttr(r.src)}"${altAttr} class="blocked-img">`;
+          return `<img data-blocked-src="${escapeAttr(r.src)}"${altAttr}${styleAttr} class="blocked-img">`;
         }
-        return `<img src="${escapeAttr(r.src)}"${altAttr} loading="lazy" referrerpolicy="no-referrer">`;
+        return `<img src="${escapeAttr(r.src)}"${altAttr}${styleAttr} loading="lazy" referrerpolicy="no-referrer">`;
       }
-      // Every other allowed tag — emitted with at most a safe text/background color.
-      return `<${name}${colorStyle(attrs)}>`;
+      // Every other allowed tag — emitted with a safe style (colours only inline,
+      // or the broader presentational set in fidelity mode) and table spans.
+      const style = opts.fidelity ? fidelityStyle(attrs) : colorStyle(attrs);
+      const extra = opts.fidelity && (name === "td" || name === "th") ? spanAttrs(attrs) : "";
+      return `<${name}${style}${extra}>`;
     },
   );
-  return out.trim();
+  return cleanInvisibleNoise(out).trim();
 }

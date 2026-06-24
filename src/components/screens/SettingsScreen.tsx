@@ -14,14 +14,32 @@ import {
   Loader2,
   LogOut,
   Mail,
+  Type,
+  Plus,
+  Trash2,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { Header } from "@/components/Header";
 import { Avatar } from "@/components/Avatar";
+import { AppLink } from "@/components/AppLink";
 import { usePrefs } from "@/components/prefs/PrefsProvider";
 import { api } from "@/lib/client/api";
+import { clearSnapshots } from "@/lib/client/snapshot";
 import { THEMES, type ThemeKey } from "@/lib/themes";
-import { SYNC_INTERVALS, type LangPref, type SyncInterval } from "@/lib/prefs/prefs";
+import { WALLPAPERS, type WallpaperKey } from "@/lib/wallpapers";
+import {
+  SYNC_INTERVALS,
+  UNDO_SECONDS,
+  COMPOSE_FONTS,
+  COMPOSE_SIZES,
+  fontFamilyFor,
+  type LangPref,
+  type SyncInterval,
+  type UndoSeconds,
+  type ComposeSize,
+  type SignatureItem,
+  type SignatureMode,
+} from "@/lib/prefs/prefs";
 import { avatarColor, displayNameFor } from "@/lib/utils";
 
 const APP_VERSION = "0.1.0";
@@ -40,6 +58,15 @@ const STATUS_KEY: Record<string, "admin.status.active" | "admin.status.pending" 
 };
 
 const LANGS: LangPref[] = ["system", "he", "en"];
+const COMPOSE_PRESET_COLORS = [
+  "#dc2626",
+  "#ea580c",
+  "#16a34a",
+  "#2563eb",
+  "#7c3aed",
+  "#0d9488",
+  "#111827",
+];
 
 // The personal area — a modern-messenger Settings page, but every option maps to
 // something real about *email* (no faked chat features). Preferences are synced
@@ -113,8 +140,31 @@ export function SettingsScreen({
     try {
       await api.logout();
     } finally {
+      clearSnapshots();
       router.replace("/login");
     }
+  }
+
+  function addSignature() {
+    const id =
+      typeof crypto !== "undefined" && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `sig-${Date.now()}`;
+    update({
+      signatures: [...prefs.signatures, { id, name: "", body: "" }],
+      activeSignatureId: prefs.activeSignatureId ?? id,
+    });
+  }
+  function updateSignature(id: string, patch: Partial<SignatureItem>) {
+    update({ signatures: prefs.signatures.map((s) => (s.id === id ? { ...s, ...patch } : s)) });
+  }
+  function deleteSignature(id: string) {
+    const remaining = prefs.signatures.filter((s) => s.id !== id);
+    update({
+      signatures: remaining,
+      activeSignatureId:
+        prefs.activeSignatureId === id ? remaining[0]?.id ?? null : prefs.activeSignatureId,
+    });
   }
 
   return (
@@ -199,6 +249,34 @@ export function SettingsScreen({
               })}
             </div>
           </div>
+          {/* Chat wallpaper — each swatch previews the real pattern (data-wallpaper
+              on the swatch drives the same CSS the chat canvas uses). */}
+          <div className="px-4 py-3" style={{ borderBottom: "1px solid var(--border)" }}>
+            <div className="mb-2 text-[13px] font-medium">{t("settings.wallpaper")}</div>
+            <div className="flex flex-wrap gap-2">
+              {WALLPAPERS.map((w) => {
+                const selected = prefs.chatWallpaper === w.key;
+                return (
+                  <button
+                    key={w.key}
+                    onClick={() => update({ chatWallpaper: w.key as WallpaperKey })}
+                    aria-pressed={selected}
+                    className="flex items-center gap-2 rounded-full py-1.5 pe-3 ps-1.5 text-[13px]"
+                    style={{ border: `1px solid ${selected ? "var(--accent)" : "var(--border)"}`, background: selected ? "var(--chat-panel)" : "transparent" }}
+                  >
+                    <span
+                      data-wallpaper={w.key}
+                      className="chat-wallpaper h-7 w-10 shrink-0 overflow-hidden rounded-md"
+                      style={{ background: "var(--chat-bg)", border: "1px solid var(--border)" }}
+                      aria-hidden
+                    />
+                    {t(`wallpaper.${w.key}`)}
+                    {selected && <Check className="h-4 w-4" style={{ color: "var(--accent)" }} />}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
           <div className="px-4 py-3">
             <div className="mb-2 flex items-center gap-2 text-[13px] font-medium">
               <Globe className="h-4 w-4" style={{ color: "var(--muted)" }} />
@@ -252,6 +330,12 @@ export function SettingsScreen({
               })}
             </div>
           </div>
+          <ToggleRow
+            label={t("settings.sync.burst")}
+            hint={t("settings.sync.burstHint")}
+            on={prefs.syncBurst}
+            onChange={(v) => update({ syncBurst: v })}
+          />
         </Section>
 
         {/* Chats & composing */}
@@ -262,20 +346,248 @@ export function SettingsScreen({
             on={prefs.enterToSend}
             onChange={(v) => update({ enterToSend: v })}
           />
-          <div className="px-4 py-3">
-            <div className="mb-1 text-[13px] font-medium">{t("settings.chats.signature")}</div>
-            <textarea
-              value={prefs.signature}
-              onChange={(e) => update({ signature: e.target.value.slice(0, 2000) })}
-              placeholder={t("settings.chats.signaturePlaceholder")}
+          <ToggleRow
+            label={t("settings.chats.loadImages")}
+            hint={t("settings.chats.loadImagesHint")}
+            on={prefs.loadRemoteImages}
+            onChange={(v) => update({ loadRemoteImages: v })}
+          />
+          <ToggleRow
+            label={t("settings.chats.undoSend")}
+            hint={t("settings.chats.undoSendHint")}
+            on={prefs.undoSend}
+            onChange={(v) => update({ undoSend: v })}
+          />
+          <div className="px-4 py-3" style={{ borderBottom: "1px solid var(--border)" }}>
+            <div
+              className="mb-2 text-[13px] font-medium"
+              style={{ opacity: prefs.undoSend ? 1 : 0.5 }}
+            >
+              {t("settings.chats.undoSendWindow")}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {UNDO_SECONDS.map((sec) => {
+                const selected = prefs.undoSendSeconds === sec;
+                return (
+                  <button
+                    key={sec}
+                    disabled={!prefs.undoSend}
+                    onClick={() => update({ undoSendSeconds: sec as UndoSeconds })}
+                    aria-pressed={selected}
+                    className="rounded-full px-3 py-1.5 text-[13px] disabled:opacity-50"
+                    style={{
+                      border: `1px solid ${selected ? "var(--accent)" : "var(--border)"}`,
+                      background: selected ? "var(--accent)" : "transparent",
+                      color: selected ? "#fff" : "var(--fg)",
+                    }}
+                  >
+                    {t("settings.chats.undoSendSec", { n: sec })}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </Section>
+
+        {/* Text & signatures */}
+        <Section icon={<Type className="h-4 w-4" />} title={t("settings.section.compose")}>
+          {/* Default font */}
+          <div className="px-4 py-3" style={{ borderBottom: "1px solid var(--border)" }}>
+            <div className="mb-2 text-[13px] font-medium">{t("settings.compose.font")}</div>
+            <div className="flex flex-wrap gap-2">
+              {COMPOSE_FONTS.map((f) => {
+                const selected = prefs.composeFont === f;
+                return (
+                  <button
+                    key={f}
+                    onClick={() => update({ composeFont: f })}
+                    aria-pressed={selected}
+                    className="rounded-full px-3 py-1.5 text-[13px]"
+                    style={{
+                      border: `1px solid ${selected ? "var(--accent)" : "var(--border)"}`,
+                      background: selected ? "var(--accent)" : "transparent",
+                      color: selected ? "#fff" : "var(--fg)",
+                      fontFamily: fontFamilyFor(f) || undefined,
+                    }}
+                  >
+                    {t(`settings.compose.font.${f}`)}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Default size */}
+          <div className="px-4 py-3" style={{ borderBottom: "1px solid var(--border)" }}>
+            <div className="mb-2 text-[13px] font-medium">{t("settings.compose.size")}</div>
+            <div className="flex flex-wrap gap-2">
+              {COMPOSE_SIZES.map((sz) => {
+                const selected = prefs.composeSize === sz;
+                return (
+                  <button
+                    key={sz}
+                    onClick={() => update({ composeSize: sz as ComposeSize })}
+                    aria-pressed={selected}
+                    className="rounded-full px-3 py-1.5 text-[13px]"
+                    style={{
+                      border: `1px solid ${selected ? "var(--accent)" : "var(--border)"}`,
+                      background: selected ? "var(--accent)" : "transparent",
+                      color: selected ? "#fff" : "var(--fg)",
+                    }}
+                  >
+                    {sz === 0 ? t("settings.compose.sizeDefault") : sz}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Default color + live preview */}
+          <div className="px-4 py-3" style={{ borderBottom: "1px solid var(--border)" }}>
+            <div className="mb-2 text-[13px] font-medium">{t("settings.compose.color")}</div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={() => update({ composeColor: "" })}
+                aria-pressed={prefs.composeColor === ""}
+                className="rounded-full px-3 py-1.5 text-[13px]"
+                style={{
+                  border: `1px solid ${prefs.composeColor === "" ? "var(--accent)" : "var(--border)"}`,
+                  background: prefs.composeColor === "" ? "var(--accent)" : "transparent",
+                  color: prefs.composeColor === "" ? "#fff" : "var(--fg)",
+                }}
+              >
+                {t("settings.compose.colorDefault")}
+              </button>
+              {COMPOSE_PRESET_COLORS.map((c) => {
+                const selected = prefs.composeColor.toLowerCase() === c.toLowerCase();
+                return (
+                  <button
+                    key={c}
+                    onClick={() => update({ composeColor: c })}
+                    aria-label={c}
+                    className="h-7 w-7 rounded-full"
+                    style={{
+                      background: c,
+                      outline: selected ? "2px solid var(--accent)" : "none",
+                      outlineOffset: "2px",
+                    }}
+                  />
+                );
+              })}
+            </div>
+            <p
+              className="mt-2"
               dir="auto"
-              rows={3}
-              className="w-full resize-none rounded-lg px-3 py-2 text-sm outline-none"
-              style={{ background: "var(--chat-bg)", border: "1px solid var(--border)" }}
-            />
-            <p className="mt-1 text-[11px]" style={{ color: "var(--muted)" }}>
-              {t("settings.chats.signatureHint")}
+              style={{
+                fontFamily: fontFamilyFor(prefs.composeFont) || undefined,
+                fontSize: prefs.composeSize ? `${prefs.composeSize}px` : "15px",
+                color: prefs.composeColor || "var(--muted)",
+              }}
+            >
+              {t("settings.compose.preview")}
             </p>
+          </div>
+
+          {/* Signature mode */}
+          <div className="px-4 py-3" style={{ borderBottom: "1px solid var(--border)" }}>
+            <div className="mb-2 text-[13px] font-medium">{t("settings.sig.mode")}</div>
+            <div className="flex flex-wrap gap-2">
+              {(["off", "newChat", "always"] as SignatureMode[]).map((m) => {
+                const selected = prefs.signatureMode === m;
+                return (
+                  <button
+                    key={m}
+                    onClick={() => update({ signatureMode: m })}
+                    aria-pressed={selected}
+                    className="rounded-full px-3 py-1.5 text-[13px]"
+                    style={{
+                      border: `1px solid ${selected ? "var(--accent)" : "var(--border)"}`,
+                      background: selected ? "var(--accent)" : "transparent",
+                      color: selected ? "#fff" : "var(--fg)",
+                    }}
+                  >
+                    {t(`settings.sig.mode.${m}`)}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Signatures list */}
+          <div className="px-4 py-3">
+            <div className="mb-2 flex items-center justify-between">
+              <div className="text-[13px] font-medium">{t("settings.sig.list")}</div>
+              <button
+                onClick={addSignature}
+                className="flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[12px] font-medium"
+                style={{ border: "1px solid var(--border)", color: "var(--accent)" }}
+              >
+                <Plus className="h-3.5 w-3.5" /> {t("settings.sig.add")}
+              </button>
+            </div>
+            {prefs.signatures.length === 0 ? (
+              <p className="text-[12px]" style={{ color: "var(--muted)" }}>
+                {t("settings.sig.empty")}
+              </p>
+            ) : (
+              <ul className="flex flex-col gap-3">
+                {prefs.signatures.map((sig) => {
+                  const active = prefs.activeSignatureId === sig.id;
+                  return (
+                    <li
+                      key={sig.id}
+                      className="rounded-lg p-2.5"
+                      style={{
+                        border: `1px solid ${active ? "var(--accent)" : "var(--border)"}`,
+                        background: "var(--chat-bg)",
+                      }}
+                    >
+                      <div className="mb-1.5 flex items-center gap-2">
+                        <button
+                          onClick={() => update({ activeSignatureId: sig.id })}
+                          aria-pressed={active}
+                          className="flex shrink-0 items-center gap-1.5 text-[12px] font-medium"
+                          style={{ color: active ? "var(--accent)" : "var(--muted)" }}
+                        >
+                          <span
+                            className="flex h-4 w-4 items-center justify-center rounded-full"
+                            style={{ border: `1px solid ${active ? "var(--accent)" : "var(--border)"}` }}
+                          >
+                            {active && (
+                              <span
+                                className="h-2 w-2 rounded-full"
+                                style={{ background: "var(--accent)" }}
+                              />
+                            )}
+                          </span>
+                          {t("settings.sig.active")}
+                        </button>
+                        <input
+                          value={sig.name}
+                          onChange={(e) => updateSignature(sig.id, { name: e.target.value.slice(0, 80) })}
+                          placeholder={t("settings.sig.namePlaceholder")}
+                          dir="auto"
+                          className="min-w-0 flex-1 rounded px-2 py-1 text-[12px] outline-none"
+                          style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
+                        />
+                        <button onClick={() => deleteSignature(sig.id)} aria-label={t("common.delete")}>
+                          <Trash2 className="h-4 w-4" style={{ color: "#ef4444" }} />
+                        </button>
+                      </div>
+                      <textarea
+                        value={sig.body}
+                        onChange={(e) => updateSignature(sig.id, { body: e.target.value.slice(0, 2000) })}
+                        placeholder={t("settings.sig.bodyPlaceholder")}
+                        dir="auto"
+                        rows={3}
+                        className="w-full resize-none rounded px-2 py-1.5 text-sm outline-none"
+                        style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
+                      />
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
           </div>
         </Section>
 
@@ -315,6 +627,8 @@ export function SettingsScreen({
             <p className="mt-2 text-[12px]" style={{ color: "var(--muted)" }}>
               {t("settings.about.version")} {APP_VERSION}
             </p>
+            {/* The app's own link, read live from the browser (domain-agnostic). */}
+            <AppLink />
           </div>
         </Section>
 
