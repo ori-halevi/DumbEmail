@@ -28,15 +28,28 @@ function resolveAndCache(email: string): Promise<AvatarCacheRow | null> {
   return job;
 }
 
-function serve(row: AvatarCacheRow): Response {
+// Changes whenever the photo is re-resolved (fetched_at) or swapped (source/size),
+// so a refreshed logo busts the browser cache while unchanged ones get a cheap 304.
+function avatarETag(row: AvatarCacheRow): string {
+  const len = row.data ? (row.data as Buffer).length : 0;
+  return `"${row.source}-${row.fetched_at}-${len}"`;
+}
+
+function serve(row: AvatarCacheRow, req: Request): Response {
+  const etag = avatarETag(row);
+  // Revalidate often (short max-age + must-revalidate) so a re-resolved logo is
+  // never stuck behind a day-long cache; the ETag makes the recheck a tiny 304.
+  const cacheControl = "private, max-age=300, must-revalidate";
+  if (req.headers.get("if-none-match") === etag) {
+    return new Response(null, { status: 304, headers: { ETag: etag, "Cache-Control": cacheControl } });
+  }
   const body = new Uint8Array(row.data as Buffer);
   return new Response(body, {
     headers: {
       "Content-Type": row.content_type || "application/octet-stream",
       "Content-Length": String(body.byteLength),
-      // Stable per address; let the (private — it's behind auth) browser cache
-      // keep it a day so re-renders never re-hit us.
-      "Cache-Control": "private, max-age=86400",
+      "Cache-Control": cacheControl,
+      ETag: etag,
       "X-Content-Type-Options": "nosniff",
       "X-Avatar-Source": row.source,
       // Defense-in-depth for BIMI SVGs: if this URL is ever opened top-level,
@@ -57,8 +70,8 @@ export async function GET(req: Request) {
   if (!email || !email.includes("@")) return notFound();
 
   const cached = getFreshAvatar(email);
-  if (cached) return cached.source !== "none" && cached.data ? serve(cached) : notFound();
+  if (cached) return cached.source !== "none" && cached.data ? serve(cached, req) : notFound();
 
   const resolved = await resolveAndCache(email);
-  return resolved && resolved.source !== "none" && resolved.data ? serve(resolved) : notFound();
+  return resolved && resolved.source !== "none" && resolved.data ? serve(resolved, req) : notFound();
 }
