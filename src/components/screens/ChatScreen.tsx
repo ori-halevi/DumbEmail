@@ -9,6 +9,7 @@ import {
   X,
   Paperclip,
   CornerUpLeft,
+  CornerUpRight,
   RefreshCw,
   Users,
   File as FileIcon,
@@ -47,6 +48,7 @@ import {
   Trash2,
   AlertTriangle,
   Share2,
+  Pencil,
 } from "lucide-react";
 import { api } from "@/lib/client/api";
 import type {
@@ -56,12 +58,15 @@ import type {
   ContactDTO,
   LinkPreviewDTO,
   MessageDTO,
+  QuotePreviewDTO,
   ThreadDTO,
   TrackingDTO,
 } from "@/lib/api/dto";
 import { Avatar } from "@/components/Avatar";
 import { Header } from "@/components/Header";
 import { ContactTooltip } from "@/components/ContactTooltip";
+import { GroupProfileSheet } from "@/components/GroupProfileSheet";
+import { RenameSheet } from "@/components/RenameSheet";
 import { usePrefs } from "@/components/prefs/PrefsProvider";
 import { useCallbackRef } from "@/components/util/useCallbackRef";
 import { useOnEscape } from "@/components/util/useOnEscape";
@@ -267,6 +272,7 @@ export function ChatScreen({
       bodyText,
       bodyHtml,
       quoted: null,
+      quotedPreview: null,
       hasBody: true,
       seen: true,
       flagged: false,
@@ -870,9 +876,13 @@ export function ChatScreen({
       body: sendBody,
       bodyHtml: sendHtml,
       replyToMessageId: replyTo?.messageId ?? null,
-      // Override the cast only when the user edited recipients; otherwise the
-      // server computes the usual reply-all set.
-      toOverride: recipientsDirty
+      // The recipient bar is the source of truth for who this message goes to —
+      // always send to exactly who it shows. The old not-dirty path let the
+      // server compute reply-all, which mirrors the LAST message: after a
+      // whisper, resetting the bar to the full cast still secretly kept
+      // excluding people (visually reset, practically not). Empty (thread still
+      // loading) falls back to the server's computed set.
+      toOverride: recipients.length
         ? recipients.map((r) => ({ address: r.address ?? "", name: r.name ?? null }))
         : undefined,
       includeHistory,
@@ -994,9 +1004,15 @@ export function ChatScreen({
     setRecipientsDirty(false);
   }
 
+  // A local alias (custom_name) wins the headline; the real subject / contact
+  // name stays the ground truth (shown in the subtitle and revealed by the
+  // tooltip), and is what any outgoing mail still uses.
+  const groupSubject = thread?.subject?.trim() || "שיחה קבוצתית";
   const headerTitle = isGroup
-    ? thread?.subject?.trim() || "שיחה קבוצתית"
-    : contact?.name ?? "טוען…";
+    ? thread?.customName?.trim() || groupSubject
+    : contact
+      ? contact.customName || contact.name
+      : "טוען…";
   // For a 1:1, the title is a friendly name — let it reveal the full address.
   const headerTitleNode =
     !isGroup && contact ? (
@@ -1011,8 +1027,49 @@ export function ChatScreen({
     : fetchingBodies
       ? "טוען תוכן…"
       : isGroup
-        ? participantSummary(participants)
-        : thread?.subject?.trim() || contact?.email;
+        ? thread?.customName?.trim()
+          ? groupSubject
+          : participantSummary(participants)
+        : contact?.customName
+          ? contact.name
+          : thread?.subject?.trim() || contact?.email;
+
+  // Persist + optimistically reflect a conversation/group alias (local-only;
+  // the email subject is untouched).
+  function renameThread(name: string | null) {
+    setThread((prev) => {
+      const next = prev ? { ...prev, customName: name } : prev;
+      if (next) saveMessages(accountEmail, threadId, next, contact, messages);
+      return next;
+    });
+    api.threadState(threadId, { customName: name }).catch(() => {});
+  }
+  // Local-only mute (silence notifications) / archive (hide from the list) for the
+  // group — optimistic, persisted to the 🟡 thread_state. Nothing is signalled out.
+  function muteThread(value: boolean) {
+    setThread((prev) => {
+      const next = prev ? { ...prev, muted: value } : prev;
+      if (next) saveMessages(accountEmail, threadId, next, contact, messages);
+      return next;
+    });
+    api.threadState(threadId, { muted: value }).catch(() => {});
+  }
+  function archiveThread(value: boolean) {
+    setThread((prev) => {
+      const next = prev ? { ...prev, archived: value } : prev;
+      if (next) saveMessages(accountEmail, threadId, next, contact, messages);
+      return next;
+    });
+    api.threadState(threadId, { archived: value }).catch(() => {});
+  }
+  // Same, for the 1:1 contact's alias.
+  function renameContactAlias(name: string | null) {
+    if (!contact) return;
+    const next = { ...contact, customName: name };
+    setContact(next);
+    if (thread) saveMessages(accountEmail, threadId, thread, next, messages);
+    api.contactState(contact.id, { customName: name }).catch(() => {});
+  }
 
   return (
     <div
@@ -1039,11 +1096,21 @@ export function ChatScreen({
           isGroup ? (
             <GroupAvatar />
           ) : contact ? (
-            <Avatar name={contact.name} color={contact.avatarColor} email={contact.email} size={38} />
+            <Avatar
+              name={contact.customName || contact.name}
+              color={contact.avatarColor}
+              email={contact.email}
+              size={38}
+            />
           ) : undefined
         }
         title={headerTitleNode}
         subtitle={headerSubtitle}
+        // Tapping a group's name/avatar opens its profile (participants & details)
+        // — the roster lives here, so the recipient bar above stays lean. Same
+        // affordance as the contact panel in the threads list. (For a 1:1 the
+        // title is a ContactTooltip, so we leave it be rather than nest buttons.)
+        onTitleClick={isGroup ? () => setShowDetails(true) : undefined}
         actions={
           <>
             <button
@@ -1123,16 +1190,35 @@ export function ChatScreen({
         </div>
       )}
 
-      {showDetails && (
-        <DetailsOverlay
-          subject={thread?.subject ?? null}
-          isGroup={isGroup}
-          participants={participants}
-          lastMessage={messages[messages.length - 1] ?? null}
-          accountEmail={accountEmail}
-          onClose={() => setShowDetails(false)}
-        />
-      )}
+      {showDetails &&
+        (isGroup ? (
+          // Groups get the full profile (roster + per-member messaging); a 1:1 keeps
+          // the lighter details sheet.
+          <GroupProfileSheet
+            threadId={threadId}
+            subject={thread?.subject ?? null}
+            customName={thread?.customName ?? null}
+            participants={participants}
+            accountEmail={accountEmail}
+            muted={thread?.muted ?? false}
+            archived={thread?.archived ?? false}
+            onClose={() => setShowDetails(false)}
+            onRename={renameThread}
+            onMute={muteThread}
+            onArchive={archiveThread}
+          />
+        ) : (
+          <DetailsOverlay
+            subject={thread?.subject ?? null}
+            isGroup={isGroup}
+            participants={participants}
+            lastMessage={messages[messages.length - 1] ?? null}
+            accountEmail={accountEmail}
+            contact={contact}
+            onRename={renameContactAlias}
+            onClose={() => setShowDetails(false)}
+          />
+        ))}
 
       {confirmDelete && (
         <DeleteConfirm
@@ -2129,7 +2215,9 @@ function ExcludedRecipientsChip({
 
 // Who could actually see one message vs who was left off it — the honest detail
 // behind a partial-send chip, surfaced on demand so the timeline stays clean.
-// Pure reflection of the message's To/Cc; no fabricated membership.
+// Pure reflection of the message's To/Cc; no fabricated membership. Excluded
+// people are shown dimmed with an eye-off badge (left off — not removed), and a
+// footnote spells that out so the chat never implies email has a "leave" event.
 function MessageRecipientsSheet({
   received,
   excluded,
@@ -2141,60 +2229,115 @@ function MessageRecipientsSheet({
   nameOf: (addr: string) => string;
   onClose: () => void;
 }) {
-  useOnEscape(onClose);
-  useBackClose(onClose);
+  const total = received.length + excluded.length;
   return (
-    <div
-      className="fixed inset-0 z-50 flex flex-col"
-      style={{ background: "rgba(0,0,0,0.4)" }}
-      onClick={onClose}
-    >
-      <div
-        className="scroll-area mt-auto max-h-[85%] overflow-y-auto rounded-t-2xl"
-        style={{ background: "var(--chat-panel)" }}
-        onClick={(e) => e.stopPropagation()}
-        dir="rtl"
-      >
-        <div
-          className="sticky top-0 flex items-center justify-between px-4 py-3"
-          style={{ background: "var(--chat-header)", borderBottom: "1px solid var(--border)" }}
-        >
-          <span className="font-semibold">נמעני ההודעה</span>
-          <button onClick={onClose} aria-label="סגירה">
-            <X className="h-5 w-5" />
-          </button>
-        </div>
+    <BottomSheet onClose={onClose} title="נמעני ההודעה">
+      <div dir="rtl" className="px-4 pb-3">
+        <p className="-mt-0.5 mb-3 text-[12.5px]" style={{ color: "var(--muted)" }}>
+          נשלחה אל <b style={{ color: "var(--fg)" }}>{received.length}</b> מתוך {total} משתתפים
+        </p>
 
-        <div className="px-4 py-3">
-          {received.length > 0 && (
-            <>
-              <div
-                className="mb-1 flex items-center gap-1.5 text-xs font-semibold"
-                style={{ color: "var(--muted)" }}
-              >
-                <Check className="h-3.5 w-3.5" /> קיבלו ({received.length})
-              </div>
-              <ul className="mb-4">
-                {received.map((a) => (
-                  <PersonRow key={a} name={nameOf(a)} email={a} />
-                ))}
-              </ul>
-            </>
-          )}
-          <div
-            className="mb-1 flex items-center gap-1.5 text-xs font-semibold"
-            style={{ color: "var(--muted)" }}
-          >
-            <EyeOff className="h-3.5 w-3.5" /> לא נכללו בהודעה זו ({excluded.length})
-          </div>
-          <ul>
-            {excluded.map((a) => (
-              <PersonRow key={a} name={nameOf(a)} email={a} />
-            ))}
-          </ul>
+        {received.length > 0 && (
+          <section className="mb-4">
+            <RecipientSectionPill
+              icon={<Check className="h-3.5 w-3.5" />}
+              label="קיבלו"
+              count={received.length}
+              tint="rgba(34,197,94,0.14)"
+              color="#15803d"
+            />
+            <ul className="mt-1.5">
+              {received.map((a) => (
+                <RecipientRow key={a} addr={a} name={nameOf(a)} />
+              ))}
+            </ul>
+          </section>
+        )}
+
+        {excluded.length > 0 && (
+          <section>
+            <RecipientSectionPill
+              icon={<EyeOff className="h-3.5 w-3.5" />}
+              label="לא נכללו בהודעה זו"
+              count={excluded.length}
+              tint="var(--chat-bg)"
+              color="var(--muted)"
+            />
+            <ul className="mt-1.5">
+              {excluded.map((a) => (
+                <RecipientRow key={a} addr={a} name={nameOf(a)} dim />
+              ))}
+            </ul>
+          </section>
+        )}
+
+        <div
+          className="mt-4 flex items-start gap-2 rounded-xl px-3 py-2.5 text-[12px] leading-relaxed"
+          style={{ background: "var(--chat-bg)", color: "var(--muted)" }}
+        >
+          <Info className="mt-0.5 h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
+          <span dir="auto">
+            שליחה אל חלק מהמשתתפים — לא הסרה מהקבוצה. מי שלא נכלל יקבל את ההודעות הבאות כרגיל.
+          </span>
         </div>
       </div>
-    </div>
+    </BottomSheet>
+  );
+}
+
+// Tinted, rounded section label ("קיבלו · 2") that heads each recipient group.
+function RecipientSectionPill({
+  icon,
+  label,
+  count,
+  tint,
+  color,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  count: number;
+  tint: string;
+  color: string;
+}) {
+  return (
+    <span
+      className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[12px] font-semibold"
+      style={{ background: tint, color }}
+    >
+      {icon}
+      {label}
+      <span style={{ opacity: 0.7 }}>· {count}</span>
+    </span>
+  );
+}
+
+// One person in the recipients sheet — avatar + name + address. When `dim`, it's
+// someone left off this message: faded, with a small eye-off badge on the avatar.
+function RecipientRow({ addr, name, dim }: { addr: string; name: string; dim?: boolean }) {
+  return (
+    <li className="flex items-center gap-3 py-2" style={{ borderBottom: "1px solid var(--border)" }}>
+      <div className="relative shrink-0" style={{ opacity: dim ? 0.55 : 1 }}>
+        <Avatar name={name} color={avatarColor(addr)} email={addr} size={38} />
+        {dim && (
+          <span
+            className="absolute -bottom-0.5 -left-0.5 flex h-4 w-4 items-center justify-center rounded-full"
+            style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
+          >
+            <EyeOff className="h-2.5 w-2.5" style={{ color: "var(--muted)" }} />
+          </span>
+        )}
+      </div>
+      <div className="min-w-0 flex-1" style={{ opacity: dim ? 0.75 : 1 }}>
+        <div className="truncate text-sm font-medium" dir="auto">
+          {name}
+        </div>
+        {addr && (
+          <div className="truncate text-xs" style={{ color: "var(--muted)" }} dir="ltr">
+            {addr}
+          </div>
+        )}
+      </div>
+    </li>
   );
 }
 
@@ -2206,6 +2349,8 @@ function DetailsOverlay({
   participants,
   lastMessage,
   accountEmail,
+  contact,
+  onRename,
   onClose,
 }: {
   subject: string | null;
@@ -2213,10 +2358,14 @@ function DetailsOverlay({
   participants: AddressDTO[];
   lastMessage: MessageDTO | null;
   accountEmail: string;
+  contact?: ContactDTO | null;
+  onRename?: (name: string | null) => void;
   onClose: () => void;
 }) {
+  const { t } = usePrefs();
   useOnEscape(onClose);
   useBackClose(onClose);
+  const [renaming, setRenaming] = useState(false);
   return (
     <div
       className="fixed inset-0 z-50 flex flex-col"
@@ -2240,6 +2389,35 @@ function DetailsOverlay({
         </div>
 
         <div className="px-4 py-3">
+          {/* The contact's editable display name — alias as headline, the real
+              name kept beneath it. */}
+          {!isGroup && contact && onRename && (
+            <>
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <span className="text-xs" style={{ color: "var(--muted)" }}>
+                  {t("rename.contactTitle")}
+                </span>
+                <button
+                  onClick={() => setRenaming(true)}
+                  className="flex items-center gap-1 text-xs font-medium"
+                  style={{ color: "var(--accent)" }}
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                  {t("rename.contactAction")}
+                </button>
+              </div>
+              <div className="text-sm font-medium" dir="auto">
+                {contact.customName || contact.name}
+              </div>
+              {contact.customName && (
+                <div className="text-[12px]" style={{ color: "var(--muted)" }} dir="auto">
+                  {t("rename.original")}: {contact.name}
+                </div>
+              )}
+              <div className="mb-4" />
+            </>
+          )}
+
           <div className="text-xs" style={{ color: "var(--muted)" }}>
             נושא
           </div>
@@ -2264,6 +2442,16 @@ function DetailsOverlay({
           {lastMessage && <RecipientsSection message={lastMessage} />}
         </div>
       </div>
+
+      {renaming && contact && onRename && (
+        <RenameSheet
+          title={t("rename.contactTitle")}
+          original={contact.name}
+          current={contact.customName}
+          onSave={onRename}
+          onClose={() => setRenaming(false)}
+        />
+      )}
     </div>
   );
 }
@@ -2535,35 +2723,97 @@ function HtmlBody({
   );
 }
 
-// The trimmed quoted/forwarded history, hidden behind a Gmail-style "•••".
-function QuotedToggle({ content, isHtml }: { content: string; isHtml: boolean }) {
+// The trimmed quoted/forwarded history. When we could distil a clean glimpse of
+// what's inside (see previewQuote) we surface it as a Telegram-style reply card
+// — a visible hint that real content may live in here, with the gist already
+// stripped of From/Date/Subject boilerplate — that expands to the full quote on
+// tap. Otherwise (a bare signature, nothing readable) we fall back to the
+// unobtrusive "•••".
+function QuotedToggle({
+  content,
+  isHtml,
+  preview,
+}: {
+  content: string;
+  isHtml: boolean;
+  preview: QuotePreviewDTO | null;
+}) {
   const [open, setOpen] = useState(false);
+
+  const full = open ? (
+    isHtml ? (
+      <HtmlBody
+        html={content}
+        className="email-html mt-1 border-r-2 pr-2 text-[13px] opacity-70"
+        style={{ borderColor: "var(--border)" }}
+      />
+    ) : (
+      <div
+        className="mt-1 whitespace-pre-wrap break-words border-r-2 pr-2 text-[13px] opacity-70"
+        style={{ borderColor: "var(--border)" }}
+        dir="auto"
+      >
+        {content}
+      </div>
+    )
+  ) : null;
+
+  // No clean glimpse — keep the subtle pill so a bare signature stays quiet.
+  if (!preview) {
+    return (
+      <div className="mt-1">
+        <button
+          onClick={() => setOpen((o) => !o)}
+          className="rounded px-1.5 text-[11px] font-semibold leading-none"
+          style={{ background: "rgba(0,0,0,0.08)", color: "var(--muted)" }}
+          aria-label={open ? "הסתר טקסט שצוטט" : "הצג טקסט שצוטט"}
+        >
+          {open ? "הסתר ציטוט" : "•••"}
+        </button>
+        {full}
+      </div>
+    );
+  }
+
+  const isFwd = preview.kind === "forward";
+  const Icon = isFwd ? CornerUpRight : CornerUpLeft;
+  const label = preview.author || (isFwd ? "הודעה שהועברה" : "הודעה מצוטטת");
+
   return (
     <div className="mt-1">
       <button
         onClick={() => setOpen((o) => !o)}
-        className="rounded px-1.5 text-[11px] font-semibold leading-none"
-        style={{ background: "rgba(0,0,0,0.08)", color: "var(--muted)" }}
-        aria-label={open ? "הסתר טקסט שצוטט" : "הצג טקסט שצוטט"}
+        dir="auto"
+        aria-expanded={open}
+        aria-label={open ? "הסתר את ההודעה המצוטטת" : "הצג את ההודעה המצוטטת"}
+        className="flex w-full items-stretch gap-2 overflow-hidden rounded-md text-right"
+        style={{ background: "rgba(0,0,0,0.05)" }}
       >
-        {open ? "הסתר ציטוט" : "•••"}
-      </button>
-      {open &&
-        (isHtml ? (
-          <HtmlBody
-            html={content}
-            className="email-html mt-1 border-r-2 pr-2 text-[13px] opacity-70"
-            style={{ borderColor: "var(--border)" }}
-          />
-        ) : (
-          <div
-            className="mt-1 whitespace-pre-wrap break-words border-r-2 pr-2 text-[13px] opacity-70"
-            style={{ borderColor: "var(--border)" }}
-            dir="auto"
+        <span className="w-[3px] shrink-0" style={{ background: "var(--accent)" }} />
+        <span className="min-w-0 flex-1 py-1">
+          <span
+            className="flex items-center gap-1 text-[11px] font-semibold"
+            style={{ color: "var(--accent)" }}
           >
-            {content}
-          </div>
-        ))}
+            <Icon className="h-3 w-3 shrink-0" />
+            <span className="truncate">{label}</span>
+            {isFwd && preview.subject && (
+              <span className="truncate font-normal opacity-70">· {preview.subject}</span>
+            )}
+          </span>
+          <span className="mt-0.5 line-clamp-2 text-[12px] opacity-75" dir="auto">
+            {preview.text}
+          </span>
+        </span>
+        <span className="flex shrink-0 items-center pl-1.5">
+          {open ? (
+            <ChevronUp className="h-3.5 w-3.5 opacity-50" />
+          ) : (
+            <ChevronDown className="h-3.5 w-3.5 opacity-50" />
+          )}
+        </span>
+      </button>
+      {full}
     </div>
   );
 }
@@ -2824,7 +3074,11 @@ function Bubble({
         )}
 
         {message.quoted && (
-          <QuotedToggle content={message.quoted} isHtml={message.bodyHtml != null} />
+          <QuotedToggle
+            content={message.quoted}
+            isHtml={message.bodyHtml != null}
+            preview={message.quotedPreview}
+          />
         )}
 
         {linkUrl && <LinkPreview url={linkUrl} />}
@@ -3419,7 +3673,6 @@ function AddRecipientSheet({
         </p>
         <div className="px-4 pb-2">
           <input
-            autoFocus
             value={q}
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={(e) => {

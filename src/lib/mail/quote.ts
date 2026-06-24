@@ -68,6 +68,104 @@ export function splitQuotedText(text: string): Split {
   return { visible, quoted };
 }
 
+// ── Quote preview ───────────────────────────────────────────────────────────
+//
+// A compact, boilerplate-free glimpse of what a quoted/forwarded block actually
+// *says* — so the chat can hint "there may be real content in here" (the meat is
+// often buried under a forward's From/Date/Subject/To headers) and let you read
+// the gist without opening the whole thing. Operates on the plain-text
+// projection of the quote: it classifies the block, recovers the original
+// author and (for forwards) the subject, then pulls the first line or two of
+// genuine content. Returns null when the quote is just a signature or carries no
+// readable content — the caller then keeps the unobtrusive toggle instead.
+
+export interface QuotePreview {
+  kind: "forward" | "reply" | "quote";
+  author: string | null; // the original sender's display name, if detected
+  subject: string | null; // a forwarded message's subject, if present
+  text: string; // a short, clean snippet of the actual quoted content
+}
+
+const FWD_DIVIDER = /forwarded message|הודעה שהועברה/i;
+const FROM_PREVIEW = /^(?:from|מאת):\s*(.+)$/i;
+const SUBJECT_PREVIEW = /^(?:subject|נושא):\s*(.+)$/i;
+// Header lines we skip wholesale while scanning past a forward's header block.
+const HEADER_ANY = /^(?:from|sent|to|cc|bcc|subject|date|reply-to|מאת|נשלח|אל|עותק|נושא|תאריך|עבור):/i;
+
+// Pull a human name from an address-ish string: prefer the display name before
+// "<email>", strip wrapping quotes; fall back to the bare address.
+function nameFromAddress(s: string): string | null {
+  const v = s.trim();
+  if (!v) return null;
+  const lt = v.indexOf("<");
+  const name = (lt > 0 ? v.slice(0, lt) : v).trim().replace(/^["']|["']$/g, "");
+  return name || null;
+}
+
+// "On <date>, <Name> wrote:" / "בתאריך <date>, <Name> כתב/ה:" → the name. Dates
+// carry their own commas, so we take the last comma-separated segment before the
+// verb — best-effort, since these formats vary wildly across clients/locales.
+function nameFromAttribution(line: string): string | null {
+  let m = /^on\b.*,\s*([^,]+?)\s+wrote:?\s*$/i.exec(line);
+  if (m) return nameFromAddress(m[1]);
+  m = /^בתאריך\b.*,\s*([^,]+?)\s+כתב/.exec(line);
+  if (m) return nameFromAddress(m[1]);
+  return null;
+}
+
+/**
+ * Distil a quoted/forwarded block into a short, clean preview, or null when
+ * there's nothing worth previewing (a bare signature, no readable body).
+ */
+export function previewQuote(quoted: string): QuotePreview | null {
+  if (!quoted) return null;
+  const lines = quoted.replace(/\r\n?/g, "\n").split("\n");
+
+  let kind: QuotePreview["kind"] | null = null;
+  let author: string | null = null;
+  let subject: string | null = null;
+  const content: string[] = [];
+
+  for (const raw of lines) {
+    // Strip leading "> " markers so a nested reply reads as plain content.
+    const line = raw.replace(/^\s*(?:>\s?)+/, "").trim();
+
+    if (content.length === 0) {
+      // Still in the boilerplate preamble — classify it and skip.
+      if (!line) continue;
+      if (isBoundary(line, lines, 0) || HEADER_ANY.test(line)) {
+        if (kind == null && FWD_DIVIDER.test(line)) kind = "forward";
+        else if (kind == null && ATTRIBUTION.some((re) => re.test(line))) kind = "reply";
+        const nm = nameFromAttribution(line) ?? FROM_PREVIEW.exec(line)?.[1];
+        if (nm && !author) author = nameFromAddress(nm);
+        const sub = SUBJECT_PREVIEW.exec(line)?.[1];
+        if (sub && !subject) subject = sub.trim() || null;
+        if (line === "--") break; // signature — no real content follows
+        continue;
+      }
+      // First genuine content line.
+      content.push(line);
+    } else {
+      if (line === "--") break;
+      if (!line) break; // a blank line ends the first content paragraph
+      content.push(line);
+      if (content.join(" ").length > 140) break;
+    }
+  }
+
+  if (kind == null && /^\s*>/.test(lines.find((l) => l.trim()) ?? "")) kind = "quote";
+
+  let text = content.join(" ").replace(/\s+/g, " ").trim();
+  if (text.length > 160) text = text.slice(0, 159).trimEnd() + "…";
+
+  if (!text) {
+    // No body content recovered — a forwarded subject is still a useful hint.
+    if (subject) return { kind: kind ?? "forward", author, subject, text: subject };
+    return null;
+  }
+  return { kind: kind ?? "quote", author, subject, text };
+}
+
 // ── HTML ──────────────────────────────────────────────────────────────────
 
 // Element openings that mark the start of a quoted block, by client. These are

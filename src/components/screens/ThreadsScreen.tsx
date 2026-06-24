@@ -2,19 +2,16 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { MessageSquare, Loader2, Users, Info, Plus, X } from "lucide-react";
+import { MessageSquare, Loader2, Users, Info, Plus } from "lucide-react";
 import { api } from "@/lib/client/api";
 import type { ContactDTO, ThreadDTO } from "@/lib/api/dto";
 import { Avatar } from "@/components/Avatar";
 import { Header } from "@/components/Header";
 import { ContactProfileSheet } from "@/components/ContactProfileSheet";
-import { useOnEscape } from "@/components/util/useOnEscape";
-import { useBackClose } from "@/components/util/useBackClose";
+import { ComposeSheet } from "@/components/ComposeSheet";
 import { getThreads, saveThreads } from "@/lib/client/snapshot";
 import { formatListStamp } from "@/lib/client/format";
-import { usePrefs, useT } from "@/components/prefs/PrefsProvider";
-import { signatureToAppend, styledBodyHtml } from "@/lib/prefs/prefs";
+import { useT } from "@/components/prefs/PrefsProvider";
 
 export function ThreadsScreen({
   contactId,
@@ -84,11 +81,17 @@ export function ThreadsScreen({
         backHref="/chats"
         start={
           contact ? (
-            <Avatar name={contact.name} color={contact.avatarColor} email={contact.email} size={38} />
+            <Avatar
+              name={contact.customName || contact.name}
+              color={contact.avatarColor}
+              email={contact.email}
+              size={38}
+            />
           ) : undefined
         }
-        title={contact ? contact.name : tr("common.loading")}
-        subtitle={contact?.email}
+        title={contact ? contact.customName || contact.name : tr("common.loading")}
+        // With an alias, surface the real name beneath it; otherwise the address.
+        subtitle={contact ? (contact.customName ? contact.name : contact.email) : undefined}
         onTitleClick={contact ? () => setShowProfile(true) : undefined}
         actions={
           contact ? (
@@ -105,10 +108,25 @@ export function ThreadsScreen({
       />
 
       {showProfile && contact && (
-        <ContactProfileSheet contact={contact} onClose={() => setShowProfile(false)} />
+        <ContactProfileSheet
+          contact={contact}
+          onClose={() => setShowProfile(false)}
+          onRenamed={(customName) =>
+            setContact((c) => {
+              if (!c) return c;
+              const next = { ...c, customName };
+              // Keep the persisted topic-list snapshot in step with the rename.
+              saveThreads(accountEmail, contactId, next, threads);
+              return next;
+            })
+          }
+        />
       )}
       {showNewTopic && contact && (
-        <NewTopicSheet contact={contact} onClose={() => setShowNewTopic(false)} />
+        <ComposeSheet
+          to={{ address: contact.email, name: contact.name }}
+          onClose={() => setShowNewTopic(false)}
+        />
       )}
 
       <div className="scroll-area flex-1 overflow-y-auto" style={{ background: "var(--chat-bg)" }}>
@@ -195,104 +213,6 @@ export function ThreadsScreen({
           {tr("threads.newTopic")}
         </button>
       )}
-    </div>
-  );
-}
-
-// Open a brand-new topic (a fresh subject) with this contact, the messenger way:
-// a subject and a first line, then straight into the new chat.
-function NewTopicSheet({ contact, onClose }: { contact: ContactDTO; onClose: () => void }) {
-  const t = useT();
-  const { prefs } = usePrefs();
-  const router = useRouter();
-  useOnEscape(onClose);
-  useBackClose(onClose);
-  const [subject, setSubject] = useState("");
-  const [body, setBody] = useState("");
-  const [sending, setSending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  async function start() {
-    if (!body.trim() || sending) return;
-    setSending(true);
-    setError(null);
-    const sig = signatureToAppend(prefs, true);
-    const finalBody = sig ? `${body.trim()}\n\n${sig}` : body.trim();
-    try {
-      const res = await api.compose({
-        to: [{ address: contact.email, name: contact.name }],
-        subject: subject.trim(),
-        body: finalBody,
-        bodyHtml: styledBodyHtml(prefs, finalBody),
-      });
-      router.push(`/chats/${res.contactId}/${res.threadId}`);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : t("common.loadFailed"));
-      setSending(false);
-    }
-  }
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center" onClick={onClose}>
-      <div className="absolute inset-0" style={{ background: "rgba(0,0,0,0.4)" }} />
-      <div
-        className="relative z-10 w-full max-w-md rounded-t-2xl p-4 sm:rounded-2xl"
-        style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="mb-3 flex items-center justify-between">
-          <span className="font-semibold" dir="auto">
-            {t("threads.newTopicTitle", { name: contact.name })}
-          </span>
-          <button onClick={onClose} aria-label={t("common.close")}>
-            <X className="h-5 w-5" style={{ color: "var(--muted)" }} />
-          </button>
-        </div>
-
-        <input
-          value={subject}
-          onChange={(e) => setSubject(e.target.value)}
-          placeholder={t("threads.subject")}
-          dir="auto"
-          className="mb-2 w-full rounded-lg px-3 py-2 text-sm outline-none"
-          style={{ background: "var(--chat-bg)", border: "1px solid var(--border)" }}
-        />
-        <textarea
-          value={body}
-          onChange={(e) => setBody(e.target.value)}
-          placeholder={t("threads.firstMessage")}
-          dir="auto"
-          rows={4}
-          autoFocus
-          className="w-full resize-none rounded-lg px-3 py-2 text-sm outline-none"
-          style={{ background: "var(--chat-bg)", border: "1px solid var(--border)" }}
-        />
-
-        {error && (
-          <p className="mt-2 text-[12px]" style={{ color: "#ef4444" }}>
-            {error}
-          </p>
-        )}
-
-        <div className="mt-3 flex justify-end gap-2">
-          <button
-            onClick={onClose}
-            className="rounded-lg px-4 py-2 text-sm font-medium"
-            style={{ border: "1px solid var(--border)" }}
-          >
-            {t("common.cancel")}
-          </button>
-          <button
-            onClick={start}
-            disabled={!body.trim() || sending}
-            className="flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
-            style={{ background: "var(--accent)" }}
-          >
-            {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
-            {t("threads.startTopic")}
-          </button>
-        </div>
-      </div>
     </div>
   );
 }

@@ -18,13 +18,12 @@ import {
   Plus,
   Trash2,
 } from "lucide-react";
-import { useRouter } from "next/navigation";
 import { Header } from "@/components/Header";
 import { Avatar } from "@/components/Avatar";
 import { AppLink } from "@/components/AppLink";
+import { LogoutDialog } from "@/components/LogoutDialog";
 import { usePrefs } from "@/components/prefs/PrefsProvider";
 import { api } from "@/lib/client/api";
-import { clearSnapshots } from "@/lib/client/snapshot";
 import { THEMES, type ThemeKey } from "@/lib/themes";
 import { WALLPAPERS, type WallpaperKey } from "@/lib/wallpapers";
 import {
@@ -86,7 +85,6 @@ export function SettingsScreen({
   imapPort: number;
   lastSyncAt: number | null;
 }) {
-  const router = useRouter();
   const { prefs, t, locale, setLang, setTheme, update } = usePrefs();
 
   const [name, setName] = useState(displayName ?? "");
@@ -94,6 +92,8 @@ export function SettingsScreen({
   const [nameSaved, setNameSaved] = useState(false);
   const [syncNote, setSyncNote] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
+  // Opens the log-out dialog (log out only vs. erase everything from the server).
+  const [logoutOpen, setLogoutOpen] = useState(false);
 
   const shownName = displayNameFor(displayName, email);
   const statusColor = STATUS_COLOR[status] ?? STATUS_COLOR.error;
@@ -133,15 +133,6 @@ export function SettingsScreen({
       setSyncNote(t("chats.syncFailed"));
     } finally {
       setSyncing(false);
-    }
-  }
-
-  async function logout() {
-    try {
-      await api.logout();
-    } finally {
-      clearSnapshots();
-      router.replace("/login");
     }
   }
 
@@ -635,7 +626,7 @@ export function SettingsScreen({
         {/* Log out */}
         <div className="px-4 py-5">
           <button
-            onClick={logout}
+            onClick={() => setLogoutOpen(true)}
             className="flex h-11 w-full items-center justify-center gap-2 rounded-xl font-semibold"
             style={{ background: "var(--chat-panel)", border: "1px solid var(--border)", color: "#ef4444" }}
           >
@@ -644,6 +635,10 @@ export function SettingsScreen({
           </button>
         </div>
       </div>
+
+      {logoutOpen && (
+        <LogoutDialog email={email} onClose={() => setLogoutOpen(false)} />
+      )}
     </div>
   );
 }

@@ -9,8 +9,9 @@ import type {
   ThreadRow,
 } from "../db/types";
 import { displayNameFor } from "../utils";
-import { sanitizeEmailHtml } from "../mail/html";
-import { splitQuotedHtml, splitQuotedText } from "../mail/quote";
+import { htmlToText, sanitizeEmailHtml } from "../mail/html";
+import { previewQuote, splitQuotedHtml, splitQuotedText } from "../mail/quote";
+import type { QuotePreview } from "../mail/quote";
 import { extractOtp, extractReceiptTotal, extractTracking, isVerified } from "../mail/inspect";
 import type { AccountStatsRow, AdminOverview } from "../db/queries";
 import { getUnreadCount } from "../db/queries";
@@ -107,15 +108,23 @@ export function adminOverviewDTO(o: AdminOverview): AdminOverviewDTO {
   };
 }
 
+/** Normalize a stored alias to a non-empty trimmed string or null. */
+function cleanAlias(name: string | null | undefined): string | null {
+  return name?.trim() || null;
+}
+
 export function groupThreadDTO(t: GroupThreadRow): GroupThreadDTO {
   return {
     threadId: t.id,
     contactId: t.contact_id,
     subject: t.subject,
+    customName: cleanAlias(t.custom_name),
     snippet: t.snippet,
     lastMessageAt: t.last_message_at,
     unreadCount: t.unread_count,
     participants: parseAddrs(t.participants_json),
+    muted: t.muted === 1,
+    archived: t.archived === 1,
   };
 }
 
@@ -128,6 +137,7 @@ export function contactDTO(
         | "muted"
         | "archived"
         | "snoozed_until"
+        | "custom_name"
         | "has_unsubscribe"
         | "has_direct"
       >
@@ -137,6 +147,7 @@ export function contactDTO(
     id: c.id,
     email: c.email,
     name: displayNameFor(c.name, c.email),
+    customName: cleanAlias(c.custom_name),
     avatarColor: c.avatar_color ?? "#4363d8",
     lastMessageAt: c.last_message_at,
     lastSnippet: c.last_snippet,
@@ -159,12 +170,15 @@ export function threadDTO(t: ThreadRow): ThreadDTO {
     id: t.id,
     contactId: t.contact_id,
     subject: t.subject,
+    customName: cleanAlias(t.custom_name),
     snippet: t.snippet,
     lastMessageAt: t.last_message_at,
     messageCount: t.message_count,
     unreadCount: t.unread_count,
     participants: parseAddrs(t.participants_json),
     isGroup: t.is_group === 1,
+    muted: t.muted === 1,
+    archived: t.archived === 1,
   };
 }
 
@@ -224,6 +238,7 @@ export function messageDTO(m: MessageRow): MessageDTO {
     bodyText: body.text,
     bodyHtml: body.html,
     quoted: body.quoted,
+    quotedPreview: body.quotedPreview,
     hasBody: m.has_body === 1,
     seen: m.seen === 1,
     flagged: m.flagged === 1,
@@ -248,7 +263,12 @@ function renderBody(
   rawHtml: string | null,
   rawText: string | null,
   resolveCid: (cid: string) => string | null,
-): { html: string | null; text: string | null; quoted: string | null } {
+): {
+  html: string | null;
+  text: string | null;
+  quoted: string | null;
+  quotedPreview: QuotePreview | null;
+} {
   if (rawHtml && rawHtml.trim()) {
     const split = splitQuotedHtml(rawHtml);
     const opts = { resolveCid, blockRemoteImages: true };
@@ -256,11 +276,24 @@ function renderBody(
     const quoted = split.quoted ? sanitizeEmailHtml(split.quoted, opts) || null : null;
     // Keep a quote-trimmed plain-text projection for previews / fallback.
     const text = rawText ? splitQuotedText(rawText).visible || rawText : null;
-    return { html, text, quoted };
+    // Preview from the plain-text quote when available (cleanest source);
+    // otherwise flatten the HTML quote to text and read its gist.
+    const quotedPlain = rawText
+      ? splitQuotedText(rawText).quoted
+      : split.quoted
+        ? htmlToText(split.quoted)
+        : "";
+    const quotedPreview = quoted ? previewQuote(quotedPlain) : null;
+    return { html, text, quoted, quotedPreview };
   }
   if (rawText) {
     const split = splitQuotedText(rawText);
-    return { html: null, text: split.visible || rawText, quoted: split.quoted || null };
+    return {
+      html: null,
+      text: split.visible || rawText,
+      quoted: split.quoted || null,
+      quotedPreview: split.quoted ? previewQuote(split.quoted) : null,
+    };
   }
-  return { html: null, text: null, quoted: null };
+  return { html: null, text: null, quoted: null, quotedPreview: null };
 }

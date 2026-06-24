@@ -6,6 +6,7 @@ import { Settings, ShieldCheck, Bookmark, LogOut, Plus } from "lucide-react";
 import { Avatar } from "@/components/Avatar";
 import { AccountRow } from "@/components/AccountRow";
 import { BottomSheet, SheetRow } from "@/components/ui/BottomSheet";
+import { LogoutDialog } from "@/components/LogoutDialog";
 import { usePrefs } from "@/components/prefs/PrefsProvider";
 import { api } from "@/lib/client/api";
 import { clearSnapshots } from "@/lib/client/snapshot";
@@ -37,6 +38,9 @@ export function ProfileSheet({
   const [accounts, setAccounts] = useState<SessionAccountDTO[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Opens the log-out dialog (log out only vs. erase everything / right to be
+  // forgotten). Scoped to the active account.
+  const [logoutOpen, setLogoutOpen] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -91,6 +95,7 @@ export function ProfileSheet({
   const multiple = accounts.length > 1;
 
   return (
+    <>
     <BottomSheet onClose={onClose}>
       {/* Account card — the active account */}
       <div className="flex items-center gap-3 px-4 pb-3 pt-4">
@@ -170,7 +175,7 @@ export function ProfileSheet({
             icon={<LogOut className="h-5 w-5" />}
             label={multiple ? t("profile.logoutCurrent") : t("common.logout")}
             danger
-            onClick={() => logout(false)}
+            onClick={() => setLogoutOpen(true)}
           />
         </li>
         {multiple && (
@@ -185,5 +190,9 @@ export function ProfileSheet({
         )}
       </ul>
     </BottomSheet>
+    {logoutOpen && (
+      <LogoutDialog email={email} onClose={() => setLogoutOpen(false)} />
+    )}
+    </>
   );
 }

@@ -81,6 +81,16 @@ export const api = {
       body: JSON.stringify({ all }),
     }),
 
+  // "Right to be forgotten": permanently erase the active account and all of its
+  // cached data from the server, then log out. `active` is the account left
+  // active afterwards (another logged-in mailbox), or null when the user is fully
+  // out; `email` is the address that was wiped.
+  forget: () =>
+    req<{ ok: true; active: AccountDTO | null; email: string | null }>(
+      "/api/auth/forget",
+      { method: "POST" },
+    ),
+
   // ── User preferences (language, theme) — synced to the account in the DB ──
   getSettings: () => req<{ prefs: Record<string, unknown> }>("/api/settings"),
   putSettings: (prefs: Record<string, unknown>) =>
@@ -162,6 +172,13 @@ export const api = {
   media: (contactId: string) =>
     req<{ media: MediaItemDTO[] }>(`/api/contacts/${contactId}/media`),
 
+  // Shared media + links of one thread (the group profile's media/links tabs),
+  // scoped to that thread rather than a contact.
+  threadMedia: (threadId: string) =>
+    req<{ media: MediaItemDTO[]; links: SharedLinkDTO[] }>(
+      `/api/threads/${threadId}/media`,
+    ),
+
   // Groups in common + shared links for the contact profile sheet.
   contactProfile: (contactId: string) =>
     req<{ groups: GroupThreadDTO[]; links: SharedLinkDTO[] }>(
@@ -190,9 +207,23 @@ export const api = {
       muted?: boolean;
       archived?: boolean;
       snoozedUntil?: number | null;
+      // A user-chosen alias; "" or null clears it (back to the real name).
+      customName?: string | null;
     },
   ) =>
     req<{ ok: true }>(`/api/contacts/${contactId}/state`, {
+      method: "POST",
+      body: JSON.stringify(patch),
+    }),
+
+  // Local state for a conversation/group (the 🟡 layer): the user-chosen alias
+  // shown in place of the real subject ("" / null clears it), plus mute (silence
+  // notifications) and archive (hide from the list) — all local, nothing sent.
+  threadState: (
+    threadId: string,
+    patch: { customName?: string | null; muted?: boolean; archived?: boolean },
+  ) =>
+    req<{ ok: true }>(`/api/threads/${threadId}/state`, {
       method: "POST",
       body: JSON.stringify(patch),
     }),

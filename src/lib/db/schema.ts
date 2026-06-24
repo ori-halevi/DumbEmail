@@ -42,6 +42,10 @@ CREATE TABLE IF NOT EXISTS contact_state (
   muted         INTEGER NOT NULL DEFAULT 0,
   archived      INTEGER NOT NULL DEFAULT 0,
   snoozed_until INTEGER,
+  -- A user-chosen display name (alias) for this contact. Purely local — never
+  -- sent over email, so the real header name (the ground truth) stays intact and
+  -- is still shown alongside it. NULL = use the real/derived name.
+  custom_name   TEXT,
   PRIMARY KEY (account_id, contact_id)
 );
 
@@ -88,6 +92,9 @@ CREATE TABLE IF NOT EXISTS thread_state (
   muted         INTEGER NOT NULL DEFAULT 0,
   archived      INTEGER NOT NULL DEFAULT 0,
   snoozed_until INTEGER,
+  -- A user-chosen name (alias) for this conversation/group. Local-only; the real
+  -- email subject is never touched and is still shown alongside. NULL = use it.
+  custom_name   TEXT,
   PRIMARY KEY (account_id, thread_id)
 );
 CREATE INDEX IF NOT EXISTS idx_thread_state_snoozed

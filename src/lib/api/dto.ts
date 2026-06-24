@@ -48,7 +48,12 @@ export interface AdminOverviewDTO {
 export interface ContactDTO {
   id: string;
   email: string;
+  // The real/derived display name (from the mail headers or the address). This is
+  // the ground truth and the name used on any mail we send — never the alias.
   name: string;
+  // A user-chosen local alias shown in place of `name`, or null. The UI keeps
+  // `name` visible (small / in parentheses) so the real identity stays legible.
+  customName: string | null;
   avatarColor: string;
   lastMessageAt: number | null;
   lastSnippet: string | null;
@@ -66,17 +71,23 @@ export interface ContactDTO {
 export interface GroupThreadDTO {
   threadId: string;
   contactId: string;
-  subject: string | null; // the group's "name"
+  subject: string | null; // the group's real "name" (the email subject)
+  customName: string | null; // user-chosen local alias, shown in place of subject
   snippet: string | null;
   lastMessageAt: number | null;
   unreadCount: number;
   participants: AddressDTO[];
+  muted: boolean; // local-only: notifications silenced
+  archived: boolean; // local-only: hidden from the Groups list
 }
 
 export interface ThreadDTO {
   id: string;
   contactId: string;
   subject: string | null;
+  // A user-chosen local alias for this conversation/group, or null. The subject
+  // (real email data) is never changed by it.
+  customName: string | null;
   snippet: string | null;
   lastMessageAt: number | null;
   messageCount: number;
@@ -85,6 +96,8 @@ export interface ThreadDTO {
   // a group chat (2+ others) rather than a 1:1.
   participants: AddressDTO[];
   isGroup: boolean;
+  muted: boolean; // local-only: notifications silenced
+  archived: boolean; // local-only: hidden from the list
 }
 
 export interface AddressDTO {
@@ -157,6 +170,14 @@ export interface SearchResultDTO {
   direction: Direction;
 }
 
+// A distilled glimpse of a quoted/forwarded block — see previewQuote.
+export interface QuotePreviewDTO {
+  kind: "forward" | "reply" | "quote";
+  author: string | null;
+  subject: string | null;
+  text: string;
+}
+
 export interface MessageDTO {
   id: string;
   threadId: string;
@@ -176,6 +197,10 @@ export interface MessageDTO {
   // The trimmed quoted/forwarded remainder, shown behind a toggle. It's HTML
   // when bodyHtml is non-null, otherwise plain text.
   quoted: string | null;
+  // A clean, boilerplate-free glimpse of what the quoted block says (author +
+  // snippet), or null when there's nothing worth previewing (e.g. a bare
+  // signature). Drives the prominent "quoted message" card over the plain "•••".
+  quotedPreview: QuotePreviewDTO | null;
   hasBody: boolean;
   seen: boolean;
   flagged: boolean;

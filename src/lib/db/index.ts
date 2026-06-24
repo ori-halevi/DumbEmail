@@ -46,6 +46,10 @@ function migrate(db: Database.Database): void {
   // Per-account UI preferences (language, theme, …) as a JSON blob — synced
   // across the user's devices so the app looks the same everywhere.
   addColumn(db, "accounts", "prefs_json", "TEXT");
+  // User-chosen display names (aliases) on the local decoration layer — shown in
+  // place of the real header name / subject, which stays intact beside them.
+  addColumn(db, "contact_state", "custom_name", "TEXT");
+  addColumn(db, "thread_state", "custom_name", "TEXT");
 
   // One-time avatar-cache resets (bump the version as the resolver chain changes):
   //   v1 — drop consumer-webmail favicons wrongly stamped on people.

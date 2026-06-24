@@ -12,10 +12,12 @@ import {
   Megaphone,
   Bot,
   Loader2,
+  Pencil,
 } from "lucide-react";
 import { api } from "@/lib/client/api";
 import type { ContactDTO, GroupThreadDTO, MediaItemDTO, SharedLinkDTO } from "@/lib/api/dto";
 import { Avatar } from "@/components/Avatar";
+import { RenameSheet } from "@/components/RenameSheet";
 import { useOnEscape } from "@/components/util/useOnEscape";
 import { useBackClose } from "@/components/util/useBackClose";
 import { formatListStamp } from "@/lib/client/format";
@@ -31,7 +33,7 @@ function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function hostOf(url: string): string {
+export function hostOf(url: string): string {
   try {
     return new URL(url).host.replace(/^www\./, "");
   } catch {
@@ -45,9 +47,13 @@ function hostOf(url: string): string {
 export function ContactProfileSheet({
   contact,
   onClose,
+  onRenamed,
 }: {
   contact: ContactDTO;
   onClose: () => void;
+  // Notify the parent when the alias changes, so its own copy of the contact
+  // (chat header, snapshots) reflects the rename right away.
+  onRenamed?: (customName: string | null) => void;
 }) {
   const t = useT();
   useOnEscape(onClose);
@@ -58,6 +64,22 @@ export function ContactProfileSheet({
   const [media, setMedia] = useState<MediaItemDTO[] | null>(null);
   const [tab, setTab] = useState<Tab>("groups");
   const [shown, setShown] = useState<Record<Tab, number>>({ groups: PAGE, media: PAGE, links: PAGE });
+  // The live alias for this contact (seeded from the prop; updated on rename so
+  // the card reflects it without waiting for a reload).
+  const [alias, setAlias] = useState<string | null>(contact.customName);
+  const [renaming, setRenaming] = useState(false);
+
+  async function saveAlias(name: string | null) {
+    setAlias(name); // optimistic
+    onRenamed?.(name);
+    try {
+      await api.contactState(contact.id, { customName: name });
+    } catch {
+      /* best-effort; the next profile load reconciles from the server */
+    }
+  }
+
+  const displayName = alias || contact.name;
 
   useEffect(() => {
     let alive = true;
@@ -106,7 +128,7 @@ export function ContactProfileSheet({
       <div className="scroll-area flex-1 overflow-y-auto">
         {/* Profile card */}
         <div className="flex flex-col items-center gap-2 px-6 py-6 text-center">
-          <Avatar name={contact.name} color={contact.avatarColor} email={contact.email} size={84} />
+          <Avatar name={displayName} color={contact.avatarColor} email={contact.email} size={84} />
           <div className="flex items-center gap-1.5">
             {contact.senderType === "channel" && (
               <Megaphone className="h-4 w-4" style={{ color: "var(--muted)" }} />
@@ -115,9 +137,24 @@ export function ContactProfileSheet({
               <Bot className="h-4 w-4" style={{ color: "var(--muted)" }} />
             )}
             <span className="text-lg font-semibold" dir="auto">
-              {contact.name}
+              {displayName}
             </span>
+            <button
+              onClick={() => setRenaming(true)}
+              className="flex h-7 w-7 items-center justify-center rounded-full active:bg-black/10"
+              style={{ color: "var(--muted)" }}
+              aria-label={t("rename.contactAction")}
+              title={t("rename.contactAction")}
+            >
+              <Pencil className="h-3.5 w-3.5" />
+            </button>
           </div>
+          {/* Keep the real name visible (small, muted) whenever an alias hides it. */}
+          {alias && (
+            <div className="-mt-1 text-[12px]" style={{ color: "var(--muted)" }} dir="auto">
+              {t("rename.original")}: {contact.name}
+            </div>
+          )}
           <a
             href={`mailto:${contact.email}`}
             className="text-[13px]"
@@ -258,12 +295,22 @@ export function ContactProfileSheet({
           )}
         </div>
       </div>
+
+      {renaming && (
+        <RenameSheet
+          title={t("rename.contactTitle")}
+          original={contact.name}
+          current={alias}
+          onSave={saveAlias}
+          onClose={() => setRenaming(false)}
+        />
+      )}
     </div>
   );
 
 }
 
-function MediaGrid({
+export function MediaGrid({
   items,
   imageAlt,
   fileAlt,
@@ -327,7 +374,7 @@ function MediaGrid({
   );
 }
 
-function Section({
+export function Section({
   loading,
   empty,
   emptyIcon,
@@ -361,7 +408,7 @@ function Section({
   return <>{children}</>;
 }
 
-function LoadMore<T>({
+export function LoadMore<T>({
   list,
   limit,
   onMore,

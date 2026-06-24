@@ -11,6 +11,7 @@ import { Avatar } from "@/components/Avatar";
 import { Header } from "@/components/Header";
 import { LanguageButton } from "@/components/LanguageButton";
 import { ProfileSheet } from "@/components/ProfileSheet";
+import { RenameSheet } from "@/components/RenameSheet";
 import { SyncBurst, type Burst } from "@/components/SyncBurst";
 import { ContactTooltip } from "@/components/ContactTooltip";
 import { useOnEscape } from "@/components/util/useOnEscape";
@@ -66,6 +67,8 @@ export function ContactsScreen({
     }
   }
   const [menuContact, setMenuContact] = useState<ContactDTO | null>(null);
+  // The contact whose custom name (alias) is being edited (null = sheet closed).
+  const [renameContact, setRenameContact] = useState<ContactDTO | null>(null);
   const [showSaved, setShowSaved] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
   // New-conversation flow: a FAB → a tiny menu → the compose overlay. "direct"
@@ -380,21 +383,31 @@ export function ContactsScreen({
     );
   }, [contacts]);
 
+  // Groups you haven't archived — the default Groups-tab population (a search
+  // still reveals archived ones below, so they're always findable again).
+  const liveGroups = useMemo(() => groups.filter((g) => !g.archived), [groups]);
+
   const counts = useMemo(() => {
-    const c = { all: visibleBase.length, person: 0, group: groups.length, channel: 0, bot: 0 };
+    const c = { all: visibleBase.length, person: 0, group: liveGroups.length, channel: 0, bot: 0 };
     for (const x of visibleBase) {
       if (x.senderType === "channel") c.channel++;
       else if (x.senderType === "bot") c.bot++;
       else c.person++;
     }
     return c;
-  }, [visibleBase, groups]);
+  }, [visibleBase, liveGroups]);
 
   const filteredGroups = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return groups;
-    return groups.filter((g) => (g.subject ?? "").toLowerCase().includes(q));
-  }, [groups, search]);
+    // No search → hide archived; searching → span all groups so an archived one
+    // can always be found (and re-opened to un-archive). Match name or alias.
+    if (!q) return liveGroups;
+    return groups.filter(
+      (g) =>
+        (g.subject ?? "").toLowerCase().includes(q) ||
+        (g.customName ?? "").toLowerCase().includes(q),
+    );
+  }, [groups, liveGroups, search]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -419,7 +432,13 @@ export function ContactsScreen({
 
   async function applyState(
     contactId: string,
-    patch: { pinned?: boolean; muted?: boolean; archived?: boolean; snoozedUntil?: number | null },
+    patch: {
+      pinned?: boolean;
+      muted?: boolean;
+      archived?: boolean;
+      snoozedUntil?: number | null;
+      customName?: string | null;
+    },
   ) {
     setMenuContact(null);
     // Optimistic: reflect the change at once, then reconcile from the server.
@@ -433,6 +452,8 @@ export function ContactsScreen({
               archived: patch.archived ?? c.archived,
               snoozedUntil:
                 patch.snoozedUntil !== undefined ? patch.snoozedUntil : c.snoozedUntil,
+              customName:
+                patch.customName !== undefined ? patch.customName : c.customName,
             }
           : c,
       ),
@@ -764,6 +785,20 @@ export function ContactsScreen({
           onClose={() => setMenuContact(null)}
           onApply={(patch) => applyState(menuContact.id, patch)}
           onUnsubscribe={() => unsubscribe(menuContact.id)}
+          onRename={() => {
+            setRenameContact(menuContact);
+            setMenuContact(null);
+          }}
+        />
+      )}
+
+      {renameContact && (
+        <RenameSheet
+          title={t("rename.contactTitle")}
+          original={renameContact.name}
+          current={renameContact.customName}
+          onSave={(name) => applyState(renameContact.id, { customName: name })}
+          onClose={() => setRenameContact(null)}
         />
       )}
 
@@ -920,13 +955,16 @@ function MessageResultRow({ result }: { result: SearchResultDTO }) {
 
 function ContactRow({ contact, onMenu }: { contact: ContactDTO; onMenu: () => void }) {
   const t = useT();
+  // The user's alias wins the headline; the real name stays beside it (small,
+  // muted, in parentheses) so the default identity is never lost.
+  const shown = contact.customName || contact.name;
   return (
     <li className="flex items-stretch" style={{ borderBottom: "1px solid var(--border)" }}>
       <Link
         href={`/chats/${contact.id}`}
         className="flex min-w-0 flex-1 items-center gap-3 py-2.5 pr-3 active:bg-black/5"
       >
-        <Avatar name={contact.name} color={contact.avatarColor} email={contact.email} />
+        <Avatar name={shown} color={contact.avatarColor} email={contact.email} />
         <div className="min-w-0 flex-1">
           <div className="flex items-baseline justify-between gap-2">
             <span className="flex min-w-0 items-baseline gap-1.5">
@@ -936,15 +974,26 @@ function ContactRow({ contact, onMenu }: { contact: ContactDTO; onMenu: () => vo
               {contact.senderType === "bot" && (
                 <Bot className="h-3.5 w-3.5 shrink-0 self-center" style={{ color: "var(--muted)" }} />
               )}
-              <span className="min-w-0 truncate text-[15px] font-semibold">{contact.name}</span>
-              {contact.email && contact.email !== contact.name && (
+              <span className="min-w-0 truncate text-[15px] font-semibold">{shown}</span>
+              {contact.customName ? (
                 <span
                   className="min-w-0 shrink truncate text-[12px]"
                   style={{ color: "var(--muted)" }}
-                  dir="ltr"
+                  dir="auto"
                 >
-                  {contact.email}
+                  ({contact.name})
                 </span>
+              ) : (
+                contact.email &&
+                contact.email !== contact.name && (
+                  <span
+                    className="min-w-0 shrink truncate text-[12px]"
+                    style={{ color: "var(--muted)" }}
+                    dir="ltr"
+                  >
+                    {contact.email}
+                  </span>
+                )
               )}
             </span>
             <span
@@ -996,6 +1045,10 @@ function GroupThreadRow({ group }: { group: GroupThreadDTO }) {
     .filter(Boolean);
   const roster =
     names.slice(0, 3).join(", ") + (names.length > 3 ? ` +${names.length - 3}` : "");
+  // The real subject is the group's default name; a user alias overrides the
+  // headline but keeps the subject visible beside it (small, in parentheses).
+  const subject = group.subject?.trim() || t("chats.groupChat");
+  const shown = group.customName || subject;
   return (
     <li>
       <Link
@@ -1011,12 +1064,31 @@ function GroupThreadRow({ group }: { group: GroupThreadDTO }) {
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex items-baseline justify-between gap-2">
-            <span className="truncate text-[15px] font-semibold" dir="auto">
-              {group.subject?.trim() || t("chats.groupChat")}
+            <span className="flex min-w-0 items-baseline gap-1.5">
+              <span className="min-w-0 truncate text-[15px] font-semibold" dir="auto">
+                {shown}
+              </span>
+              {group.customName && (
+                <span
+                  className="min-w-0 shrink truncate text-[12px]"
+                  style={{ color: "var(--muted)" }}
+                  dir="auto"
+                >
+                  ({subject})
+                </span>
+              )}
             </span>
-            <span className="shrink-0 text-[11px]" style={{ color: "var(--muted)" }}>
-              {formatListStamp(group.lastMessageAt)}
-            </span>
+            <div className="flex shrink-0 items-center gap-2" style={{ color: "var(--muted)" }}>
+              {group.muted && <BellOff className="h-3 w-3 shrink-0" />}
+              <span
+                className="flex items-center gap-0.5 text-[11px] tabular-nums"
+                title={t("chats.participants", { count: group.participants.length + 1 })}
+              >
+                <Users className="h-3 w-3" />
+                {group.participants.length + 1}
+              </span>
+              <span className="text-[11px]">{formatListStamp(group.lastMessageAt)}</span>
+            </div>
           </div>
           <div className="flex items-center justify-between gap-2">
             <span className="truncate text-[13px]" style={{ color: "var(--muted)" }} dir="auto">
@@ -1025,7 +1097,7 @@ function GroupThreadRow({ group }: { group: GroupThreadDTO }) {
             {group.unreadCount > 0 && (
               <span
                 className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 text-[11px] font-bold text-white"
-                style={{ background: "var(--accent)" }}
+                style={{ background: group.muted ? "var(--muted)" : "var(--accent)" }}
               >
                 {group.unreadCount}
               </span>
@@ -1062,6 +1134,7 @@ function ActionSheet({
   onClose,
   onApply,
   onUnsubscribe,
+  onRename,
 }: {
   contact: ContactDTO;
   onClose: () => void;
@@ -1072,6 +1145,7 @@ function ActionSheet({
     snoozedUntil?: number | null;
   }) => void;
   onUnsubscribe: () => void;
+  onRename: () => void;
 }) {
   const t = useT();
   useOnEscape(onClose);
@@ -1094,10 +1168,15 @@ function ActionSheet({
           senderType={contact.senderType}
           className="block truncate px-4 pb-1 pt-3 text-sm font-semibold"
         >
-          {contact.name}
+          {contact.customName || contact.name}
         </ContactTooltip>
         {mode === "main" ? (
           <ul>
+            <SheetItem
+              icon={<Pencil className="h-5 w-5" />}
+              label={t("rename.contactAction")}
+              onClick={onRename}
+            />
             <SheetItem
               icon={<Pin className="h-5 w-5" />}
               label={contact.pinned ? t("chats.menu.unpin") : t("chats.menu.pin")}

@@ -125,6 +125,15 @@ export function deleteAccount(id: string): void {
   db.prepare(`DELETE FROM accounts WHERE id = ?`).run(id);
 }
 
+/** Purge the cached avatar row for one address. The avatar cache is shared
+ *  instance-wide and keyed by address/domain (public logos/Gravatars), so it
+ *  isn't account-scoped and doesn't cascade with the account. "Forget me" calls
+ *  this for the user's OWN address — the one row in it that is personally theirs
+ *  — so the wipe leaves no trace of them. No-op if nothing was cached. */
+export function deleteAvatarFor(email: string): void {
+  db.prepare(`DELETE FROM avatar_cache WHERE email = ?`).run(normalizeEmail(email));
+}
+
 /** Read the account's stored UI preferences (language/theme/…), or {} if none. */
 export function getAccountPrefs(id: string): Record<string, unknown> {
   const row = db.prepare(`SELECT prefs_json FROM accounts WHERE id = ?`).get(id) as
@@ -173,7 +182,7 @@ export function listContacts(accountId: string, search?: string): ContactListRow
   // archive without a second round-trip. Ordering (pin-first, snooze/archive
   // visibility) is applied client-side over this recency-sorted set.
   const base = `
-    SELECT c.*, cs.pinned, cs.muted, cs.archived, cs.snoozed_until,
+    SELECT c.*, cs.pinned, cs.muted, cs.archived, cs.snoozed_until, cs.custom_name,
            EXISTS(SELECT 1 FROM messages m
                    WHERE m.account_id = c.account_id AND m.contact_id = c.id
                      AND m.list_unsubscribe IS NOT NULL) AS has_unsubscribe,
@@ -195,8 +204,16 @@ export function listContacts(accountId: string, search?: string): ContactListRow
 }
 
 export function getContact(accountId: string, contactId: string): ContactRow | undefined {
+  // LEFT JOIN the local state so single-contact reads (chat header, profile)
+  // carry the user's custom name (alias) alongside the real identity.
   return db
-    .prepare(`SELECT * FROM contacts WHERE account_id = ? AND id = ?`)
+    .prepare(
+      `SELECT c.*, cs.custom_name
+         FROM contacts c
+         LEFT JOIN contact_state cs
+           ON cs.account_id = c.account_id AND cs.contact_id = c.id
+        WHERE c.account_id = ? AND c.id = ?`,
+    )
     .get(accountId, contactId) as ContactRow | undefined;
 }
 
@@ -283,6 +300,21 @@ export function listContactMedia(accountId: string, contactId: string): MediaRow
     .all(accountId, contactId) as MediaRow[];
 }
 
+/** Shared files/images of ONE thread — scoped by thread_id (not contact_id), so a
+ *  group's gallery is exactly that group's, never bled in from a member's 1:1. */
+export function listThreadMedia(accountId: string, threadId: string): MediaRow[] {
+  return db
+    .prepare(
+      `SELECT a.message_id, a.idx, a.filename, a.content_type, a.size, m.date
+         FROM attachments a
+         JOIN messages m ON m.id = a.message_id
+        WHERE a.account_id = ? AND m.thread_id = ? AND a.inline = 0
+        ORDER BY m.date DESC
+        LIMIT 300`,
+    )
+    .all(accountId, threadId) as MediaRow[];
+}
+
 /** The raw List-Unsubscribe of this contact's most recent message that has one. */
 export function getLatestUnsubscribe(accountId: string, contactId: string): string | null {
   const row = db
@@ -339,6 +371,21 @@ export function setContactSnoozed(
   ).run(accountId, contactId, until);
 }
 
+/** Set (or clear, with null/blank) a user-chosen alias for a contact. The real
+ *  header name is left untouched — this is a local-only display preference. */
+export function setContactCustomName(
+  accountId: string,
+  contactId: string,
+  name: string | null,
+): void {
+  const value = name?.trim() || null;
+  db.prepare(
+    `INSERT INTO contact_state (account_id, contact_id, custom_name)
+       VALUES (?, ?, ?)
+     ON CONFLICT(account_id, contact_id) DO UPDATE SET custom_name = excluded.custom_name`,
+  ).run(accountId, contactId, value);
+}
+
 // ── Threads ─────────────────────────────────────────────────────────────────
 
 export function upsertThread(
@@ -382,8 +429,16 @@ export function getThreadByKey(accountId: string, threadKey: string): ThreadRow 
 }
 
 export function getThread(accountId: string, threadId: string): ThreadRow | undefined {
+  // LEFT JOIN the local state so the chat header carries the group's custom name
+  // (alias) alongside the real subject.
   return db
-    .prepare(`SELECT * FROM threads WHERE account_id = ? AND id = ?`)
+    .prepare(
+      `SELECT t.*, ts.custom_name, ts.muted, ts.archived
+         FROM threads t
+         LEFT JOIN thread_state ts
+           ON ts.account_id = t.account_id AND ts.thread_id = t.id
+        WHERE t.account_id = ? AND t.id = ?`,
+    )
     .get(accountId, threadId) as ThreadRow | undefined;
 }
 
@@ -391,10 +446,13 @@ export function getThread(accountId: string, threadId: string): ThreadRow | unde
 export function listGroupThreads(accountId: string): GroupThreadRow[] {
   return db
     .prepare(
-      `SELECT id, contact_id, subject, snippet, last_message_at, unread_count, participants_json
-         FROM threads
-        WHERE account_id = ? AND is_group = 1
-        ORDER BY (last_message_at IS NULL), last_message_at DESC`,
+      `SELECT t.id, t.contact_id, t.subject, t.snippet, t.last_message_at,
+              t.unread_count, t.participants_json, ts.custom_name, ts.muted, ts.archived
+         FROM threads t
+         LEFT JOIN thread_state ts
+           ON ts.account_id = t.account_id AND ts.thread_id = t.id
+        WHERE t.account_id = ? AND t.is_group = 1
+        ORDER BY (t.last_message_at IS NULL), t.last_message_at DESC`,
     )
     .all(accountId) as GroupThreadRow[];
 }
@@ -404,10 +462,13 @@ export function listGroupsInCommon(accountId: string, email: string): GroupThrea
   const target = email.toLowerCase();
   const rows = db
     .prepare(
-      `SELECT id, contact_id, subject, snippet, last_message_at, unread_count, participants_json
-         FROM threads
-        WHERE account_id = ? AND is_group = 1
-        ORDER BY (last_message_at IS NULL), last_message_at DESC`,
+      `SELECT t.id, t.contact_id, t.subject, t.snippet, t.last_message_at,
+              t.unread_count, t.participants_json, ts.custom_name, ts.muted, ts.archived
+         FROM threads t
+         LEFT JOIN thread_state ts
+           ON ts.account_id = t.account_id AND ts.thread_id = t.id
+        WHERE t.account_id = ? AND t.is_group = 1
+        ORDER BY (t.last_message_at IS NULL), t.last_message_at DESC`,
     )
     .all(accountId) as GroupThreadRow[];
   return rows.filter((r) => {
@@ -431,27 +492,16 @@ export interface SharedLinkRow {
   date: number;
 }
 
-/** URLs the contact shared (or we shared with them), newest first, de-duplicated.
- *  Scans the visible plain-text bodies only, to avoid HTML tracking/asset noise. */
-export function listContactLinks(
-  accountId: string,
-  contactId: string,
-  max = 150,
-): SharedLinkRow[] {
-  const rows = db
-    .prepare(
-      `SELECT id, thread_id, date, body_text
-         FROM messages
-        WHERE account_id = ? AND contact_id = ? AND body_text IS NOT NULL
-        ORDER BY date DESC
-        LIMIT 400`,
-    )
-    .all(accountId, contactId) as {
-    id: string;
-    thread_id: string;
-    date: number;
-    body_text: string | null;
-  }[];
+interface BodyRow {
+  id: string;
+  thread_id: string;
+  date: number;
+  body_text: string | null;
+}
+
+/** Extract unique http(s) URLs from message bodies, newest-first, deduped. Scans
+ *  visible plain-text only, to avoid HTML tracking/asset noise. */
+function linksFromBodies(rows: BodyRow[], max: number): SharedLinkRow[] {
   const out: SharedLinkRow[] = [];
   const seen = new Set<string>();
   const re = /https?:\/\/[^\s<>"'`)\]]+/gi;
@@ -469,6 +519,42 @@ export function listContactLinks(
     }
   }
   return out;
+}
+
+/** URLs the contact shared (or we shared with them), newest first, de-duplicated. */
+export function listContactLinks(
+  accountId: string,
+  contactId: string,
+  max = 150,
+): SharedLinkRow[] {
+  const rows = db
+    .prepare(
+      `SELECT id, thread_id, date, body_text
+         FROM messages
+        WHERE account_id = ? AND contact_id = ? AND body_text IS NOT NULL
+        ORDER BY date DESC
+        LIMIT 400`,
+    )
+    .all(accountId, contactId) as BodyRow[];
+  return linksFromBodies(rows, max);
+}
+
+/** URLs shared in ONE thread — scoped by thread_id, for the group profile. */
+export function listThreadLinks(
+  accountId: string,
+  threadId: string,
+  max = 150,
+): SharedLinkRow[] {
+  const rows = db
+    .prepare(
+      `SELECT id, thread_id, date, body_text
+         FROM messages
+        WHERE account_id = ? AND thread_id = ? AND body_text IS NOT NULL
+        ORDER BY date DESC
+        LIMIT 400`,
+    )
+    .all(accountId, threadId) as BodyRow[];
+  return linksFromBodies(rows, max);
 }
 
 // ── Thread state (app-local: pin / mute / archive / snooze) ─────────────────
@@ -514,6 +600,21 @@ export function setThreadSnoozed(
        VALUES (?, ?, ?)
      ON CONFLICT(account_id, thread_id) DO UPDATE SET snoozed_until = excluded.snoozed_until`,
   ).run(accountId, threadId, until);
+}
+
+/** Set (or clear, with null/blank) a user-chosen alias for a conversation/group.
+ *  The real email subject is left untouched — this is a local display preference. */
+export function setThreadCustomName(
+  accountId: string,
+  threadId: string,
+  name: string | null,
+): void {
+  const value = name?.trim() || null;
+  db.prepare(
+    `INSERT INTO thread_state (account_id, thread_id, custom_name)
+       VALUES (?, ?, ?)
+     ON CONFLICT(account_id, thread_id) DO UPDATE SET custom_name = excluded.custom_name`,
+  ).run(accountId, threadId, value);
 }
 
 // ── Messages ──────────────────────────────────────────────────────────────

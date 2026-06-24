@@ -124,6 +124,15 @@ export const he: Messages = {
   "contact.noGroups": "אין קבוצות משותפות.",
   "contact.noLinks": "אין עדיין קישורים משותפים.",
 
+  // ── שם מותאם אישית (כינוי) — מקומי בלבד, מוצג במקום ברירת המחדל ──
+  "rename.contactAction": "שם מותאם…",
+  "rename.contactTitle": "שם לאיש הקשר",
+  "rename.groupTitle": "שם לקבוצה",
+  "rename.placeholder": "הקלד שם לבחירתך…",
+  "rename.hint": "יוצג במקום שם ברירת המחדל. השם המקורי ימשיך להופיע לצידו. השאר ריק כדי לחזור למקור.",
+  "rename.clear": "הסר שם מותאם",
+  "rename.original": "במקור",
+
   // ── time ──
   "time.today": "היום",
   "time.yesterday": "אתמול",
@@ -233,6 +242,23 @@ export const he: Messages = {
   "profile.addAccount": "הוסף חשבון",
   "profile.logoutCurrent": "התנתק מהחשבון הזה",
   "profile.logoutAll": "התנתק מכל החשבונות",
+
+  // ── התנתקות / הזכות להישכח ──
+  "logout.title": "התנתקות",
+  "logout.chooseDesc": "איך תרצה לצאת?",
+  "logout.justLogout": "התנתקות בלבד",
+  "logout.justLogoutDesc": "המידע השמור שלך יישאר בשרת לכניסה מהירה בפעם הבאה",
+  "logout.forget": "מחיקת כל המידע שלי והתנתקות",
+  "logout.forgetDesc": "מחיקה מלאה ולצמיתות מהשרת — הזכות להישכח",
+  "logout.confirmTitle": "למחוק את כל המידע שלך?",
+  "logout.confirmBody": "כל ההודעות, אנשי הקשר, השיחות והקבצים השמורים של {email} יימחקו לצמיתות מהשרתים שלנו ואי אפשר יהיה לשחזר אותם. תיבת הדואר האמיתית שלך אצל ספק הדוא״ל לא תיפגע. האם אתה בטוח?",
+  "logout.confirmCta": "כן, מחק את הכול לצמיתות",
+  "logout.working": "מוחק את כל המידע שלך מהשרת…",
+  "logout.doneTitle": "נמחקת מהשרת",
+  "logout.doneBodyOut": "כל המידע שלך נמחק לחלוטין מהשרתים שלנו. התנתקת.",
+  "logout.doneBodyKept": "כל המידע של {email} נמחק לחלוטין מהשרתים שלנו.",
+  "logout.doneCta": "סיום",
+  "logout.error": "מחיקת המידע נכשלה. נסה שוב.",
 
   // ── settings / personal area ──
   "settings.subtitle": "אזור אישי",

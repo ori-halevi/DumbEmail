@@ -123,6 +123,15 @@ export const en = {
   "contact.noGroups": "No groups in common.",
   "contact.noLinks": "No shared links yet.",
 
+  // ── custom name (alias) — local-only, shown in place of the default ──
+  "rename.contactAction": "Custom name…",
+  "rename.contactTitle": "Name for this contact",
+  "rename.groupTitle": "Name for this group",
+  "rename.placeholder": "Type a name of your choice…",
+  "rename.hint": "Shown in place of the default name. The original stays visible beside it. Leave empty to use the original.",
+  "rename.clear": "Remove custom name",
+  "rename.original": "Original",
+
   // ── time (date separators / list stamps) ──
   "time.today": "Today",
   "time.yesterday": "Yesterday",
@@ -232,6 +241,23 @@ export const en = {
   "profile.addAccount": "Add account",
   "profile.logoutCurrent": "Log out of this account",
   "profile.logoutAll": "Log out of all accounts",
+
+  // ── log out / right to be forgotten ──
+  "logout.title": "Log out",
+  "logout.chooseDesc": "How would you like to leave?",
+  "logout.justLogout": "Log out only",
+  "logout.justLogoutDesc": "Your cached data stays on the server for a faster next sign-in",
+  "logout.forget": "Erase all my data and log out",
+  "logout.forgetDesc": "Full, permanent deletion from the server — the right to be forgotten",
+  "logout.confirmTitle": "Erase all your data?",
+  "logout.confirmBody": "Every saved message, contact, conversation and file for {email} will be permanently deleted from our servers and cannot be recovered. Your real mailbox at your email provider is not touched. Are you sure?",
+  "logout.confirmCta": "Yes, permanently erase everything",
+  "logout.working": "Erasing all your data from the server…",
+  "logout.doneTitle": "Erased from the server",
+  "logout.doneBodyOut": "All your data has been completely deleted from our servers. You're logged out.",
+  "logout.doneBodyKept": "All data for {email} has been completely deleted from our servers.",
+  "logout.doneCta": "Done",
+  "logout.error": "Couldn't erase your data. Please try again.",
 
   // ── settings / personal area ──
   "settings.subtitle": "Personal area",

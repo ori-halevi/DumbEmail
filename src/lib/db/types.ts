@@ -27,9 +27,12 @@ export interface ContactRow {
   message_count: number;
   unread_count: number;
   sender_type: string | null; // "person" | "channel" | "bot" (derived)
+  // Populated only by reads that LEFT JOIN contact_state (getContact); the user's
+  // alias for this contact. Absent on plain contacts-table reads.
+  custom_name?: string | null;
 }
 
-/** App-local state for a contact "chat" (pin/mute/archive/snooze). */
+/** App-local state for a contact "chat" (pin/mute/archive/snooze + custom name). */
 export interface ContactStateRow {
   account_id: string;
   contact_id: string;
@@ -37,6 +40,7 @@ export interface ContactStateRow {
   muted: number; // 0/1
   archived: number; // 0/1
   snoozed_until: number | null; // epoch ms; resurfaces when now >= this
+  custom_name: string | null; // user-chosen alias; null = use the real/derived name
 }
 
 /** A contact joined with its (optional) local state — the main-list row shape. */
@@ -45,6 +49,7 @@ export interface ContactListRow extends ContactRow {
   muted: number | null;
   archived: number | null;
   snoozed_until: number | null;
+  custom_name: string | null; // user-chosen alias (the 🟡 local layer)
   has_unsubscribe: number; // 1 if any message from this contact carries List-Unsubscribe
   has_direct: number; // 1 if this contact has a non-group (1:1) thread
 }
@@ -58,6 +63,10 @@ export interface GroupThreadRow {
   last_message_at: number | null;
   unread_count: number;
   participants_json: string | null;
+  custom_name: string | null; // user-chosen alias for the group (local-only)
+  // From the LEFT JOIN on thread_state (local-only flags); null when no state row.
+  muted?: number | null; // 0/1
+  archived?: number | null; // 0/1
 }
 
 export interface ThreadRow {
@@ -73,6 +82,11 @@ export interface ThreadRow {
   participants_json: string | null; // JSON array of {address,name} — everyone but us
   is_group: number; // 0/1 — 2+ other participants
   sender_type: string | null; // "person" | "channel" | "bot" (derived)
+  // Populated only by reads that LEFT JOIN thread_state (getThread); the user's
+  // alias + local flags for this conversation/group. Absent on plain reads.
+  custom_name?: string | null;
+  muted?: number | null; // 0/1
+  archived?: number | null; // 0/1
 }
 
 /** App-local conversation state (pin/mute/snooze/archive). The 🟡 layer. */
@@ -83,6 +97,7 @@ export interface ThreadStateRow {
   muted: number; // 0/1
   archived: number; // 0/1
   snoozed_until: number | null; // epoch ms; thread resurfaces when now >= this
+  custom_name: string | null; // user-chosen alias for the conversation/group
 }
 
 export interface MessageRow {
