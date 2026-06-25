@@ -33,9 +33,13 @@ function buildDoc(body: string, showImages: boolean): string {
 // clashing with the app theme — and without any of its markup touching the app.
 export function EmailSourceView({
   messageId,
+  load,
   onClose,
 }: {
-  messageId: string;
+  // Either a cached message id (fetched via /api/messages/[id]/source) OR a custom
+  // loader that resolves the fidelity HTML (e.g. a live Spam/Trash message).
+  messageId?: string;
+  load?: () => Promise<string>;
   onClose: () => void;
 }) {
   const { prefs } = usePrefs();
@@ -80,10 +84,14 @@ export function EmailSourceView({
 
   useEffect(() => {
     let alive = true;
-    api
-      .messageSource(messageId)
-      .then((r) => {
-        if (alive) setHtml(r.html);
+    const fetcher = load
+      ? load()
+      : messageId
+        ? api.messageSource(messageId).then((r) => r.html)
+        : Promise.reject(new Error("no source"));
+    fetcher
+      .then((h) => {
+        if (alive) setHtml(h);
       })
       .catch(() => {
         if (alive) setError(true);
@@ -91,7 +99,7 @@ export function EmailSourceView({
     return () => {
       alive = false;
     };
-  }, [messageId]);
+  }, [messageId, load]);
 
   const hasBlocked = useMemo(() => (html ?? "").includes("data-blocked-src"), [html]);
   const doc = useMemo(

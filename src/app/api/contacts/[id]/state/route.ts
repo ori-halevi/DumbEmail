@@ -9,7 +9,7 @@ import {
   setContactPinned,
   setContactSnoozed,
 } from "@/lib/db/queries";
-import { setContactInbox } from "@/lib/imap/sync";
+import { setContactInbox, setContactSeen } from "@/lib/imap/sync";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -19,6 +19,9 @@ const schema = z.object({
   pinned: z.boolean().optional(),
   muted: z.boolean().optional(),
   archived: z.boolean().optional(),
+  // Read/unread is REAL: it mirrors \Seen to IMAP (read = \Seen on every unseen
+  // message; unread = \Seen off on just the latest incoming one — one reminder dot).
+  seen: z.boolean().optional(),
   snoozedUntil: z.number().int().nullable().optional(),
   // A user-chosen alias (max 120 chars); "" or null clears it (back to the real
   // name). Local-only — never sent over email.
@@ -54,6 +57,7 @@ export async function POST(
     setContactArchived(account.id, id, p.archived);
     await setContactInbox(account, id, !p.archived);
   }
+  if (p.seen !== undefined) await setContactSeen(account, id, p.seen);
   if (p.snoozedUntil !== undefined) setContactSnoozed(account.id, id, p.snoozedUntil);
   if (p.customName !== undefined) setContactCustomName(account.id, id, p.customName);
   return NextResponse.json({ ok: true });

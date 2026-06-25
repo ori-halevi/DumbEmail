@@ -26,6 +26,11 @@ var w=p&&p.chatWallpaper; if(w)d.dataset.wallpaper=w;
 var l=p&&p.lang;
 if(!l||l==='system'){var n=(navigator.language||'').toLowerCase();l=(n.indexOf('he')===0||n.indexOf('iw')===0)?'he':(n.indexOf('en')===0?'en':(d.lang||'he'));}
 if(l){d.lang=l;d.dir=(l==='he')?'rtl':'ltr';}
+// Stamp the viewport width (de_vw) so the next render of /chats can SSR the
+// right layout (mobile single-screen vs desktop multi-pane) with no flash.
+// Keep 1024 in lockstep with DESKTOP_MIN_WIDTH in components/util/useIsDesktop.ts.
+var vw=(window.innerWidth>=1024)?'d':'m';d.dataset.vw=vw;
+document.cookie='de_vw='+vw+';path=/;max-age=31536000;SameSite=Lax';
 }catch(e){}})();`;
 
 const heebo = Heebo({

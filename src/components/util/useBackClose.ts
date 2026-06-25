@@ -52,6 +52,11 @@ const TAG = "__dumbBack";
 // guard, with one popstate listener between them.
 const stack: Handler[] = [];
 let bottomGuard: BottomGuard | null = null;
+// Called when a HIGHER-priority Back (an overlay, a transient mode, or the inbox's
+// tab→"all" switch) handles the press instead of the bottom guard. It lets the
+// root's exit-confirm restart its "press again to exit" countdown: a Back that did
+// something else is never the first of a deliberate two-press exit.
+let bottomGuardInterrupted: (() => void) | null = null;
 // Whether our popstate listener is currently attached. It is attached only while
 // something of ours (an overlay, a transient mode, or the root guard) has a
 // sentinel parked on top waiting to absorb the next Back — never during plain
@@ -97,6 +102,11 @@ function onPop() {
 
   const top = stack[stack.length - 1];
   if (top) {
+    // A higher-priority Back is being handled (closing an overlay, leaving a mode,
+    // or returning to the "all" tab) — so the root's exit countdown restarts. This
+    // press is NOT the first of a two-press exit; the user must still press twice
+    // from "all", even right after the Back that brought them there.
+    bottomGuardInterrupted?.();
     if (top() === "keep") {
       // Stepped back one internal level and still open → keep guarding it.
       arm();
@@ -146,11 +156,15 @@ function register(handler: Handler): () => void {
   };
 }
 
-function registerBottomGuard(guard: BottomGuard): () => void {
+function registerBottomGuard(guard: BottomGuard, onInterrupted?: () => void): () => void {
   bottomGuard = guard;
+  bottomGuardInterrupted = onInterrupted ?? null;
   arm();
   return () => {
-    if (bottomGuard === guard) bottomGuard = null;
+    if (bottomGuard === guard) {
+      bottomGuard = null;
+      bottomGuardInterrupted = null;
+    }
   };
 }
 
@@ -191,11 +205,18 @@ export function useScreenBack() {
 // the app root (nothing else open) is swallowed and `prompting` flips true (show
 // a hint); a second Back within `windowMs` lets the app actually exit. Returns
 // whether the hint should currently be shown.
-export function useExitConfirm(windowMs = 2000): boolean {
+// `enabled` lets the root opt out of the guard — used by the desktop multi-pane
+// shell, where the inbox is just the leading pane (not a full screen) and Back is
+// the browser's own button: intercepting it to "press again to exit" would hijack
+// normal back-navigation out of the tab. When disabled it registers nothing and
+// always reports no hint.
+export function useExitConfirm(windowMs = 2000, enabled = true): boolean {
   const [prompting, setPrompting] = useState(false);
   useEffect(() => {
+    if (!enabled) return;
     resetForScreen(); // clear whatever the screen we came from left armed
     let pending = false;
+    let promptedAt = 0;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const reset = () => {
       pending = false;
@@ -206,20 +227,31 @@ export function useExitConfirm(windowMs = 2000): boolean {
       }
     };
     const guard: BottomGuard = () => {
-      if (pending) {
+      const now = Date.now();
+      // Only a DELIBERATE second press exits: it must be the second one AND come a
+      // human beat after the hint (>250ms). A near-instant repeat is a synthetic /
+      // echoed popstate from the same gesture, never a real intent to leave — so we
+      // keep guarding (re-show the hint) instead of exiting. This is what stops a
+      // single Back from ever walking off the app.
+      if (pending && now - promptedAt > 250) {
         reset();
-        return "exit"; // second press → allow exit
+        return "exit"; // confirmed second press → allow exit
       }
       pending = true;
+      promptedAt = now;
       setPrompting(true);
+      if (timer) clearTimeout(timer);
       timer = setTimeout(reset, windowMs);
-      return "stay"; // first press → stay, show the hint
+      return "stay"; // first press (or an echo) → stay, show the hint
     };
-    const unregister = registerBottomGuard(guard);
+    // Pass `reset` as the interrupt callback: whenever a higher-priority Back is
+    // handled (overlay/mode/tab→"all"), the countdown restarts, so exiting always
+    // takes two fresh presses on the "all" tab — even right after a tab switch.
+    const unregister = registerBottomGuard(guard, reset);
     return () => {
       unregister();
       if (timer) clearTimeout(timer);
     };
-  }, [windowMs]);
+  }, [windowMs, enabled]);
   return prompting;
 }

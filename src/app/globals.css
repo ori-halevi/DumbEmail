@@ -130,6 +130,49 @@ html {
   height: 100svh;
 }
 
+/* ── Desktop multi-pane shell ────────────────────────────────────────────────
+   On desktop (≥1024px) the chat spine is composed side-by-side: a contacts
+   rail/list, the topic list, and the conversation. Each pane reuses an existing
+   screen rendered in `paneMode`, which swaps the centered phone column
+   (`mx-auto max-w-2xl`) for `.pane-fill` so it fills its pane. The shell owns the
+   viewport height once (100svh); panes just fill it. */
+.pane-fill {
+  width: 100%;
+  height: 100%;
+}
+.desktop-shell .app-screen {
+  height: 100%;
+}
+
+/* Per-message hover actions (reply / react / ⋮). On touch they keep the current
+   always-dim affordance (0.4) — unchanged from before. Tailwind's `group-hover:`
+   fires on touch too (emulated sticky hover), which made them flash to full on a
+   tap; gating the reveal behind a genuine pointer fixes that and gives desktop a
+   cleaner hidden-until-hover behaviour. */
+.hover-actions {
+  opacity: 0.4;
+}
+@media (hover: hover) and (pointer: fine) {
+  .hover-actions {
+    opacity: 0;
+  }
+  .group:hover .hover-actions {
+    opacity: 1;
+  }
+}
+
+/* Subtle row hover for desktop. The rows paint their background via inline style,
+   so a `filter` (rather than a background rule a class can't override) is what
+   reads through. Gated to a real pointer so a touch tap never sticky-hovers it. */
+@media (hover: hover) and (pointer: fine) {
+  .row-hover {
+    transition: filter 0.12s ease;
+  }
+  .row-hover:hover {
+    filter: brightness(0.96);
+  }
+}
+
 /* ── Chat wallpaper ──────────────────────────────────────────────────────────
    Lays the selected `--wallpaper` over whatever --chat-bg the surface already
    has. Applied to the messages canvas (ChatScreen) and the new-chat overlay. The
@@ -357,6 +400,25 @@ html {
     background-position: -200% 0;
   }
 }
+/* The app-name/logo behaves like a button (tap to sync), so give it button
+   affordances: a rounded hit area that highlights on hover and presses in on
+   tap. The highlight is theme-aware (color-mix on --fg) so it reads on every
+   palette. Paired with the small accent sync glyph beside the wordmark, it's
+   clearly tappable rather than a static title. */
+.logo-tap {
+  border-radius: 999px;
+  transition: background-color 0.15s ease, transform 0.1s ease;
+}
+@media (hover: hover) {
+  .logo-tap:hover {
+    background-color: color-mix(in srgb, var(--fg) 12%, transparent);
+  }
+}
+.logo-tap:active {
+  transform: scale(0.95);
+  background-color: color-mix(in srgb, var(--fg) 16%, transparent);
+}
+
 .logo-sync {
   background-image: linear-gradient(
     100deg,

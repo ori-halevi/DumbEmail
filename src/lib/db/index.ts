@@ -50,6 +50,10 @@ function migrate(db: Database.Database): void {
   // place of the real header name / subject, which stays intact beside them.
   addColumn(db, "contact_state", "custom_name", "TEXT");
   addColumn(db, "thread_state", "custom_name", "TEXT");
+  // Silent members: addresses auto-Bcc'd on every outgoing message in this
+  // thread. Local-only (🟡 layer) — they never enter the visible roster
+  // (recomputeThreadParticipants reads only to/cc), they only ride along as Bcc.
+  addColumn(db, "thread_state", "silent_bcc", "TEXT");
   // Inbox-vs-Archived split: whether each message is currently in the Inbox.
   // `addColumn` reports whether it actually added the column, so the one-time
   // backfill below is tied to the column appearing (not just to user_version) —

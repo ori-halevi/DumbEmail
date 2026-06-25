@@ -6,8 +6,9 @@ import {
   setThreadCustomName,
   setThreadMuted,
   setThreadArchived,
+  setThreadSilentBcc,
 } from "@/lib/db/queries";
-import { setThreadInbox } from "@/lib/imap/sync";
+import { setThreadInbox, setThreadSeen } from "@/lib/imap/sync";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -20,6 +21,16 @@ const schema = z.object({
   customName: z.string().max(120).nullable().optional(),
   muted: z.boolean().optional(),
   archived: z.boolean().optional(),
+  // Read/unread mirrors \Seen to IMAP (read = \Seen on every unseen message;
+  // unread = \Seen off on just the latest incoming one — one reminder dot).
+  seen: z.boolean().optional(),
+  // Silent members (🟡 local layer): addresses auto-Bcc'd on every outgoing
+  // message in this thread. Replaces the whole list; [] / null clears it.
+  silentBcc: z
+    .array(z.object({ address: z.string().max(320), name: z.string().max(200).nullable() }))
+    .max(50)
+    .nullable()
+    .optional(),
 });
 
 export async function POST(
@@ -53,6 +64,12 @@ export async function POST(
     // flips the conversation's Inbox membership (archived = out of the Inbox).
     setThreadArchived(account.id, id, parsed.data.archived);
     await setThreadInbox(account, id, !parsed.data.archived);
+  }
+  if (parsed.data.seen !== undefined) {
+    await setThreadSeen(account, id, parsed.data.seen);
+  }
+  if (parsed.data.silentBcc !== undefined) {
+    setThreadSilentBcc(account.id, id, parsed.data.silentBcc ?? []);
   }
   return NextResponse.json({ ok: true });
 }

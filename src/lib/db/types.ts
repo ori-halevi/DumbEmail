@@ -91,6 +91,7 @@ export interface ThreadRow {
   muted?: number | null; // 0/1
   archived?: number | null; // 0/1
   in_inbox?: number; // 1 if any of the thread's messages is in the Inbox (active)
+  silent_bcc?: string | null; // JSON array of {address,name} — silent members
 }
 
 /** App-local conversation state (pin/mute/snooze/archive). The 🟡 layer. */

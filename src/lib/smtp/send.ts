@@ -23,6 +23,7 @@ import {
   getMessage,
   getThread,
   getThreadMessages,
+  getThreadSilentBcc,
   listThreadsByContact,
   insertAttachment,
   insertSentMessage,
@@ -426,8 +427,15 @@ export async function sendReply(account: AccountRow, input: SendInput): Promise<
       : computed.to;
   const cc: Recipient[] = isSelfChat ? [] : overrideTo.length ? [] : computed.cc;
   // Blind-copy recipients: clean, drop ourselves and anyone already in To/Cc.
+  // Silent members of this thread (the 🟡 local layer) are auto-Bcc'd on every
+  // outgoing message — they read along invisibly and never enter the visible
+  // cast (recomputeThreadParticipants ignores bcc). A silent member who's also a
+  // visible recipient is dropped here, so they're never double-addressed.
+  const silentMembers = isSelfChat ? [] : getThreadSilentBcc(account.id, input.threadId);
   const bccSeen = new Set<string>([self, ...to.map((r) => r.address), ...cc.map((r) => r.address)]);
-  const bcc = isSelfChat ? [] : cleanRecipients(input.bcc ?? [], bccSeen);
+  const bcc = isSelfChat
+    ? []
+    : cleanRecipients([...(input.bcc ?? []), ...silentMembers], bccSeen);
   const asField = (r: Recipient) => (r.name ? { name: r.name, address: r.address } : r.address);
 
   // The HTML part: a sanitized version of the composed rich text (with its RTL

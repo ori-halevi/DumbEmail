@@ -191,6 +191,7 @@ export function threadDTO(t: ThreadRow): ThreadDTO {
     muted: t.muted === 1,
     archived: t.archived === 1,
     inInbox: t.in_inbox !== 0,
+    silentBcc: parseAddrs(t.silent_bcc ?? null),
   };
 }
 

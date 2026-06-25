@@ -13,6 +13,15 @@ import { flushSync } from "react-dom";
 // height, true right after release) and `collapse()` to force it shut (call it on
 // navigation so a revealed entry never lingers open).
 //
+// SECOND DETENT (optional `overpull`): once the reveal is FULLY open and the user
+// keeps pulling, the extra distance accumulates in a separate `over` value (with
+// added resistance, clamped to overpull.max). Cross overpull.threshold and release
+// → `overpull.onFire()` runs. This is the "pull the drawer open, then pull again
+// to sync" gesture: one continuous pull works too (drawer fills, then arms), but
+// the natural rest after the first pull is drawer-open, so a second pull is the
+// unambiguous sync trigger. `over` (0..max) and `overArmed` drive the live
+// indicator (a spinner peeking from under the tabs as you arm it).
+//
 // We own the touch/wheel listeners natively + non-passive so we can preventDefault
 // the native rubber-band while driving the reveal; horizontal moves are left to
 // whatever else handles them (e.g. a swipe-between-tabs gesture).
@@ -20,38 +29,61 @@ export function usePullToReveal({
   scrollRef,
   height,
   enabled,
+  overpull,
 }: {
   scrollRef: React.RefObject<HTMLElement | null>;
   height: number;
   enabled: boolean;
-}): { reveal: number; snapping: boolean; collapse: () => void } {
+  overpull?: { max: number; threshold: number; onFire: () => void };
+}): {
+  reveal: number;
+  snapping: boolean;
+  collapse: () => void;
+  over: number;
+  overArmed: boolean;
+} {
   const [reveal, setRevealState] = useState(0);
+  const [over, setOverState] = useState(0);
   const [snapping, setSnapping] = useState(false);
   const revealRef = useRef(0);
+  const overRef = useRef(0);
   const enabledRef = useRef(enabled);
   const heightRef = useRef(height);
+  const overpullRef = useRef(overpull);
   enabledRef.current = enabled;
   heightRef.current = height;
+  overpullRef.current = overpull;
+
+  const overArmed = over > 0 && over >= (overpull?.threshold ?? Infinity);
 
   const set = useCallback((v: number, animate: boolean) => {
     revealRef.current = v;
     setSnapping(animate);
     setRevealState(v);
   }, []);
+  const setOver = useCallback((v: number) => {
+    overRef.current = v;
+    setOverState(v);
+  }, []);
 
   const collapse = useCallback(() => {
+    if (overRef.current !== 0) setOver(0);
     if (revealRef.current !== 0) set(0, true);
-  }, [set]);
+  }, [set, setOver]);
 
   // Disabled (searching / nothing to reveal) → make sure it's shut.
   useEffect(() => {
-    if (!enabled && revealRef.current !== 0) set(0, false);
-  }, [enabled, set]);
+    if (!enabled) {
+      if (overRef.current !== 0) setOver(0);
+      if (revealRef.current !== 0) set(0, false);
+    }
+  }, [enabled, set, setOver]);
 
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     const RESIST = 0.5;
+    const OVER_RESIST = 0.55; // the second detent is stiffer than the drawer pull
     const THRESH = 0.4; // fraction of `height` past which a release snaps open
     let startX = 0;
     let startY = 0;
@@ -61,15 +93,36 @@ export function usePullToReveal({
     let armed = false;
     let wheelTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const snapRelease = () =>
+    // Split a proposed pull distance into the drawer (0..height) and, once that's
+    // full and an overpull is configured, the stiffer second-detent `over` value.
+    const drive = (proposed: number) => {
+      const h = heightRef.current;
+      const op = overpullRef.current;
+      if (proposed <= h || !op) {
+        set(Math.max(0, Math.min(h, proposed)), false);
+        if (overRef.current !== 0) setOver(0);
+      } else {
+        set(h, false);
+        setOver(Math.min(op.max, (proposed - h) * OVER_RESIST));
+      }
+    };
+
+    const snapRelease = () => {
+      const op = overpullRef.current;
+      const fired = op && overRef.current >= op.threshold;
+      if (overRef.current !== 0) setOver(0);
       set(revealRef.current >= heightRef.current * THRESH ? heightRef.current : 0, true);
+      if (fired) op!.onFire();
+    };
 
     const onTouchStart = (e: TouchEvent) => {
       if (!enabledRef.current) return;
       const t = e.touches[0];
       startX = t.clientX;
       startY = t.clientY;
-      startReveal = revealRef.current;
+      // Continue from the drawer's current open amount (plus any over already held,
+      // un-resisted so it tracks 1:1 as the finger moves on).
+      startReveal = revealRef.current + (overRef.current > 0 ? overRef.current / 0.55 : 0);
       pulling = false;
       armed = el.scrollTop <= 0; // an overscroll only counts from the very top
     };
@@ -89,9 +142,7 @@ export function usePullToReveal({
         }
       }
       e.preventDefault(); // suppress native rubber-band; we drive the reveal
-      // Continue from where the entry already was: pulling further when it's open
-      // just keeps it pinned at full height (clamped) — no snap-back-then-grow.
-      set(Math.max(0, Math.min(heightRef.current, startReveal + dy * RESIST)), false);
+      drive(startReveal + dy * RESIST);
     };
     const onTouchEnd = () => {
       if (!pulling) return;
@@ -101,9 +152,12 @@ export function usePullToReveal({
     const onWheel = (e: WheelEvent) => {
       if (!enabledRef.current) return;
       // Only at the very top, and only an overscroll-up (or collapsing a reveal).
-      if (el.scrollTop > 0 || (e.deltaY >= 0 && revealRef.current === 0)) return;
+      if (el.scrollTop > 0 || (e.deltaY >= 0 && revealRef.current === 0 && overRef.current === 0))
+        return;
       e.preventDefault();
-      set(Math.max(0, Math.min(heightRef.current, revealRef.current - e.deltaY * RESIST)), false);
+      // Reconstruct a pre-resistance distance, nudge it, re-split through drive().
+      const current = revealRef.current + (overRef.current > 0 ? overRef.current / 0.55 : 0);
+      drive(current - e.deltaY * RESIST);
       if (wheelTimer) clearTimeout(wheelTimer);
       wheelTimer = setTimeout(snapRelease, 140);
     };
@@ -137,7 +191,7 @@ export function usePullToReveal({
       el.removeEventListener("scroll", onScroll);
       if (wheelTimer) clearTimeout(wheelTimer);
     };
-  }, [scrollRef, set]);
+  }, [scrollRef, set, setOver]);
 
-  return { reveal, snapping, collapse };
+  return { reveal, snapping, collapse, over, overArmed };
 }

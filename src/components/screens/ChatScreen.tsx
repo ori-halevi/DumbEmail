@@ -15,7 +15,6 @@ import {
   File as FileIcon,
   Download,
   Info,
-  Image as ImageIcon,
   Bold,
   Italic,
   List,
@@ -45,7 +44,6 @@ import {
   Eraser,
   Sliders,
   PenLine,
-  Maximize2,
   AlertCircle,
   Trash2,
   AlertTriangle,
@@ -54,6 +52,8 @@ import {
   MoreVertical,
   Bell,
   BellOff,
+  Mail,
+  MailOpen,
   Archive,
   ArchiveRestore,
 } from "lucide-react";
@@ -79,15 +79,16 @@ import { useCallbackRef } from "@/components/util/useCallbackRef";
 import { useOnEscape } from "@/components/util/useOnEscape";
 import { useBackClose, useScreenBack } from "@/components/util/useBackClose";
 import { useFloating } from "@/components/util/useFloating";
+import { useHasFinePointer } from "@/components/util/useIsDesktop";
 import { useKeyboardViewport } from "@/components/util/useKeyboardViewport";
 import { avatarColor, contactMatchesQuery, displayNameFor, emailDomainSuggestions, normalizeSubject } from "@/lib/utils";
 import { formatTime, formatDaySeparator, intlLocale, sameDay } from "@/lib/client/format";
 import { dropThread, getMessages, pruneMessages, saveMessages } from "@/lib/client/snapshot";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { fontFamilyFor, activeSignatureBody, signatureToAppend } from "@/lib/prefs/prefs";
-import { EmailSourceView } from "@/components/EmailSourceView";
+import { HtmlBody } from "@/components/email/HtmlBody";
 import { BottomSheet, SheetRow } from "@/components/ui/BottomSheet";
-import { toReaderHtml } from "@/lib/mail/reader";
+import { ContextMenu, type ContextMenuItem } from "@/components/ui/ContextMenu";
 import { useT, useLocale } from "@/components/prefs/PrefsProvider";
 import type { TFunction } from "@/lib/i18n";
 
@@ -155,13 +156,21 @@ export function ChatScreen({
   contactId,
   threadId,
   accountEmail,
+  paneMode = false,
 }: {
   contactId: string;
   threadId: string;
   accountEmail: string;
+  // When rendered as the conversation pane of the desktop shell, fill the pane
+  // instead of centering as a phone column. Mobile leaves this false (unchanged).
+  paneMode?: boolean;
 }) {
   const { prefs, update, t } = usePrefs();
   const router = useRouter();
+  // A real mouse/trackpad (desktop). Drives Enter-to-send and the cursor-only
+  // affordances; on touch the existing gestures (double-tap, swipe, long-press)
+  // stay the primary path. See useIsDesktop's `(hover:hover) and (pointer:fine)`.
+  const finePointer = useHasFinePointer();
   const [thread, setThread] = useState<ThreadDTO | null>(null);
   const [contact, setContact] = useState<ContactDTO | null>(null);
   const [messages, setMessages] = useState<MessageDTO[]>([]);
@@ -174,6 +183,9 @@ export function ChatScreen({
   const [composerEmpty, setComposerEmpty] = useState(true);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [files, setFiles] = useState<File[]>([]);
+  // Desktop: drag files anywhere onto the conversation to attach them. Touch never
+  // fires drag events, so this is naturally desktop-only.
+  const [dragOver, setDragOver] = useState(false);
   const [pendingUndo, setPendingUndo] = useState(false);
   const pendingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingPayloadRef = useRef<SendPayload | null>(null);
@@ -233,6 +245,10 @@ export function ChatScreen({
   // The header overflow (⋮) actions sheet, and the rename sheet it can open.
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuRenaming, setMenuRenaming] = useState(false);
+  // Silent members (auto-Bcc'd on every send): the picker to add one, and the
+  // sheet to review / remove the current list.
+  const [addSilentOpen, setAddSilentOpen] = useState(false);
+  const [manageSilentOpen, setManageSilentOpen] = useState(false);
   const enterSelect = useCallback((id: string) => {
     setSelectionMode(true);
     setSelectedIds(new Set([id]));
@@ -1167,6 +1183,10 @@ export function ChatScreen({
   }
 
   const participants = thread?.participants ?? [];
+  // Silent members of this conversation (🟡 local layer): people auto-Bcc'd on
+  // every message you send here. They never enter `participants` (the visible
+  // cast) and receive only YOUR messages — see addSilentMember / send.ts.
+  const silentMembers = thread?.silentBcc ?? [];
   // Saved Messages (chat with yourself): the 1:1 counterparty is your own address.
   // Render it under the "Saved Messages" identity and drop every "other party" UI
   // (hidden-audience status, recipient editor) — there is no one else here.
@@ -1249,7 +1269,9 @@ export function ChatScreen({
   const headerTitle = isGroup
     ? thread?.customName?.trim() || groupSubject
     : isSelf
-      ? t("savedMessages.title")
+      ? // Saved Messages: the note's own subject is the headline (like a normal
+        // topic) — "הודעות שמורות" drops to the subtitle as the ambient context.
+        topicSubject
       : contact
         ? topicSubject
         : t("chat.loading");
@@ -1261,7 +1283,7 @@ export function ChatScreen({
     : fetchingBodies
       ? t("chat.loadingContent")
       : isSelf
-        ? thread?.subject?.trim() || t("savedMessages.subtitle")
+        ? t("savedMessages.title")
         : // While you're a blind copy, the ambient line is the safety status — it
         // outranks the contact line so you never forget you're invisible here.
         hiddenAudience.amHidden
@@ -1327,6 +1349,46 @@ export function ChatScreen({
     });
     api.threadState(threadId, { archived: value }).catch(() => revertThread(prev));
   }
+  // Mark this topic/group read (true) or unread (false). Unread leaves one
+  // reminder dot — the real \Seen flag flips on the server. Opening the chat
+  // re-reads it (openThread), exactly like WhatsApp's mark-as-unread.
+  function setThreadRead(value: boolean) {
+    const prev = thread;
+    setThread((p) => {
+      const next = p ? { ...p, unreadCount: value ? 0 : 1 } : p;
+      if (next) saveMessages(accountEmail, threadId, next, contact, messages);
+      return next;
+    });
+    api.threadState(threadId, { seen: value }).catch(() => revertThread(prev));
+  }
+  // Silent members: people auto-Bcc'd on every message you send here. Optimistic
+  // + persisted to the 🟡 thread_state; the very next send rides them along as
+  // Bcc. They never enter the visible cast, and a silent member who's also a
+  // visible recipient would be double-sent — so adds guard against that.
+  function setSilentMembers(next: AddressDTO[]) {
+    const prev = thread;
+    setThread((p) => {
+      const n = p ? { ...p, silentBcc: next } : p;
+      if (n) saveMessages(accountEmail, threadId, n, contact, messages);
+      return n;
+    });
+    api
+      .threadState(threadId, {
+        silentBcc: next.map((a) => ({ address: a.address ?? "", name: a.name ?? null })),
+      })
+      .catch(() => revertThread(prev));
+  }
+  function addSilentMember(address: string, name: string | null) {
+    const a = address.trim().toLowerCase();
+    if (!a || a === accountEmail.trim().toLowerCase()) return;
+    if (silentMembers.some((m) => (m.address ?? "").toLowerCase() === a)) return;
+    if (participants.some((p) => (p.address ?? "").toLowerCase() === a)) return;
+    setSilentMembers([...silentMembers, { address, name }]);
+  }
+  function removeSilentMember(address: string) {
+    const a = address.trim().toLowerCase();
+    setSilentMembers(silentMembers.filter((m) => (m.address ?? "").toLowerCase() !== a));
+  }
   // Same, for the 1:1 contact's alias.
   function renameContactAlias(name: string | null) {
     if (!contact) return;
@@ -1344,9 +1406,39 @@ export function ChatScreen({
   return (
     <div
       ref={screenRef}
-      className="app-screen chat-wallpaper mx-auto flex max-w-2xl flex-col"
+      className={`app-screen chat-wallpaper relative flex flex-col ${paneMode ? "pane-fill" : "mx-auto max-w-2xl"}`}
       style={{ backgroundColor: "var(--chat-bg)" }}
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes("Files")) {
+          e.preventDefault();
+          setDragOver(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(false);
+      }}
+      onDrop={(e) => {
+        if (e.dataTransfer.files?.length) {
+          e.preventDefault();
+          pickFiles(e.dataTransfer.files);
+        }
+        setDragOver(false);
+      }}
     >
+      {/* Drag-to-attach overlay (desktop). */}
+      {dragOver && (
+        <div
+          className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center"
+          style={{ background: "color-mix(in srgb, var(--accent) 12%, transparent)" }}
+        >
+          <div
+            className="rounded-2xl border-2 border-dashed px-6 py-4 text-sm font-semibold shadow-lg"
+            style={{ borderColor: "var(--accent)", color: "var(--accent)", background: "var(--chat-panel)" }}
+          >
+            {t("chat.dropToAttach")}
+          </div>
+        </div>
+      )}
       {selectionMode ? (
         <SelectionBar
           count={selectedIds.size}
@@ -1516,6 +1608,21 @@ export function ChatScreen({
               setChatQuery("");
             }}
           />
+          {!isSelf && (
+            <SheetRow
+              icon={<EyeOff className="h-5 w-5" />}
+              label={
+                silentMembers.length > 0
+                  ? t("chat.silent.manage", { count: silentMembers.length })
+                  : t("chat.silent.add")
+              }
+              onClick={() => {
+                setMenuOpen(false);
+                if (silentMembers.length > 0) setManageSilentOpen(true);
+                else setAddSilentOpen(true);
+              }}
+            />
+          )}
           {(isGroup || contact) && (
             <SheetRow
               icon={<Pencil className="h-5 w-5" />}
@@ -1526,6 +1633,24 @@ export function ChatScreen({
               }}
             />
           )}
+          <SheetRow
+            icon={
+              (thread?.unreadCount ?? 0) > 0 ? (
+                <MailOpen className="h-5 w-5" />
+              ) : (
+                <Mail className="h-5 w-5" />
+              )
+            }
+            label={
+              (thread?.unreadCount ?? 0) > 0
+                ? t("chats.menu.markRead")
+                : t("chats.menu.markUnread")
+            }
+            onClick={() => {
+              setMenuOpen(false);
+              setThreadRead((thread?.unreadCount ?? 0) > 0);
+            }}
+          />
           {isGroup && (
             <>
               <SheetRow
@@ -1615,9 +1740,46 @@ export function ChatScreen({
       {addOpen && (
         <AddRecipientSheet
           accountEmail={accountEmail}
-          existing={recipients}
+          existing={[...recipients, ...silentMembers]}
           onClose={() => setAddOpen(false)}
           onPick={commitRecipient}
+          // The visible/silent choice lives right here, where you add someone to
+          // the conversation: "visible" loops them into the next send (To);
+          // "silent" makes them a persistent invisible Bcc member.
+          onPickSilent={(address, name) => {
+            addSilentMember(address, name);
+            setAddOpen(false);
+          }}
+        />
+      )}
+
+      {/* Add a silent member — reuses the recipient picker, but with honest copy:
+          they get only your messages, and a reply of theirs could expose them.
+          The picker hides the visible cast + anyone already silent. */}
+      {addSilentOpen && (
+        <AddRecipientSheet
+          accountEmail={accountEmail}
+          existing={[...participants, ...silentMembers]}
+          title={t("chat.silent.addTitle")}
+          hint={t("chat.silent.addHint")}
+          note={t("chat.silent.warning")}
+          onClose={() => setAddSilentOpen(false)}
+          onPick={(address, name) => {
+            addSilentMember(address, name);
+            setAddSilentOpen(false);
+          }}
+        />
+      )}
+
+      {manageSilentOpen && (
+        <SilentMembersSheet
+          members={silentMembers}
+          onAdd={() => {
+            setManageSilentOpen(false);
+            setAddSilentOpen(true);
+          }}
+          onRemove={removeSilentMember}
+          onClose={() => setManageSilentOpen(false)}
         />
       )}
 
@@ -1628,6 +1790,23 @@ export function ChatScreen({
         >
           {syncNote}
         </div>
+      )}
+
+      {/* Persistent reminder that this conversation has invisible readers — tap to
+          review / remove them. Kept honest: "they get only your messages". */}
+      {!isSelf && silentMembers.length > 0 && (
+        <button
+          onClick={() => setManageSilentOpen(true)}
+          className="flex items-center justify-center gap-2 py-1.5 text-center text-xs active:opacity-80"
+          style={{
+            background: "var(--chat-header)",
+            color: "var(--muted)",
+            borderBottom: "1px solid var(--border)",
+          }}
+        >
+          <EyeOff className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+          {t("chat.silent.indicator", { count: silentMembers.length })}
+        </button>
       )}
 
       {/* Messages — bottom-aligned (mt-auto) so a short thread sits just above the
@@ -1780,10 +1959,29 @@ export function ChatScreen({
                     reactions={reactionsByParent.get(m.id)}
                     onReact={(emoji) => react(m, emoji)}
                     onRetry={() => retrySend(m.id)}
+                    awaitingUndo={pendingUndo && pendingTempIdRef.current === m.id}
+                    undoLeft={undoLeft}
+                    undoTotal={prefs.undoSendSeconds}
+                    onSendNow={() => flushPendingNow()}
+                    onUndo={undoPending}
                     selectionMode={selectionMode}
                     selected={selectedIds.has(m.id)}
                     onToggleSelect={() => toggleSelect(m.id)}
                     onEnterSelect={() => enterSelect(m.id)}
+                    onCopyOne={() => {
+                      navigator.clipboard
+                        .writeText(buildCopyText([m], t))
+                        .then(() => setSyncNote(t("chat.copied")))
+                        .catch(() => {});
+                    }}
+                    onForwardOne={() => {
+                      enterSelect(m.id);
+                      setForwardOpen(true);
+                    }}
+                    onDeleteOne={() => {
+                      enterSelect(m.id);
+                      setConfirmDelete(true);
+                    }}
                   />
                   {excluded.length > 0 && (
                     <ExcludedRecipientsChip
@@ -1938,38 +2136,8 @@ export function ChatScreen({
         </div>
       )}
 
-      {/* Undo send — the message is held for a few seconds before going out */}
-      {pendingUndo && (
-        <div
-          className="mx-3 mt-2 flex items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-[0.75rem]"
-          style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
-        >
-          <span style={{ color: "var(--muted)" }}>
-            {undoLeft > 0 ? t("chat.sendingIn", { n: undoLeft }) : t("chat.sending")}
-          </span>
-          {/* "Send now" is the primary action here (used far more than undo), so
-              it's the filled pill; "undo" stays a quiet text button beside it. */}
-          <div className="flex items-center gap-2">
-            <button
-              // A banner action, not the composer — don't keep focus in the editor.
-              // Letting the tap blur it lets the on-screen keyboard dismiss instead
-              // of being held open (or re-presented) when you "send now".
-              onClick={() => flushPendingNow()}
-              className="flex items-center gap-1.5 rounded-full px-3 py-1 font-semibold text-white shadow-sm active:scale-95"
-              style={{ background: "var(--accent)" }}
-            >
-              <Send className="h-3.5 w-3.5" /> {t("chat.sendNow")}
-            </button>
-            <button
-              onClick={undoPending}
-              className="flex items-center gap-1 px-1.5 font-medium"
-              style={{ color: "var(--muted)" }}
-            >
-              <RotateCcw className="h-3.5 w-3.5" /> {t("chat.undo")}
-            </button>
-          </div>
-        </div>
-      )}
+      {/* Undo send now lives ON the just-sent bubble (see Bubble's countdown
+          control), so there's no separate banner here anymore. */}
 
       {/* Send-as identity picker — only when there's more than one address */}
       {identities.length > 1 && (
@@ -2096,11 +2264,20 @@ export function ChatScreen({
                 });
               }}
               onKeyDown={(e) => {
-                // Enter sends (when the "Enter to send" preference is on);
-                // Shift+Enter is always a newline. Skip while an IME is composing
-                // (e.g. Enter confirming a candidate) so we don't fire off a
-                // half-typed message.
-                if (prefs.enterToSend && e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                // Ctrl/Cmd+Enter always sends — a desktop escape hatch that works
+                // even when Enter is a newline (touch / the pref turned off).
+                if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  void send();
+                  return;
+                }
+                // Enter sends; Shift+Enter is always a newline. On desktop a real
+                // pointer always sends on Enter (standard chat-app behaviour); on
+                // touch we honour the "Enter to send" preference (default: newline,
+                // button sends). Skip while an IME is composing so Enter confirming
+                // a candidate doesn't fire off a half-typed message.
+                const enterSends = finePointer || prefs.enterToSend;
+                if (enterSends && e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
                   void send();
                 }
@@ -3220,222 +3397,6 @@ function RecipientsSection({ message }: { message: MessageDTO }) {
   );
 }
 
-// A compact pill button for the email-body toolbar.
-function EmailChip({
-  icon,
-  label,
-  onClick,
-}: {
-  icon: React.ReactNode;
-  label: string;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      onClick={onClick}
-      className="flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium transition-opacity hover:opacity-80"
-      style={{ background: "rgba(0,0,0,0.06)", color: "var(--muted)" }}
-    >
-      {icon}
-      {label}
-    </button>
-  );
-}
-
-// A two-state segmented toggle for how a rich email renders: "נקי" (the clean,
-// in-theme reader projection) vs "מקורי" (the faithful designed paper render).
-function ViewToggle({
-  view,
-  onChange,
-}: {
-  view: "paper" | "reader";
-  onChange: (v: "paper" | "reader") => void;
-}) {
-  const t = useT();
-  const seg = (v: "paper" | "reader", label: string) => {
-    const active = view === v;
-    return (
-      <button
-        onClick={() => onChange(v)}
-        aria-pressed={active}
-        className="px-2.5 py-0.5 text-[0.6875rem] font-medium transition-colors"
-        style={
-          active
-            ? { background: "var(--accent)", color: "var(--accent-text)" }
-            : { color: "var(--muted)" }
-        }
-      >
-        {label}
-      </button>
-    );
-  };
-  return (
-    <div
-      className="inline-flex overflow-hidden rounded-full"
-      style={{ border: "1px solid var(--border)" }}
-      role="group"
-      aria-label={t("chat.viewToggle")}
-    >
-      {seg("reader", t("chat.viewClean"))}
-      {seg("paper", t("chat.viewOriginal"))}
-    </div>
-  );
-}
-
-// The email-body toolbar — the view toggle, a show/hide-images toggle (paper
-// view only), and "show original". Rendered above the body, and again below it
-// for long mail so the controls are always within reach.
-function EmailControls({
-  canReader,
-  view,
-  onView,
-  showImages,
-  imagesShown,
-  onToggleImages,
-  showSource,
-  onSource,
-}: {
-  canReader: boolean;
-  view: "paper" | "reader";
-  onView: (v: "paper" | "reader") => void;
-  showImages: boolean;
-  imagesShown: boolean;
-  onToggleImages: () => void;
-  showSource: boolean;
-  onSource: () => void;
-}) {
-  const t = useT();
-  return (
-    <div className="flex flex-wrap items-center gap-1.5">
-      {canReader && <ViewToggle view={view} onChange={onView} />}
-      {showImages && (
-        <EmailChip
-          icon={
-            imagesShown ? <EyeOff className="h-3 w-3" /> : <ImageIcon className="h-3 w-3" />
-          }
-          label={imagesShown ? t("chat.hideImages") : t("chat.showImages")}
-          onClick={onToggleImages}
-        />
-      )}
-      {showSource && (
-        <EmailChip icon={<Maximize2 className="h-3 w-3" />} label={t("chat.showOriginal")} onClick={onSource} />
-      )}
-    </div>
-  );
-}
-
-// Renders sanitized email HTML with a toolbar: a clean/original view toggle, a
-// reversible show/hide for held-back remote images, and "show original".
-function HtmlBody({
-  html,
-  className,
-  style,
-  messageId,
-}: {
-  html: string;
-  className?: string;
-  style?: React.CSSProperties;
-  // When set (main body only), offer "show original" — the faithful iframe view.
-  messageId?: string;
-}) {
-  const { prefs } = usePrefs();
-  const ref = useRef<HTMLDivElement>(null);
-  const [sourceOpen, setSourceOpen] = useState(false);
-  // Whether held-back remote images are currently shown — seeded from the global
-  // "always load images" pref, but a reversible per-message toggle either way.
-  const [imagesShown, setImagesShown] = useState(prefs.loadRemoteImages);
-  // Inline render mode for rich mail: "paper" = the faithful white-canvas render;
-  // "reader" = a clean, color-stripped, linearized projection in the app theme.
-  const [view, setView] = useState<"paper" | "reader">("paper");
-  const blocked = useMemo(() => html.includes("data-blocked-src"), [html]);
-  // "Rich" = the sender used table layout, images, or explicit colours — mail
-  // authored for a white page. Such bodies get the white "paper" canvas so their
-  // dark-on-white text stays readable in our themed (often dark) bubble. Plain
-  // text bodies keep inheriting the bubble, where they already read fine. Only
-  // the main body (default styling) gets paper; the quoted variant passes its
-  // own className and stays inline.
-  const rich = useMemo(() => /<table[\s>]|<img\b|style="/i.test(html), [html]);
-
-  // Follow the global "always load images" pref when it changes in Settings.
-  useEffect(() => {
-    setImagesShown(prefs.loadRemoteImages);
-  }, [prefs.loadRemoteImages]);
-
-  // Rich main bodies (the quoted variant passes its own className) can switch
-  // between the faithful paper render and the clean reader projection, and open
-  // the fully-faithful "show original" iframe.
-  const canReader = rich && !className;
-  const showSource = canReader && !!messageId;
-  const readerHtml = useMemo(() => (canReader ? toReaderHtml(html) : html), [canReader, html]);
-  // The images control only makes sense in paper view (reader strips them).
-  const showImagesBtn = view === "paper" && blocked;
-  // Reversibly swap held-back URLs into src when images are shown; toggling off
-  // just re-renders the original blocked markup (CSS hides it again).
-  const paperHtml = useMemo(
-    () =>
-      imagesShown && blocked
-        ? html.replace(/data-blocked-src=/g, 'loading="lazy" referrerpolicy="no-referrer" src=')
-        : html,
-    [imagesShown, blocked, html],
-  );
-  const displayHtml = view === "reader" && canReader ? readerHtml : paperHtml;
-  const paper = rich && (!canReader || view === "paper");
-  const hasControls = canReader || showImagesBtn || showSource;
-
-  // Repeat the toolbar at the foot only for tall bodies — so you don't have to
-  // scroll back up to switch views — while short mail isn't double-barred.
-  // Measured live with a ResizeObserver, since images load late and grow it.
-  const [tall, setTall] = useState(false);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el || !hasControls) {
-      setTall(false);
-      return;
-    }
-    const measure = () => setTall(el.scrollHeight > 320);
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [hasControls, displayHtml]);
-
-  const controls = hasControls ? (
-    <EmailControls
-      canReader={canReader}
-      view={view}
-      onView={setView}
-      showImages={showImagesBtn}
-      imagesShown={imagesShown}
-      onToggleImages={() => setImagesShown((v) => !v)}
-      showSource={showSource}
-      onSource={() => setSourceOpen(true)}
-    />
-  ) : null;
-
-  return (
-    <>
-      {controls && <div className="mb-1.5">{controls}</div>}
-      <div
-        ref={ref}
-        className={
-          className ?? `email-html text-[1rem] leading-relaxed${paper ? " email-paper" : ""}`
-        }
-        style={style}
-        dir="auto"
-        dangerouslySetInnerHTML={{ __html: displayHtml }}
-      />
-      {controls && tall && (
-        <div className="mt-1.5 pt-1.5" style={{ borderTop: "1px solid var(--border)" }}>
-          {controls}
-        </div>
-      )}
-      {sourceOpen && messageId && (
-        <EmailSourceView messageId={messageId} onClose={() => setSourceOpen(false)} />
-      )}
-    </>
-  );
-}
-
 // One "referenced message" card — the shared visual for both a reply (pointing
 // at a bubble in this thread) and an embedded quote/forward (pointing at a
 // message from outside it). Accent bar + sender/label + a clamped snippet: the
@@ -3612,10 +3573,18 @@ function Bubble({
   reactions,
   onReact,
   onRetry,
+  awaitingUndo,
+  undoLeft,
+  undoTotal,
+  onSendNow,
+  onUndo,
   selectionMode,
   selected,
   onToggleSelect,
   onEnterSelect,
+  onCopyOne,
+  onForwardOne,
+  onDeleteOne,
 }: {
   message: MessageDTO;
   parent?: MessageDTO;
@@ -3635,10 +3604,24 @@ function Bubble({
   reactions?: { emoji: string; count: number; mine: boolean }[];
   onReact: (emoji: string) => void;
   onRetry: () => void;
+  // While this bubble is the one being held in the undo-send window: the live
+  // seconds left (and the total, for the draining ring) plus the two escape
+  // hatches — fire it now, or pull it back into the composer.
+  awaitingUndo?: boolean;
+  undoLeft?: number;
+  undoTotal?: number;
+  onSendNow?: () => void;
+  onUndo?: () => void;
   selectionMode: boolean;
   selected: boolean;
   onToggleSelect: () => void;
   onEnterSelect: () => void;
+  // Desktop right-click / ⋮ menu actions on a single bubble. Copy formats the
+  // one message directly; forward/delete seed the selection then open the
+  // existing sheet/dialog (which read the selection). All no-ops on touch paths.
+  onCopyOne: () => void;
+  onForwardOne: () => void;
+  onDeleteOne: () => void;
 }) {
   const t = useT();
   const out = message.direction === "out";
@@ -3660,6 +3643,14 @@ function Bubble({
     reactOpen,
     () => setReactOpen(false),
   );
+
+  // Desktop right-click / "⋮ more" action menu, anchored to the ⋮ button.
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuAnchorRef = useRef<HTMLButtonElement>(null);
+  // A touch long-press raises a synthetic `contextmenu`; remember the last touch
+  // so we can tell that apart from a genuine mouse right-click and not pop the
+  // menu mid-long-press (which is already entering selection mode).
+  const lastTouchRef = useRef(0);
 
   // Touch gestures (Telegram/WhatsApp-style):
   //  · long-press        → enter selection mode (select this bubble)
@@ -3686,6 +3677,7 @@ function Bubble({
   };
   const onTouchStart = (e: React.TouchEvent) => {
     if (pending) return;
+    lastTouchRef.current = Date.now();
     const t = e.touches[0];
     touchRef.current = { x: t.clientX, y: t.clientY, mode: "none" };
     if (!selectionMode) {
@@ -3723,6 +3715,7 @@ function Bubble({
   };
   const onTouchEnd = () => {
     cancelPress();
+    lastTouchRef.current = Date.now();
     const start = touchRef.current;
     touchRef.current = null;
     if (start?.mode === "swipe") {
@@ -3758,6 +3751,31 @@ function Bubble({
       if (!pending) onToggleSelect();
     }
   };
+  // Mouse right-click → the action menu. Ignore the synthetic contextmenu a touch
+  // long-press fires (it's already opening selection mode), and stay out of the
+  // way while selecting / for in-flight bubbles.
+  const onContextMenu = (e: React.MouseEvent) => {
+    if (pending || selectionMode) return;
+    if (Date.now() - lastTouchRef.current < 1200) return;
+    e.preventDefault();
+    setMenuOpen(true);
+  };
+
+  // The action menu's items — same set as the long-press selection bar, reusing
+  // the parent's handlers. "React" reuses the bubble's own emoji picker.
+  const menuItems: ContextMenuItem[] = [
+    { label: t("chat.reply"), icon: <CornerUpLeft className="h-4 w-4" />, onClick: onReply },
+    { label: t("chat.react"), icon: <SmilePlus className="h-4 w-4" />, onClick: () => setReactOpen(true) },
+    {
+      label: message.flagged ? t("chat.unstar") : t("chat.star"),
+      icon: <Star className="h-4 w-4" />,
+      onClick: onToggleFlag,
+    },
+    { label: t("chat.forward"), icon: <Share2 className="h-4 w-4" />, onClick: onForwardOne },
+    { label: t("chat.copy"), icon: <Copy className="h-4 w-4" />, onClick: onCopyOne },
+    { label: t("chat.select"), icon: <Check className="h-4 w-4" />, onClick: onEnterSelect },
+    { label: t("chat.delete"), icon: <Trash2 className="h-4 w-4" />, danger: true, onClick: onDeleteOne },
+  ];
 
   // In RTL, the sender's own messages sit on the left (justify-end), the other
   // party's on the right (justify-start) — matching WhatsApp/Telegram Hebrew.
@@ -3772,7 +3790,14 @@ function Bubble({
       onTouchMove={onTouchMove}
       onTouchEnd={onTouchEnd}
       onClickCapture={onClickCapture}
+      onContextMenu={onContextMenu}
     >
+      <ContextMenu
+        open={menuOpen}
+        onClose={() => setMenuOpen(false)}
+        anchorRef={menuAnchorRef}
+        items={menuItems}
+      />
       {/* In a group, an incoming bubble carries its sender's avatar on the outer
           (leading) edge, top-aligned with the name label — but only once per run,
           like WhatsApp/Telegram. Continuation bubbles reserve the same width so
@@ -3807,14 +3832,16 @@ function Bubble({
           // on it. A single click/drag (detail === 1) still selects text normally.
           if (e.detail > 1) e.preventDefault();
         }}
-        className={`group relative max-w-[85%] rounded-lg px-2.5 py-1.5 shadow-sm ${
+        className={`group relative max-w-[min(85%,34rem)] rounded-lg px-2.5 py-1.5 shadow-sm ${
           selectionMode ? "cursor-pointer" : ""
         }`}
         style={{
           background: out ? "var(--bubble-out)" : "var(--bubble-in)",
           borderTopRightRadius: out ? undefined : 2,
           borderTopLeftRadius: out ? 2 : undefined,
-          opacity: message.sendState === "sending" ? 0.75 : 1,
+          // Dim while genuinely in flight, but keep the held bubble at full
+          // strength — its countdown control needs to read as live and tappable.
+          opacity: message.sendState === "sending" && !awaitingUndo ? 0.75 : 1,
           transform: swipeX ? `translateX(${swipeX}px)` : undefined,
           transition: swiping ? "none" : "transform .18s ease-out",
           outline: selected ? "2px solid var(--accent)" : undefined,
@@ -3934,11 +3961,22 @@ function Bubble({
         <div className="mt-0.5 flex items-center justify-end gap-1.5">
           {!pending && !selectionMode && (
             <button
+              ref={menuAnchorRef}
+              onClick={() => setMenuOpen((v) => !v)}
+              aria-label={t("chat.more")}
+              title={t("chat.more")}
+              className="hover-actions -m-1 flex items-center p-1 transition-opacity"
+            >
+              <MoreVertical className="h-3.5 w-3.5" style={{ color: "var(--muted)" }} />
+            </button>
+          )}
+          {!pending && !selectionMode && (
+            <button
               ref={anchorRef}
               onClick={() => setReactOpen((v) => !v)}
               aria-label={t("chat.react")}
               title={t("chat.react")}
-              className="-m-1 flex items-center p-1 opacity-40 transition-opacity group-hover:opacity-100"
+              className="hover-actions -m-1 flex items-center p-1 transition-opacity"
             >
               <SmilePlus className="h-3.5 w-3.5" style={{ color: "var(--muted)" }} />
             </button>
@@ -3979,7 +4017,7 @@ function Bubble({
               onClick={onToggleFlag}
               aria-label={message.flagged ? t("chat.unstar") : t("chat.star")}
               title={message.flagged ? t("chat.unstar") : t("chat.star")}
-              className={`-m-1 p-1 ${message.flagged ? "" : "opacity-40 transition-opacity group-hover:opacity-100"}`}
+              className={`-m-1 p-1 ${message.flagged ? "" : "hover-actions transition-opacity"}`}
             >
               <Star
                 className="h-3.5 w-3.5"
@@ -4002,9 +4040,52 @@ function Bubble({
               />
             </span>
           )}
-          {/* Delivery state: a clock while the send is in flight, a tap-to-retry
-              on failure, otherwise the sent time (WhatsApp-style ticks analog). */}
-          {message.sendState === "sending" ? (
+          {/* Held in the undo window: the countdown rides on the bubble itself —
+              a draining ring counts the seconds down, with "send now" (primary)
+              and a quiet "undo" beside it. Deliberately wordy + tappable so a
+              non-technical user plainly sees the message is still cancellable. */}
+          {awaitingUndo ? (
+            <div className="flex items-center gap-2">
+              {/* mousedown-prevented + type=button so a tap never moves focus:
+                  the on-screen keyboard stays exactly as it was (open or closed),
+                  neutral toward the composer — unlike the old banner that blurred. */}
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={onUndo}
+                className="flex items-center gap-1 text-[0.7rem] font-medium active:scale-95"
+                style={{ color: "var(--muted)" }}
+              >
+                <RotateCcw className="h-3.5 w-3.5" /> {t("chat.undo")}
+              </button>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={onSendNow}
+                className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[0.7rem] font-semibold text-white shadow-sm active:scale-95"
+                style={{ background: "var(--accent)" }}
+              >
+                <Send className="h-3.5 w-3.5" /> {t("chat.sendNow")}
+              </button>
+              <span
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full transition-[background] duration-300"
+                style={{
+                  background: `conic-gradient(var(--accent) ${
+                    undoTotal && undoLeft ? (undoLeft / undoTotal) * 360 : 0
+                  }deg, rgba(0,0,0,0.15) 0deg)`,
+                }}
+                title={t("chat.sendingTitle")}
+                aria-label={t("chat.sendingIn", { n: undoLeft ?? 0 })}
+              >
+                <span
+                  className="flex h-[18px] w-[18px] items-center justify-center rounded-full text-[0.7rem] font-bold tabular-nums"
+                  style={{ background: "var(--bubble-out)", color: "var(--accent)" }}
+                >
+                  {undoLeft}
+                </span>
+              </span>
+            </div>
+          ) : message.sendState === "sending" ? (
             <span
               className="flex items-center text-[0.625rem]"
               style={{ color: "var(--muted)" }}
@@ -4417,21 +4498,104 @@ function ForwardSheet({
 // old window.prompt: search your address book or type any address, tap to add.
 // Whoever you pick is folded into the cast for the next send (and, being new,
 // gets the conversation history looped in — see includeHistory above).
+// Review / manage a conversation's silent members — people auto-Bcc'd on every
+// message you send here. Honest framing: they receive only your messages (never
+// the others' replies), and a reply of theirs would expose them.
+function SilentMembersSheet({
+  members,
+  onAdd,
+  onRemove,
+  onClose,
+}: {
+  members: AddressDTO[];
+  onAdd: () => void;
+  onRemove: (address: string) => void;
+  onClose: () => void;
+}) {
+  const t = useT();
+  const dir = useLocale() === "he" ? "rtl" : "ltr";
+  return (
+    <BottomSheet onClose={onClose} title={t("chat.silent.manageTitle")}>
+      <div dir={dir}>
+        <p className="px-4 pb-3 text-[0.75rem]" style={{ color: "var(--muted)" }}>
+          {t("chat.silent.manageHint")}
+        </p>
+        <ul className="px-2">
+          {members.map((m, i) => (
+            <li
+              key={m.address ?? i}
+              className="flex items-center gap-3 px-2 py-2"
+              style={{ borderBottom: "1px solid var(--border)" }}
+            >
+              <Avatar
+                name={displayNameFor(m.name, m.address ?? "")}
+                color={avatarColor(m.address ?? "")}
+                email={m.address ?? ""}
+                size={36}
+              />
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-sm font-medium" dir="auto">
+                  {displayNameFor(m.name, m.address ?? "")}
+                </div>
+                <div className="truncate text-xs" style={{ color: "var(--muted)" }} dir="ltr">
+                  {m.address}
+                </div>
+              </div>
+              <button
+                onClick={() => onRemove(m.address ?? "")}
+                aria-label={t("chat.silent.remove")}
+                className="rounded-full p-1.5 active:scale-95"
+                style={{ color: "var(--muted)" }}
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </li>
+          ))}
+        </ul>
+        <SheetRow
+          icon={<UserPlus className="h-5 w-5" style={{ color: "var(--accent)" }} />}
+          label={t("chat.silent.add")}
+          onClick={onAdd}
+        />
+      </div>
+    </BottomSheet>
+  );
+}
+
 function AddRecipientSheet({
   accountEmail,
   existing,
   onClose,
   onPick,
+  onPickSilent,
+  title,
+  hint,
+  note,
 }: {
   accountEmail: string;
   existing: AddressDTO[];
   onClose: () => void;
   onPick: (address: string, name: string | null) => void;
+  // When provided, the picker offers a visible/silent toggle at the top, so you
+  // choose — at the moment of adding someone — whether they join the conversation
+  // visibly (To) or as a hidden Bcc member. Without it, the picker adds visibly.
+  onPickSilent?: (address: string, name: string | null) => void;
+  // Optional copy overrides so the same picker can serve "loop someone in" and
+  // "add a silent member"; `note` renders a highlighted caveat (e.g. exposure).
+  title?: string;
+  hint?: string;
+  note?: string;
 }) {
   const t = useT();
   const dir = useLocale() === "he" ? "rtl" : "ltr";
   const [contacts, setContacts] = useState<ContactDTO[]>([]);
   const [q, setQ] = useState("");
+  // Visible (To) vs silent (hidden Bcc). Only meaningful when onPickSilent is set.
+  const [silent, setSilent] = useState(false);
+  // Route a pick to the chosen lane. When the silent lane is active but no
+  // handler was given, fall back to the visible one (never drop the pick).
+  const pick = (address: string, name: string | null) =>
+    silent && onPickSilent ? onPickSilent(address, name) : onPick(address, name);
 
   useEffect(() => {
     let alive = true;
@@ -4482,17 +4646,63 @@ function AddRecipientSheet({
   // Enter commits a valid typed address, else the top matching contact — so
   // typing a name and hitting Enter picks that person.
   function commitTyped() {
-    if (manualEmail) onPick(manualEmail, null);
-    else if (filtered.length) onPick(filtered[0].email, filtered[0].name);
-    else if (emailGuesses.length) onPick(emailGuesses[0], null);
+    if (manualEmail) pick(manualEmail, null);
+    else if (filtered.length) pick(filtered[0].email, filtered[0].name);
+    else if (emailGuesses.length) pick(emailGuesses[0], null);
   }
 
   return (
-    <BottomSheet onClose={onClose} title={t("chat.addRecipientTitle")}>
+    <BottomSheet onClose={onClose} title={title ?? t("chat.addRecipientTitle")}>
       <div dir={dir}>
         <p className="px-4 pb-2 text-[0.75rem]" style={{ color: "var(--muted)" }}>
-          {t("chat.addRecipientHint")}
+          {silent ? t("chat.silent.addHint") : hint ?? t("chat.addRecipientHint")}
         </p>
+        {/* Visible vs silent (hidden Bcc) — the choice made right when you add
+            someone to the conversation. */}
+        {onPickSilent && (
+          <div className="px-4 pb-2">
+            <div
+              className="flex rounded-lg p-0.5 text-xs font-medium"
+              style={{ background: "var(--chat-header)", border: "1px solid var(--border)" }}
+            >
+              <button
+                onClick={() => setSilent(false)}
+                className="flex flex-1 items-center justify-center gap-1.5 rounded-md py-1.5"
+                style={{
+                  background: silent ? "transparent" : "var(--accent)",
+                  color: silent ? "var(--muted)" : "#fff",
+                }}
+              >
+                <Eye className="h-3.5 w-3.5" />
+                {t("chat.silent.modeVisible")}
+              </button>
+              <button
+                onClick={() => setSilent(true)}
+                className="flex flex-1 items-center justify-center gap-1.5 rounded-md py-1.5"
+                style={{
+                  background: silent ? "var(--accent)" : "transparent",
+                  color: silent ? "#fff" : "var(--muted)",
+                }}
+              >
+                <EyeOff className="h-3.5 w-3.5" />
+                {t("chat.silent.modeSilent")}
+              </button>
+            </div>
+          </div>
+        )}
+        {(silent ? t("chat.silent.warning") : note) && (
+          <div
+            className="mx-4 mb-2 rounded-lg px-3 py-2 text-[0.75rem]"
+            style={{
+              background: "var(--chat-header)",
+              border: "1px solid var(--border)",
+              color: "var(--muted)",
+            }}
+            dir="auto"
+          >
+            {silent ? t("chat.silent.warning") : note}
+          </div>
+        )}
         <div className="px-4 pb-2">
           <input
             value={q}
@@ -4522,7 +4732,7 @@ function AddRecipientSheet({
                 key={e}
                 icon={<UserPlus className="h-5 w-5" style={{ color: "var(--accent)" }} />}
                 label={t("chat.addEmail", { email: e })}
-                onClick={() => onPick(e, null)}
+                onClick={() => pick(e, null)}
               />
             ))}
           {filtered.slice(0, 40).map((c) => (
@@ -4531,7 +4741,7 @@ function AddRecipientSheet({
               icon={<Avatar name={c.name} color={c.avatarColor} email={c.email} size={32} />}
               label={c.name}
               sub={c.email}
-              onClick={() => onPick(c.email, c.name)}
+              onClick={() => pick(c.email, c.name)}
             />
           ))}
           {filtered.length === 0 && emailGuesses.length === 0 && (

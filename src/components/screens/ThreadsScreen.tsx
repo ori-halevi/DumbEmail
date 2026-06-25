@@ -15,6 +15,8 @@ import {
   Pencil,
   Bell,
   BellOff,
+  Mail,
+  MailOpen,
   Archive,
   ArchiveRestore,
   ListChecks,
@@ -40,9 +42,16 @@ import { useT } from "@/components/prefs/PrefsProvider";
 export function ThreadsScreen({
   contactId,
   accountEmail,
+  paneMode = false,
+  selectedThreadId,
 }: {
   contactId: string;
   accountEmail: string;
+  // When rendered as the middle (topics) pane of the desktop shell: fill the pane
+  // instead of centering, drop the Back chevron (the rail sits beside it), and
+  // highlight the open topic. Mobile leaves these unset and is unchanged.
+  paneMode?: boolean;
+  selectedThreadId?: string;
 }) {
   // `tr` (not `t`) — the threads map below already binds `t` to a thread.
   const tr = useT();
@@ -122,6 +131,25 @@ export function ThreadsScreen({
     else if (left.length === 0) router.replace("/chats");
   }
 
+  // Mark every selected topic read/unread together — mirrors \Seen per thread.
+  // The direction follows the selection: if any picked topic is unread the action
+  // reads them all; otherwise it marks them unread (one reminder dot each). A topic
+  // with no incoming message can't go unread, so the reload reconciles the badge.
+  async function markSelectedTopics(read: boolean) {
+    const ids = [...selectedIds];
+    if (ids.length === 0) return;
+    setThreads((prev) => {
+      const next = prev.map((t) =>
+        selectedIds.has(t.id) ? { ...t, unreadCount: read ? 0 : 1 } : t,
+      );
+      if (contact) saveThreads(accountEmail, contactId, contact, next);
+      return next;
+    });
+    exitSelect();
+    await Promise.allSettled(ids.map((id) => api.threadState(id, { seen: read })));
+    setReloadKey((k) => k + 1);
+  }
+
   // Delete the whole contact (every 1:1 topic with them): purge on the server,
   // drop the cached snapshots, and leave for the chat list.
   async function deleteContactNow() {
@@ -141,7 +169,7 @@ export function ThreadsScreen({
   // Mute / archive / rename the contact on the local 🟡 layer — optimistic, then
   // persisted (and the topic-list snapshot is kept in step). Nothing is signalled
   // to the other side.
-  function patchContact(patch: { muted?: boolean; archived?: boolean; customName?: string | null }) {
+  function patchContact(patch: { muted?: boolean; archived?: boolean; seen?: boolean; customName?: string | null }) {
     setMenuOpen(false);
     setContact((c) => {
       if (!c) return c;
@@ -152,6 +180,8 @@ export function ThreadsScreen({
         // Archive is a real Inbox move — mirror inInbox so the row lands in/out of
         // the Archived area at once (a later sync reconciles).
         inInbox: patch.archived !== undefined ? !patch.archived : c.inInbox,
+        // Read clears the badge; unread leaves one reminder dot (count = 1).
+        unreadCount: patch.seen !== undefined ? (patch.seen ? 0 : 1) : c.unreadCount,
         customName: patch.customName !== undefined ? patch.customName : c.customName,
       };
       saveThreads(accountEmail, contactId, next, threads);
@@ -212,16 +242,18 @@ export function ThreadsScreen({
   const headerTitle = isSelf ? tr("savedMessages.title") : contactName;
 
   return (
-    <div className="app-screen relative mx-auto flex max-w-2xl flex-col" style={{ background: "var(--chat-panel)" }}>
+    <div className={`app-screen relative flex flex-col ${paneMode ? "pane-fill" : "mx-auto max-w-2xl"}`} style={{ background: "var(--chat-panel)" }}>
       {selectionMode ? (
         <TopicSelectionBar
           count={selectedIds.size}
+          anyUnread={threads.some((t) => selectedIds.has(t.id) && t.unreadCount > 0)}
           onCancel={exitSelect}
+          onMark={(read) => selectedIds.size > 0 && void markSelectedTopics(read)}
           onDelete={() => selectedIds.size > 0 && setConfirmDeleteTopics(true)}
         />
       ) : (
         <Header
-          back
+          back={!paneMode}
           backHref="/chats"
           start={
             isSelf ? (
@@ -330,6 +362,11 @@ export function ThreadsScreen({
             />
           )}
           <SheetRow
+            icon={contact.unreadCount > 0 ? <MailOpen className="h-5 w-5" /> : <Mail className="h-5 w-5" />}
+            label={contact.unreadCount > 0 ? tr("chats.menu.markRead") : tr("chats.menu.markUnread")}
+            onClick={() => patchContact({ seen: contact.unreadCount > 0 })}
+          />
+          <SheetRow
             icon={contact.muted ? <Bell className="h-5 w-5" /> : <BellOff className="h-5 w-5" />}
             label={contact.muted ? tr("chats.menu.unmute") : tr("chats.menu.mute")}
             onClick={() => patchContact({ muted: !contact.muted })}
@@ -392,6 +429,7 @@ export function ThreadsScreen({
                 contactId={contactId}
                 selectionMode={selectionMode}
                 selected={selectedIds.has(t.id)}
+                active={t.id === selectedThreadId}
                 onToggle={() => toggleSelect(t.id)}
                 onLongPress={() => (selectionMode ? toggleSelect(t.id) : enterSelect(t.id))}
               />
@@ -447,11 +485,16 @@ export function ThreadsScreen({
 // SelectionBar so the gesture feels identical across the app.
 function TopicSelectionBar({
   count,
+  anyUnread,
   onCancel,
+  onMark,
   onDelete,
 }: {
   count: number;
+  // True if any selected topic is currently unread → the toggle reads them all.
+  anyUnread: boolean;
   onCancel: () => void;
+  onMark: (read: boolean) => void;
   onDelete: () => void;
 }) {
   const tr = useT();
@@ -471,6 +514,15 @@ function TopicSelectionBar({
       <span className="flex-1 ps-1 text-sm font-semibold tabular-nums">
         {tr("chat.selectedCount", { count })}
       </span>
+      <button
+        onClick={() => onMark(anyUnread)}
+        disabled={count === 0}
+        aria-label={anyUnread ? tr("chats.menu.markRead") : tr("chats.menu.markUnread")}
+        title={anyUnread ? tr("chats.menu.markRead") : tr("chats.menu.markUnread")}
+        className="flex h-9 w-9 items-center justify-center rounded-full active:bg-black/10 disabled:opacity-40"
+      >
+        {anyUnread ? <MailOpen className="h-5 w-5" /> : <Mail className="h-5 w-5" />}
+      </button>
       <button
         onClick={onDelete}
         disabled={count === 0}
@@ -492,6 +544,7 @@ function TopicRow({
   contactId,
   selectionMode,
   selected,
+  active = false,
   onToggle,
   onLongPress,
 }: {
@@ -499,6 +552,9 @@ function TopicRow({
   contactId: string;
   selectionMode: boolean;
   selected: boolean;
+  // The topic currently open in the desktop chat pane — highlighted so the middle
+  // pane shows what you're reading. Never set on mobile (one screen at a time).
+  active?: boolean;
   onToggle: () => void;
   onLongPress: () => void;
 }) {
@@ -585,10 +641,13 @@ function TopicRow({
         href={`/chats/${contactId}/${t.id}`}
         {...longPress}
         aria-pressed={selectionMode ? selected : undefined}
-        className="flex select-none items-center gap-3 rounded-xl px-3 py-3 active:scale-[0.99] [-webkit-touch-callout:none] [-webkit-user-select:none]"
+        className="row-hover flex select-none items-center gap-3 rounded-xl px-3 py-3 active:scale-[0.99] [-webkit-touch-callout:none] [-webkit-user-select:none]"
         style={{
-          background: selectionMode && selected ? "var(--chat-header)" : "var(--chat-panel)",
-          border: `1px solid ${selectionMode && selected ? "var(--accent)" : "var(--border)"}`,
+          background:
+            (selectionMode && selected) || (!selectionMode && active)
+              ? "var(--chat-header)"
+              : "var(--chat-panel)",
+          border: `1px solid ${(selectionMode && selected) || (!selectionMode && active) ? "var(--accent)" : "var(--border)"}`,
         }}
       >
         {body}

@@ -104,6 +104,10 @@ export interface ThreadDTO {
   muted: boolean; // local-only: notifications silenced
   archived: boolean; // local-only: hidden from the list
   inInbox: boolean; // conversation is in the Inbox (active) vs archived
+  // Silent members (🟡 local layer): addresses auto-Bcc'd on every message you
+  // send here. NOT part of `participants` — invisible to everyone, including the
+  // visible cast. They receive only your messages, never the others' replies.
+  silentBcc: AddressDTO[];
 }
 
 export interface AddressDTO {
@@ -174,6 +178,35 @@ export interface SearchResultDTO {
   fromEmail: string | null;
   date: number;
   direction: Direction;
+}
+
+// One message in a raw mail folder (Spam / Trash) — a flat, live view of the
+// server folder, NOT part of the chat/contact model. `uid` identifies it within
+// its mailbox; there is no thread to open into.
+export interface FolderMessageDTO {
+  uid: number;
+  subject: string | null;
+  fromName: string | null;
+  fromEmail: string | null;
+  date: number;
+  seen: boolean;
+  senderType: "person" | "channel" | "bot";
+}
+
+// The full body of a folder message (Spam / Trash), fetched live for the reader.
+// `html` is already server-sanitized (remote images held back); `text` is the
+// plain-text fallback.
+export interface FolderMessageBodyDTO {
+  uid: number;
+  subject: string | null;
+  fromName: string | null;
+  fromEmail: string | null;
+  to: AddressDTO[];
+  date: number;
+  html: string | null;
+  // Fidelity-sanitized full HTML for the "show original" iframe (null if no HTML).
+  sourceHtml: string | null;
+  text: string | null;
 }
 
 // A distilled glimpse of a quoted/forwarded block — see previewQuote.

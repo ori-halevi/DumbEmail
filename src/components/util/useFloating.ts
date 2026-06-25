@@ -12,8 +12,12 @@ import { useBackClose } from "@/components/util/useBackClose";
 export function useFloating<A extends HTMLElement = HTMLElement>(
   open: boolean,
   onClose: () => void,
+  // Optionally anchor to an element the caller already has a ref to (e.g. a
+  // context menu anchored to a ⋮ button) instead of the internal ref.
+  externalAnchorRef?: React.RefObject<A | null>,
 ) {
-  const anchorRef = useRef<A | null>(null);
+  const internalAnchorRef = useRef<A | null>(null);
+  const anchorRef = externalAnchorRef ?? internalAnchorRef;
   const floatingRef = useRef<HTMLDivElement | null>(null);
   const [coords, setCoords] = useState<{ top: number; left: number } | null>(null);
   const [mounted, setMounted] = useState(false);

@@ -515,7 +515,7 @@ export function getThread(accountId: string, threadId: string): ThreadRow | unde
   // (alias) alongside the real subject.
   return db
     .prepare(
-      `SELECT t.*, ts.custom_name, ts.muted, ts.archived,
+      `SELECT t.*, ts.custom_name, ts.muted, ts.archived, ts.silent_bcc,
               EXISTS(SELECT 1 FROM messages m
                       WHERE m.thread_id = t.id AND m.in_inbox = 1) AS in_inbox
          FROM threads t
@@ -700,6 +700,47 @@ export function setThreadCustomName(
     `INSERT INTO thread_state (account_id, thread_id, custom_name)
        VALUES (?, ?, ?)
      ON CONFLICT(account_id, thread_id) DO UPDATE SET custom_name = excluded.custom_name`,
+  ).run(accountId, threadId, value);
+}
+
+/** A silent member of a conversation — an address auto-Bcc'd on every outgoing
+ *  message in the thread. Lives on the 🟡 local layer; never enters the visible
+ *  roster (see recomputeThreadParticipants, which reads only to/cc). */
+export interface SilentMember {
+  address: string;
+  name: string | null;
+}
+
+/** This thread's silent members (empty when none). */
+export function getThreadSilentBcc(accountId: string, threadId: string): SilentMember[] {
+  const row = db
+    .prepare(`SELECT silent_bcc FROM thread_state WHERE account_id = ? AND thread_id = ?`)
+    .get(accountId, threadId) as { silent_bcc: string | null } | undefined;
+  if (!row?.silent_bcc) return [];
+  try {
+    const arr = JSON.parse(row.silent_bcc);
+    return Array.isArray(arr)
+      ? arr
+          .filter((x) => x && typeof x.address === "string")
+          .map((x) => ({ address: x.address as string, name: x.name ?? null }))
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Replace the thread's silent-member list (pass [] to clear). Local-only —
+ *  nothing is sent until the next message rides these along as Bcc. */
+export function setThreadSilentBcc(
+  accountId: string,
+  threadId: string,
+  members: SilentMember[],
+): void {
+  const value = members.length ? JSON.stringify(members) : null;
+  db.prepare(
+    `INSERT INTO thread_state (account_id, thread_id, silent_bcc)
+       VALUES (?, ?, ?)
+     ON CONFLICT(account_id, thread_id) DO UPDATE SET silent_bcc = excluded.silent_bcc`,
   ).run(accountId, threadId, value);
 }
 
@@ -1149,6 +1190,68 @@ export function markThreadRead(accountId: string, threadId: string): number {
     )
     .run(accountId, threadId);
   return res.changes;
+}
+
+/**
+ * Mark a thread UNREAD: clear \Seen on its single latest INCOMING message — the
+ * one "reminder dot" (we never inflate the badge to the whole conversation).
+ * Returns that message (so the sync layer can mirror \Seen-off to IMAP) or null
+ * when there's nothing incoming to flag.
+ */
+export function markThreadUnread(accountId: string, threadId: string): MessageRow | null {
+  const row = db
+    .prepare(
+      `SELECT * FROM messages
+        WHERE account_id = ? AND thread_id = ? AND direction = 'in'
+        ORDER BY date DESC LIMIT 1`,
+    )
+    .get(accountId, threadId) as MessageRow | undefined;
+  if (!row) return null;
+  db.prepare(`UPDATE messages SET seen = 0 WHERE id = ?`).run(row.id);
+  return row;
+}
+
+/** Unseen, server-backed incoming messages across a contact's 1:1 (non-group)
+ *  threads — for propagating \Seen when marking the whole chat read. */
+export function getUnseenContactMessages(accountId: string, contactId: string): MessageRow[] {
+  return db
+    .prepare(
+      `SELECT m.* FROM messages m JOIN threads t ON t.id = m.thread_id
+        WHERE m.account_id = ? AND m.contact_id = ? AND t.is_group = 0
+          AND m.seen = 0 AND m.imap_uid > 0`,
+    )
+    .all(accountId, contactId) as MessageRow[];
+}
+
+/** Mark every 1:1 (non-group) message of a contact read locally. Mirrors
+ *  markThreadRead but scoped to the contact's direct threads. */
+export function markContactRead(accountId: string, contactId: string): number {
+  const res = db
+    .prepare(
+      `UPDATE messages SET seen = 1
+        WHERE account_id = ? AND seen = 0
+          AND thread_id IN (
+            SELECT id FROM threads
+             WHERE account_id = ? AND contact_id = ? AND is_group = 0)`,
+    )
+    .run(accountId, accountId, contactId);
+  return res.changes;
+}
+
+/** Mark a contact's 1:1 chat UNREAD: clear \Seen on its single latest incoming
+ *  message (across the contact's non-group threads). Returns that message (for
+ *  IMAP mirroring) or null. */
+export function markContactUnread(accountId: string, contactId: string): MessageRow | null {
+  const row = db
+    .prepare(
+      `SELECT m.* FROM messages m JOIN threads t ON t.id = m.thread_id
+        WHERE m.account_id = ? AND m.contact_id = ? AND t.is_group = 0 AND m.direction = 'in'
+        ORDER BY m.date DESC LIMIT 1`,
+    )
+    .get(accountId, contactId) as MessageRow | undefined;
+  if (!row) return null;
+  db.prepare(`UPDATE messages SET seen = 0 WHERE id = ?`).run(row.id);
+  return row;
 }
 
 // ── Reconciliation (refresh flags / drop expunged messages) ─────────────────

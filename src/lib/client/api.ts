@@ -4,6 +4,8 @@ import type {
   AdminAccountDTO,
   AdminOverviewDTO,
   ContactDTO,
+  FolderMessageBodyDTO,
+  FolderMessageDTO,
   GroupThreadDTO,
   LinkPreviewDTO,
   MediaItemDTO,
@@ -223,6 +225,33 @@ export const api = {
   // The starred (\Flagged) messages collection.
   starred: () => req<{ starred: SearchResultDTO[] }>("/api/starred"),
 
+  // A live, read-only listing of a raw mail folder (Spam / Trash) from the server.
+  // `supported:false` → the account exposes no such folder. Allows the longer
+  // IMAP budget since it opens a fresh connection.
+  folder: (kind: "spam" | "trash") =>
+    req<{ supported: boolean; messages: FolderMessageDTO[] }>(
+      `/api/folders/${kind}`,
+      undefined,
+      60_000,
+    ),
+
+  // Act on one folder message by UID: "inbox" (un-junk / restore) or "delete"
+  // (Spam → Trash; Trash → permanent). A live IMAP move, so the longer budget.
+  folderAction: (kind: "spam" | "trash", uid: number, action: "inbox" | "delete") =>
+    req<{ ok: true }>(
+      `/api/folders/${kind}`,
+      { method: "POST", body: JSON.stringify({ uid, action }) },
+      60_000,
+    ),
+
+  // Read one folder message's full (server-sanitized) body, live from the server.
+  folderMessage: (kind: "spam" | "trash", uid: number) =>
+    req<{ message: FolderMessageBodyDTO | null }>(
+      `/api/folders/${kind}/${uid}`,
+      undefined,
+      60_000,
+    ),
+
   // Open (creating on first use) the "Saved Messages" chat with yourself — the
   // contact whose address is your own. Returns its contact id to navigate into
   // its topic list.
@@ -271,6 +300,8 @@ export const api = {
       pinned?: boolean;
       muted?: boolean;
       archived?: boolean;
+      // Mark the whole 1:1 chat read (true) / unread (false) — mirrors \Seen.
+      seen?: boolean;
       snoozedUntil?: number | null;
       // A user-chosen alias; "" or null clears it (back to the real name).
       customName?: string | null;
@@ -286,7 +317,15 @@ export const api = {
   // notifications) and archive (hide from the list) — all local, nothing sent.
   threadState: (
     threadId: string,
-    patch: { customName?: string | null; muted?: boolean; archived?: boolean },
+    patch: {
+      customName?: string | null;
+      muted?: boolean;
+      archived?: boolean;
+      // Mark the topic/group read (true) / unread (false) — mirrors \Seen.
+      seen?: boolean;
+      // Replace the thread's silent members (auto-Bcc'd on every send). [] clears.
+      silentBcc?: { address: string; name: string | null }[] | null;
+    },
   ) =>
     req<{ ok: true }>(`/api/threads/${threadId}/state`, {
       method: "POST",

@@ -7,7 +7,7 @@ import { simpleParser } from "mailparser";
 import type { AccountRow, AttachmentMeta, MessageRow } from "../db/types";
 import { connectForAccount, pickSyncMailboxes } from "./client";
 import { isGmail } from "./providers";
-import { classifySender, parseHeaderBlock } from "../mail/classify";
+import { classifySender, parseHeaderBlock, type SenderType } from "../mail/classify";
 import { parseIcs } from "../mail/ical";
 import { withAccountLock } from "./lock";
 import {
@@ -42,6 +42,11 @@ import {
   getThreadByKey,
   getThreadByGmThrid,
   getUnseenThreadMessages,
+  getUnseenContactMessages,
+  listThreadsByContact,
+  markThreadUnread,
+  markContactRead,
+  markContactUnread,
   insertAttachment,
   insertMessageEnvelope,
   setThreadSenderType,
@@ -62,7 +67,7 @@ import {
   upsertThread,
 } from "../db/queries";
 import { makeSnippet, normalizeEmail, normalizeSubject } from "../utils";
-import { htmlReferencesCid, htmlToText } from "../mail/html";
+import { htmlReferencesCid, htmlToText, sanitizeEmailHtml } from "../mail/html";
 
 const INITIAL_BATCH = 250; // most-recent messages pulled on first login
 const NEW_FETCH_CAP = 500; // safety cap when catching up on new mail
@@ -700,6 +705,122 @@ export async function setMessageFlag(
   }
 }
 
+/**
+ * Best-effort mirror of \Seen changes to IMAP, grouped by mailbox. Never throws:
+ * the local cache is already authoritative for the UI, so a divergence (offline,
+ * a transient error) is simply healed by the next reconcile.
+ */
+async function propagateSeen(
+  account: AccountRow,
+  adds: { mailbox: string; uid: number }[],
+  removes: { mailbox: string; uid: number }[],
+): Promise<void> {
+  if (adds.length === 0 && removes.length === 0) return;
+  try {
+    await withAccountLock(account.id, async () => {
+      const client = await connectForAccount(account);
+      try {
+        const mailboxes = new Set<string>();
+        for (const a of adds) mailboxes.add(a.mailbox);
+        for (const r of removes) mailboxes.add(r.mailbox);
+        for (const mailbox of mailboxes) {
+          const lock = await client.getMailboxLock(mailbox);
+          try {
+            const addUids = adds.filter((x) => x.mailbox === mailbox).map((x) => x.uid);
+            const remUids = removes.filter((x) => x.mailbox === mailbox).map((x) => x.uid);
+            if (addUids.length)
+              await client.messageFlagsAdd(addUids, ["\\Seen"], { uid: true }).catch(() => {});
+            if (remUids.length)
+              await client.messageFlagsRemove(remUids, ["\\Seen"], { uid: true }).catch(() => {});
+          } finally {
+            lock.release();
+          }
+        }
+      } finally {
+        await client.logout().catch(() => {});
+      }
+    });
+  } catch {
+    // Non-fatal: local state already reflects the change; next reconcile heals.
+  }
+}
+
+/**
+ * Mark a thread (topic or group) read/unread and mirror \Seen to IMAP.
+ *  - read=true: clear every unseen message (add \Seen on the server).
+ *  - read=false ("mark as unread"): clear \Seen on just the latest INCOMING
+ *    message — one faithful reminder dot, never an invented count.
+ */
+export async function setThreadSeen(
+  account: AccountRow,
+  threadId: string,
+  read: boolean,
+): Promise<void> {
+  if (!getThread(account.id, threadId)) throw new Error("שרשור לא נמצא");
+
+  const adds: { mailbox: string; uid: number }[] = [];
+  const removes: { mailbox: string; uid: number }[] = [];
+
+  if (read) {
+    const unseen = getUnseenThreadMessages(account.id, threadId);
+    for (const m of unseen) adds.push({ mailbox: m.mailbox, uid: m.imap_uid });
+    transaction(() => {
+      markThreadRead(account.id, threadId);
+      recomputeThread(threadId);
+      const t = getThread(account.id, threadId);
+      if (t) recomputeContact(t.contact_id);
+    });
+  } else {
+    const target = markThreadUnread(account.id, threadId);
+    if (target && target.imap_uid > 0) {
+      removes.push({ mailbox: target.mailbox, uid: target.imap_uid });
+    }
+    transaction(() => {
+      recomputeThread(threadId);
+      const t = getThread(account.id, threadId);
+      if (t) recomputeContact(t.contact_id);
+    });
+  }
+
+  await propagateSeen(account, adds, removes);
+}
+
+/**
+ * Mark a contact's 1:1 chat read/unread (every direct topic), mirroring \Seen to
+ * IMAP. Same single-dot semantics for "unread" as setThreadSeen, but scoped to
+ * the latest incoming message across the contact's non-group threads.
+ */
+export async function setContactSeen(
+  account: AccountRow,
+  contactId: string,
+  read: boolean,
+): Promise<void> {
+  const adds: { mailbox: string; uid: number }[] = [];
+  const removes: { mailbox: string; uid: number }[] = [];
+
+  if (read) {
+    const unseen = getUnseenContactMessages(account.id, contactId);
+    for (const m of unseen) adds.push({ mailbox: m.mailbox, uid: m.imap_uid });
+    const threads = listThreadsByContact(account.id, contactId);
+    transaction(() => {
+      markContactRead(account.id, contactId);
+      for (const t of threads) recomputeThread(t.id);
+      recomputeContact(contactId);
+    });
+  } else {
+    const target = markContactUnread(account.id, contactId);
+    if (target && target.imap_uid > 0) {
+      removes.push({ mailbox: target.mailbox, uid: target.imap_uid });
+    }
+    transaction(() => {
+      if (target) recomputeThread(target.thread_id);
+      recomputeContact(contactId);
+    });
+  }
+
+  await propagateSeen(account, adds, removes);
+}
+
 // Where "delete for me" sends a message: the mailbox's Trash, found by IMAP
 // special-use (\Trash) with name-based fallbacks (Gmail's "[Gmail]/Trash", etc).
 async function findTrashMailbox(client: ImapFlow): Promise<string | null> {
@@ -707,6 +828,249 @@ async function findTrashMailbox(client: ImapFlow): Promise<string | null> {
   const special = list.find((m) => m.specialUse === "\\Trash")?.path;
   if (special) return special;
   return list.find((m) => /trash|bin|deleted/i.test(m.path))?.path ?? null;
+}
+
+// The Spam/Junk mailbox, by IMAP special-use (\Junk) with name fallbacks
+// (Gmail's "[Gmail]/Spam", generic "Junk"/"Bulk Mail").
+async function findJunkMailbox(client: ImapFlow): Promise<string | null> {
+  const list = await client.list();
+  const special = list.find((m) => m.specialUse === "\\Junk")?.path;
+  if (special) return special;
+  return list.find((m) => /junk|spam|bulk/i.test(m.path))?.path ?? null;
+}
+
+export interface FolderMessageItem {
+  uid: number;
+  subject: string | null;
+  fromName: string | null;
+  fromEmail: string | null;
+  date: number;
+  seen: boolean;
+  senderType: SenderType;
+}
+
+/**
+ * A live, read-only glimpse into a raw mail folder (Spam / Trash): fetch the most
+ * recent `max` envelopes straight from the server, newest first. Deliberately NOT
+ * cached or threaded — these aren't conversations, just the real folder contents
+ * (the fidelity LAW: show the actual mailbox). `supported:false` means the server
+ * exposes no such folder, so the UI can say so rather than imply "empty".
+ */
+export async function listFolderMessages(
+  account: AccountRow,
+  kind: "spam" | "trash",
+  max = 60,
+): Promise<{ supported: boolean; messages: FolderMessageItem[] }> {
+  return withAccountLock(account.id, async () => {
+    let client: ImapFlow | undefined;
+    try {
+      client = await connectForAccount(account);
+      const mailbox =
+        kind === "trash" ? await findTrashMailbox(client) : await findJunkMailbox(client);
+      if (!mailbox) return { supported: false, messages: [] };
+      const lock = await client.getMailboxLock(mailbox);
+      try {
+        const mb = client.mailbox;
+        if (!mb || mb.exists === 0) return { supported: true, messages: [] };
+        const start = Math.max(1, mb.exists - max + 1);
+        const items: FolderMessageItem[] = [];
+        for await (const msg of client.fetch(
+          `${start}:${mb.exists}`,
+          {
+            uid: true,
+            envelope: true,
+            flags: true,
+            internalDate: true,
+            // The same signals the inbox classifier uses, so the folder's tabs
+            // (people / channels / bots) read identically to the main list.
+            headers: ["list-id", "list-unsubscribe", "auto-submitted", "precedence"],
+          },
+          { uid: false },
+        )) {
+          const env = msg.envelope;
+          const from = toAddrs(env?.from)[0] ?? null;
+          const flags = msg.flags ?? new Set<string>();
+          const fromEmail = from?.address ? normalizeEmail(from.address) : null;
+          const hdrs = parseHeaderBlock(msg.headers as Buffer | undefined);
+          items.push({
+            uid: msg.uid,
+            subject: env?.subject ?? null,
+            fromName: from?.name ?? null,
+            fromEmail,
+            date: new Date(env?.date ?? msg.internalDate ?? Date.now()).getTime(),
+            seen: flags.has("\\Seen"),
+            senderType: classifySender({
+              fromEmail,
+              listId: hdrs.get("list-id") ?? null,
+              listUnsubscribe: hdrs.get("list-unsubscribe") ?? null,
+              autoSubmitted: hdrs.get("auto-submitted") ?? null,
+              precedence: hdrs.get("precedence") ?? null,
+            }),
+          });
+        }
+        items.sort((a, b) => b.date - a.date);
+        return { supported: true, messages: items };
+      } finally {
+        lock.release();
+      }
+    } finally {
+      if (client) await client.logout().catch(() => {});
+    }
+  });
+}
+
+export interface FolderMessageBody {
+  uid: number;
+  subject: string | null;
+  fromName: string | null;
+  fromEmail: string | null;
+  to: Addr[];
+  date: number;
+  html: string | null;
+  // The full original HTML sanitized in fidelity mode — for the "show original"
+  // sandboxed-iframe view (the designer's real layout).
+  sourceHtml: string | null;
+  text: string | null;
+}
+
+/**
+ * Read one message in a raw folder (Spam / Trash) by UID: fetch its full source
+ * live, parse it, and return a safe-to-render body (HTML server-sanitized with
+ * remote images held back — important for spam tracking pixels). Not cached; this
+ * is a read-only peek, so attachments / cid-images aren't resolved.
+ */
+export async function readFolderMessage(
+  account: AccountRow,
+  kind: "spam" | "trash",
+  uid: number,
+): Promise<FolderMessageBody | null> {
+  return withAccountLock(account.id, async () => {
+    let client: ImapFlow | undefined;
+    try {
+      client = await connectForAccount(account);
+      const mailbox =
+        kind === "trash" ? await findTrashMailbox(client) : await findJunkMailbox(client);
+      if (!mailbox) return null;
+      const lock = await client.getMailboxLock(mailbox);
+      try {
+        const full = await client.fetchOne(
+          String(uid),
+          { uid: true, envelope: true, source: true, internalDate: true },
+          { uid: true },
+        );
+        if (!full || !full.source) return null;
+        const parsed = await simpleParser(full.source);
+        const env = full.envelope;
+        const from = toAddrs(env?.from)[0] ?? null;
+        const rawHtml = typeof parsed.html === "string" ? parsed.html : null;
+        const text = parsed.text ?? (rawHtml ? htmlToText(rawHtml) : "");
+        const html = rawHtml ? sanitizeEmailHtml(rawHtml, { blockRemoteImages: true }) || null : null;
+        const sourceHtml = rawHtml
+          ? sanitizeEmailHtml(rawHtml, { blockRemoteImages: true, fidelity: true }) || null
+          : null;
+        return {
+          uid,
+          subject: env?.subject ?? parsed.subject ?? null,
+          fromName: from?.name ?? null,
+          fromEmail: from?.address ? normalizeEmail(from.address) : null,
+          to: toAddrs(env?.to),
+          date: new Date(env?.date ?? full.internalDate ?? Date.now()).getTime(),
+          html,
+          sourceHtml,
+          text: text || null,
+        };
+      } finally {
+        lock.release();
+      }
+    } finally {
+      if (client) await client.logout().catch(() => {});
+    }
+  });
+}
+
+/**
+ * Act on a single message in a raw folder (Spam / Trash) by UID — faithful IMAP
+ * moves, never a fake:
+ *  - "inbox": move it into the real Inbox (un-junk / restore). The next sync picks
+ *    it up as a normal conversation.
+ *  - "delete": from Spam → move to Trash (still recoverable); from Trash → a hard
+ *    \Deleted + expunge (gone for good).
+ */
+export async function actOnFolderMessage(
+  account: AccountRow,
+  kind: "spam" | "trash",
+  uid: number,
+  action: "inbox" | "delete",
+): Promise<void> {
+  return withAccountLock(account.id, async () => {
+    let client: ImapFlow | undefined;
+    try {
+      client = await connectForAccount(account);
+      const mailbox =
+        kind === "trash" ? await findTrashMailbox(client) : await findJunkMailbox(client);
+      if (!mailbox) throw new Error("התיקייה לא נמצאה בשרת");
+      // Resolve the Trash destination BEFORE taking the source lock (LIST needs no
+      // open mailbox, and some servers dislike LIST while a mailbox is selected).
+      const trash = action === "delete" && kind === "spam" ? await findTrashMailbox(client) : null;
+      const lock = await client.getMailboxLock(mailbox);
+      try {
+        const seq = String(uid);
+        if (action === "inbox") {
+          await client.messageMove(seq, "INBOX", { uid: true });
+        } else if (kind === "spam" && trash && trash !== mailbox) {
+          await client.messageMove(seq, trash, { uid: true });
+        } else {
+          await client.messageDelete(seq, { uid: true });
+        }
+      } finally {
+        lock.release();
+      }
+    } finally {
+      if (client) await client.logout().catch(() => {});
+    }
+  });
+}
+
+/**
+ * Locate live server copies by RFC Message-ID — for the delete path when our
+ * cached row is a not-yet-adopted local mirror (imap_uid 0). The real copy of a
+ * message you sent still sits in Sent / All-Mail, so we HEADER-search the sync
+ * mailboxes for its Message-ID and report where it lives, so it too can be moved
+ * to Trash (otherwise "my own deleted messages" never reach the real Trash).
+ * Best-effort: a server that rejects HEADER search simply yields no hit.
+ */
+async function locateServerCopies(
+  client: ImapFlow,
+  account: AccountRow,
+  messageIds: (string | null)[],
+): Promise<Map<string, { mailbox: string; uid: number }>> {
+  const found = new Map<string, { mailbox: string; uid: number }>();
+  const wanted = [...new Set(messageIds.filter((m): m is string => !!m))];
+  if (wanted.length === 0) return found;
+  const mailboxes = await pickSyncMailboxes(client, account.imap_host);
+  for (const mailbox of mailboxes) {
+    if (found.size === wanted.length) break;
+    let lock: Awaited<ReturnType<typeof client.getMailboxLock>>;
+    try {
+      lock = await client.getMailboxLock(mailbox);
+    } catch {
+      continue; // mailbox vanished / can't open — try the next
+    }
+    try {
+      for (const mid of wanted) {
+        if (found.has(mid)) continue;
+        const res = await client
+          .search({ header: { "message-id": mid } }, { uid: true })
+          .catch(() => false as const);
+        const uids = Array.isArray(res) ? res : [];
+        // Newest match (highest uid) is the canonical copy in this mailbox.
+        if (uids.length) found.set(mid, { mailbox, uid: uids[uids.length - 1] });
+      }
+    } finally {
+      lock.release();
+    }
+  }
+  return found;
 }
 
 /**
@@ -723,21 +1087,30 @@ export async function deleteMessage(account: AccountRow, messageId: string): Pro
   const msg = getMessage(account.id, messageId);
   if (!msg) throw new Error("הודעה לא נמצאה");
 
-  if (msg.imap_uid > 0) {
+  // Either we already know the server UID, or (for a not-yet-adopted local mirror)
+  // we have a Message-ID to find the real copy by — so own sent mail reaches Trash.
+  if (msg.imap_uid > 0 || msg.message_id) {
     await withAccountLock(account.id, async () => {
       const client = await connectForAccount(account);
       try {
         const trash = await findTrashMailbox(client);
-        const lock = await client.getMailboxLock(msg.mailbox);
-        try {
-          const uid = String(msg.imap_uid);
-          if (trash && trash !== msg.mailbox) {
-            await client.messageMove(uid, trash, { uid: true });
-          } else {
-            await client.messageDelete(uid, { uid: true });
+        let target: { mailbox: string; uid: number } | null =
+          msg.imap_uid > 0 ? { mailbox: msg.mailbox, uid: msg.imap_uid } : null;
+        if (!target && msg.message_id) {
+          target = (await locateServerCopies(client, account, [msg.message_id])).get(msg.message_id) ?? null;
+        }
+        if (target) {
+          const lock = await client.getMailboxLock(target.mailbox);
+          try {
+            const uid = String(target.uid);
+            if (trash && trash !== target.mailbox) {
+              await client.messageMove(uid, trash, { uid: true });
+            } else {
+              await client.messageDelete(uid, { uid: true });
+            }
+          } finally {
+            lock.release();
           }
-        } finally {
-          lock.release();
         }
       } finally {
         await client.logout().catch(() => {});
@@ -763,17 +1136,31 @@ export async function deleteMessage(account: AccountRow, messageId: string): Pro
  */
 async function moveStubsToTrash(account: AccountRow, stubs: DeletableMessage[]): Promise<void> {
   const byMailbox = new Map<string, number[]>();
+  // Local mirrors (uid 0) have no known server UID yet — collect their Message-IDs
+  // so we can find the real Sent/All-Mail copies and trash those too.
+  const unadopted: (string | null)[] = [];
   for (const s of stubs) {
-    if (s.imap_uid <= 0) continue; // locally-mirrored sent copy — nothing on the server
+    if (s.imap_uid <= 0) {
+      unadopted.push(s.message_id);
+      continue;
+    }
     const arr = byMailbox.get(s.mailbox) ?? [];
     arr.push(s.imap_uid);
     byMailbox.set(s.mailbox, arr);
   }
-  if (byMailbox.size === 0) return;
+  if (byMailbox.size === 0 && unadopted.every((m) => !m)) return;
   await withAccountLock(account.id, async () => {
     const client = await connectForAccount(account);
     try {
       const trash = await findTrashMailbox(client);
+      // Fold any not-yet-adopted local mirrors into the move set by locating their
+      // real server copies via Message-ID (Sent / All-Mail — never Trash).
+      const located = await locateServerCopies(client, account, unadopted);
+      for (const { mailbox, uid } of located.values()) {
+        const arr = byMailbox.get(mailbox) ?? [];
+        arr.push(uid);
+        byMailbox.set(mailbox, arr);
+      }
       for (const [mailbox, uids] of byMailbox) {
         const lock = await client.getMailboxLock(mailbox);
         try {

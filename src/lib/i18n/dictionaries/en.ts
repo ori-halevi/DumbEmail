@@ -146,6 +146,23 @@ export const en = {
   "archive.empty": "No archived conversations",
   "archive.unarchive": "Restore",
 
+  // ── folder drawer (pull down from the top of the chat list) ──
+  "folders.starred": "Starred",
+  "folders.spam": "Spam",
+  "folders.trash": "Trash",
+  "folders.spamEmpty": "No spam",
+  "folders.trashEmpty": "Trash is empty",
+  "folders.unsupported": "This account has no such folder",
+  "folders.loadError": "Couldn't load this folder",
+  "folders.moveToInbox": "Move to inbox",
+  "folders.notSpam": "Not spam — move to inbox",
+  "folders.delete": "Move to trash",
+  "folders.deleteForever": "Delete permanently",
+  "folders.purgeTitle": "Delete permanently?",
+  "folders.purgeBody": "This message will be removed from the server for good and can't be recovered.",
+  "folders.actionFailed": "Action failed",
+  "folders.noBody": "Nothing to show",
+
   // ── time (date separators / list stamps) ──
   "time.today": "Today",
   "time.yesterday": "Yesterday",
@@ -215,6 +232,8 @@ export const en = {
   "chats.menu.unpin": "Unpin",
   "chats.menu.mute": "Mute",
   "chats.menu.unmute": "Unmute",
+  "chats.menu.markRead": "Mark as read",
+  "chats.menu.markUnread": "Mark as unread",
   "chats.menu.snooze": "Snooze…",
   "chats.menu.unsnooze": "Cancel snooze",
   "chats.menu.archive": "Archive",
@@ -235,6 +254,12 @@ export const en = {
   "delete.topicsTitle": "Delete {count} topics?",
   "delete.topicsBody":
     "These conversations are removed from the app and moved to your Trash. The other side keeps their copy.",
+  "delete.contactsTitle": "Delete {count} chats?",
+  "delete.contactsBody":
+    "Every topic in these chats is removed from the app and moved to your Trash. The other side keeps their copy.",
+  "delete.groupsTitle": "Delete {count} groups?",
+  "delete.groupsBody":
+    "These group conversations are removed from the app and moved to your Trash. Everyone else keeps their copy.",
   "delete.cta": "Delete for me",
   "delete.failed": "Delete failed",
   "threads.selectTopics": "Select topics",
@@ -271,6 +296,12 @@ export const en = {
   "savedMessages.title": "Saved Messages",
   "savedMessages.subtitle": "Messages to yourself",
   "savedMessages.empty": "No saved messages yet. Send yourself a note, link, or file.",
+
+  // ── desktop multi-pane shell ──
+  "desktop.allChats": "All chats",
+  "desktop.pickContact": "Pick a conversation to get started",
+  "desktop.pickTopic": "Select a topic to read",
+  "desktop.folders": "Folders",
 
   // ── profile menu (avatar bottom-sheet) ──
   "profile.title": "My profile",
@@ -489,6 +520,7 @@ export const en = {
   // attachments / composer
   "chat.removeFile": "Remove file",
   "chat.attachFile": "Attach file",
+  "chat.dropToAttach": "Drop files to attach",
   "chat.message": "Message",
   // composer toolbar
   "chat.fmt.bold": "Bold",
@@ -564,6 +596,8 @@ export const en = {
   // selection bar
   "chat.cancelSelection": "Cancel selection",
   "chat.selectedCount": "{count} selected",
+  "chat.select": "Select",
+  "chat.more": "More",
   "chat.copy": "Copy",
   "chat.forward": "Forward",
   "chat.delete": "Delete",
@@ -598,6 +632,21 @@ export const en = {
   "chat.addRecipientTitle": "Add a recipient to the conversation",
   "chat.addRecipientHint":
     "Pick a contact, or type any email address. The new recipient is added to the conversation and receives the history.",
+  // silent members (auto-Bcc on every send)
+  "chat.silent.add": "Add a silent member",
+  "chat.silent.manage": "Silent members ({count})",
+  "chat.silent.addTitle": "Add a silent member",
+  "chat.silent.addHint":
+    "They'll be blind-copied (Bcc) on every message you send here — invisible to everyone else on the conversation.",
+  "chat.silent.warning":
+    "They receive only your messages, not the others' replies. If they reply to all, they reveal themselves.",
+  "chat.silent.indicator": "{count} silent — they get only your messages",
+  "chat.silent.modeVisible": "Visible",
+  "chat.silent.modeSilent": "Silent (Bcc)",
+  "chat.silent.manageTitle": "Silent members",
+  "chat.silent.manageHint":
+    "Auto-blind-copied on every message you send here. They see only your messages, never the others' replies.",
+  "chat.silent.remove": "Remove",
   "chat.yourOwnAddress": "That's your own address",
   "chat.addEmail": "Add {email}",
   "chat.noMoreContacts": "No more contacts to add",

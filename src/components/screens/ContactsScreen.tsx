@@ -4,10 +4,11 @@ import { useCallbackRef } from "@/components/util/useCallbackRef";
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Search, Loader2, Mail, History, AlertCircle, MessageSquare, MessagesSquare, MessageSquarePlus, Megaphone, Bot, MoreVertical, Pin, BellOff, Archive, ArchiveRestore, Clock, X, MailX, Bookmark, Star, Users, Pencil, UserPlus, Send, ChevronRight, Trash2 } from "lucide-react";
+import { RefreshCw, Search, Loader2, Mail, MailOpen, History, AlertCircle, MessageSquare, MessagesSquare, MessageSquarePlus, Megaphone, Bot, MoreVertical, Pin, Bell, BellOff, Archive, ArchiveRestore, Clock, X, Check, MailX, Bookmark, Star, Users, Pencil, UserPlus, Send, ChevronRight, Trash2, FolderClosed } from "lucide-react";
 import { api } from "@/lib/client/api";
-import type { ContactDTO, GroupThreadDTO, SearchResultDTO } from "@/lib/api/dto";
+import type { ContactDTO, FolderMessageBodyDTO, FolderMessageDTO, GroupThreadDTO, SearchResultDTO } from "@/lib/api/dto";
 import { Avatar } from "@/components/Avatar";
+import { HtmlBody } from "@/components/email/HtmlBody";
 import { Header } from "@/components/Header";
 import { ProfileSheet } from "@/components/ProfileSheet";
 import { RenameSheet } from "@/components/RenameSheet";
@@ -19,6 +20,8 @@ import { useLongPress } from "@/components/util/useLongPress";
 import { useBackClose, useExitConfirm } from "@/components/util/useBackClose";
 import { useKeyboardViewport } from "@/components/util/useKeyboardViewport";
 import { usePullToReveal } from "@/components/util/usePullToReveal";
+import { useHasFinePointer } from "@/components/util/useIsDesktop";
+import { ContextMenu, type ContextMenuItem } from "@/components/ui/ContextMenu";
 import { usePrefs, useT } from "@/components/prefs/PrefsProvider";
 import { signatureToAppend, styledBodyHtml, dirFor } from "@/lib/prefs/prefs";
 import type { TFunction } from "@/lib/i18n";
@@ -40,16 +43,26 @@ const TABS = [
 
 type TabKey = (typeof TABS)[number]["key"];
 
+// Heights for the pull-to-reveal stack at the top of the chat list: the folder
+// drawer (Archive / Starred / Spam / Trash) and the sync spinner strip that the
+// second-detent pull (past the open drawer) holds open while a sync runs.
+const DRAWER_H = 74;
+const SYNC_STRIP_H = 44;
+
 export function ContactsScreen({
   accountEmail,
   displayName,
   isAdmin,
   lastSyncAt,
+  paneMode = false,
 }: {
   accountEmail: string;
   displayName: string | null;
   isAdmin: boolean;
   lastSyncAt: number | null;
+  // When rendered as the full-list pane of the desktop shell, fill the pane
+  // instead of centering as a phone-width column. Mobile leaves this false.
+  paneMode?: boolean;
 }) {
   const router = useRouter();
   const { prefs, locale, t } = usePrefs();
@@ -57,6 +70,10 @@ export function ContactsScreen({
   const [groups, setGroups] = useState<GroupThreadDTO[]>([]);
   const [search, setSearch] = useState("");
   const [tab, setTab] = useState<TabKey>("all");
+  // The horizontally-scrollable tab row. Whenever the active tab changes — by tap
+  // or by swiping the list sideways — we scroll the row so the selected pill stays
+  // fully visible (Telegram-style), centering it when there's room.
+  const tabRowRef = useRef<HTMLDivElement>(null);
   // "Saved Messages" is the chat with yourself — the contact whose address is your
   // own. We surface it as a dedicated pinned row (below Archive) and keep it out of
   // the normal list, so it never appears twice.
@@ -83,6 +100,18 @@ export function ContactsScreen({
       /* storage unavailable (private mode) — tab just won't persist */
     }
   }
+
+  // Keep the active tab on screen: when the tab changes — by tap or by swiping the
+  // list sideways — center the selected pill in the row. inline:"center" is
+  // RTL-correct (we render Hebrew right-to-left); block:"nearest" leaves the page's
+  // vertical scroll untouched since the row is always visible.
+  useEffect(() => {
+    const row = tabRowRef.current;
+    if (!row) return;
+    const i = TABS.findIndex((tb) => tb.key === tab);
+    const pill = row.children[i] as HTMLElement | undefined;
+    pill?.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "center" });
+  }, [tab]);
   const [menuContact, setMenuContact] = useState<ContactDTO | null>(null);
   // The contact whose custom name (alias) is being edited (null = sheet closed).
   const [renameContact, setRenameContact] = useState<ContactDTO | null>(null);
@@ -95,8 +124,64 @@ export function ContactsScreen({
   const [deleteContactTarget, setDeleteContactTarget] = useState<ContactDTO | null>(null);
   const [deleteGroupTarget, setDeleteGroupTarget] = useState<GroupThreadDTO | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
+
+  // Telegram-style multi-select over the chat list: long-press a row to enter,
+  // tap to add/remove, then act on the whole selection (mark read/unread, mute,
+  // archive, delete). Scoped to ONE kind at a time — groups on the Groups tab,
+  // contacts on every other tab — so a bulk action always has a single API to
+  // call. The selection is cleared whenever the tab or the search changes.
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  const selectKind: "group" | "contact" = tab === "group" ? "group" : "contact";
+  const enterSelect = (id: string) => {
+    setSelectMode(true);
+    setSelectedIds(new Set([id]));
+  };
+  const toggleSelect = (id: string) =>
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      if (next.size === 0) setSelectMode(false);
+      return next;
+    });
+  const exitSelect = () => {
+    setSelectMode(false);
+    setSelectedIds(new Set());
+  };
+  // Leaving the current bucket (tab switch or a search) drops the selection — its
+  // ids belong to the list we're leaving, so carrying them over would be wrong.
+  useEffect(() => {
+    setSelectMode(false);
+    setSelectedIds(new Set());
+  }, [tab, search]);
   const [showStarred, setShowStarred] = useState(false);
+  const [showSpam, setShowSpam] = useState(false);
+  const [showTrash, setShowTrash] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
+  // Desktop folders affordance: a mouse can't pull-to-reveal the folder drawer, so
+  // a button in the header opens the same folders as a menu. `finePointer` shows it
+  // only for mouse/trackpad; touch keeps the pull gesture.
+  const finePointer = useHasFinePointer();
+  const [foldersMenuOpen, setFoldersMenuOpen] = useState(false);
+  const foldersBtnRef = useRef<HTMLButtonElement>(null);
+  // Desktop: Ctrl/Cmd+K jumps to the search box (standard chat-app shortcut).
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && (e.key === "k" || e.key === "K")) {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  // A sync kicked off by pulling past the open folder drawer (the second detent).
+  // Drives the held spinner strip under the tabs until the sync settles.
+  const [pullSync, setPullSync] = useState(false);
   // New-conversation flow: a FAB → a tiny menu → the compose overlay. "direct"
   // opens a 1:1 (with a new or existing contact); "group" starts a group chat.
   const [compose, setCompose] = useState<null | "menu" | "direct" | "group">(null);
@@ -133,9 +218,22 @@ export function ContactsScreen({
   // the plain inbox — never an exit from the app while a search is on screen.
   useBackClose(() => setSearch(""), search.length > 0);
 
-  // At the root inbox, leaving the app takes two Back presses: the first shows a
-  // hint, a second (within a couple seconds) actually exits.
-  const exitPrompting = useExitConfirm();
+  // While multi-selecting, Back leaves selection mode before it would exit the
+  // inbox — mirroring the ✕ in the selection bar (same as ThreadsScreen).
+  useBackClose(exitSelect, selectMode);
+
+  // On any tab other than "all", Back first returns to "all" (the home bucket) —
+  // only from "all" does it head for the exit. So you can never leave the app
+  // straight from a filtered tab; Back walks you back to the default view first.
+  // Registered below the overlay/search/select guards (so those still close
+  // first) and above the exit-confirm, so it sits just before "leave the app".
+  useBackClose(() => selectTab("all"), tab !== "all");
+
+  // At the root inbox on the "all" tab, leaving the app takes two Back presses:
+  // the first shows a hint, a second (within a couple seconds) actually exits.
+  // On desktop the inbox is just the leading pane of the shell, so the browser's
+  // own Back must stay native (no exit-confirm hijack) — disable it in paneMode.
+  const exitPrompting = useExitConfirm(2000, !paneMode);
 
   // Swipe between tabs (Telegram-style): drag the list sideways to step through
   // the tab row. Direction-aware — in RTL the tabs read right-to-left, so a
@@ -163,7 +261,7 @@ export function ContactsScreen({
   }
 
   function onSwipeStart(e: React.TouchEvent) {
-    if (search || booting) return; // swipe-nav only on the plain, settled list
+    if (search || booting || selectMode) return; // swipe-nav only on the plain, settled list
     const touch = e.touches[0];
     swipeRef.current = { x: touch.clientX, y: touch.clientY, mode: "none" };
   }
@@ -258,6 +356,14 @@ export function ContactsScreen({
     } finally {
       setSyncing(false);
     }
+  });
+
+  // The second-detent gesture: pull past the already-open folder drawer to sync.
+  // The spinner strip stays until the sync settles (success or failure).
+  const firePullSync = useCallbackRef(() => {
+    if (syncing) return;
+    setPullSync(true);
+    Promise.resolve(runSync(t("chats.syncing"), { manual: true })).finally(() => setPullSync(false));
   });
 
   // Background polling: quietly pull new mail while the list is open and visible.
@@ -463,25 +569,27 @@ export function ContactsScreen({
   const archivedCount = archivedContacts.length + archivedGroups.length;
   const [showArchived, setShowArchived] = useState(false);
 
-  // The Archived entry is hidden above the top of the list and revealed ONLY by a
+  // The folder drawer is hidden above the top of the list and revealed ONLY by a
   // deliberate overscroll pull (touch) / trackpad overscroll (wheel) — a plain
-  // scroll-to-top never shows it.
-  const ARCHIVE_H = 64;
+  // scroll-to-top never shows it. Pull past the open drawer (second detent) → sync.
   const {
-    reveal: archiveReveal,
-    snapping: archiveSnapping,
+    reveal: drawerReveal,
+    snapping: drawerSnapping,
     collapse: collapseArchive,
+    over: drawerOver,
+    overArmed: syncArmed,
   } = usePullToReveal({
     scrollRef: listRef,
-    height: ARCHIVE_H,
-    enabled: !booting && !search.trim() && archivedCount > 0,
+    height: DRAWER_H,
+    enabled: !booting && !search.trim(),
+    overpull: { max: 64, threshold: 44, onFire: () => firePullSync() },
   });
-  // Re-collapse on every navigation-ish change (switching tabs, opening/closing
-  // the Archived overlay) so a revealed entry never lingers — a tab switch hides
-  // it again unless you pull it down in that tab too.
+  // Re-collapse when switching tabs (a revealed drawer shouldn't bleed across
+  // tabs). Opening a folder overlay deliberately does NOT collapse it — returning
+  // back leaves the drawer exactly as we left it: open.
   useEffect(() => {
     collapseArchive();
-  }, [tab, showArchived, collapseArchive]);
+  }, [tab, collapseArchive]);
   // …and whenever the app/tab regains focus (returning from a chat or another app
   // shouldn't leave it hanging open).
   useEffect(() => {
@@ -549,6 +657,7 @@ export function ContactsScreen({
       pinned?: boolean;
       muted?: boolean;
       archived?: boolean;
+      seen?: boolean;
       snoozedUntil?: number | null;
       customName?: string | null;
     },
@@ -566,6 +675,9 @@ export function ContactsScreen({
               // Archive moves it out of the Inbox (and back) — flip inInbox too so
               // the row jumps to/from the Archived area at once (reload reconciles).
               inInbox: patch.archived !== undefined ? !patch.archived : c.inInbox,
+              // Read clears the badge; unread leaves one reminder dot (count = 1).
+              unreadCount:
+                patch.seen !== undefined ? (patch.seen ? 0 : 1) : c.unreadCount,
               snoozedUntil:
                 patch.snoozedUntil !== undefined ? patch.snoozedUntil : c.snoozedUntil,
               customName:
@@ -596,7 +708,7 @@ export function ContactsScreen({
   // reconcile shape.
   async function applyGroupState(
     threadId: string,
-    patch: { muted?: boolean; archived?: boolean; customName?: string | null },
+    patch: { muted?: boolean; archived?: boolean; seen?: boolean; customName?: string | null },
   ) {
     setMenuGroup(null);
     setGroups((prev) =>
@@ -608,6 +720,9 @@ export function ContactsScreen({
               archived: patch.archived ?? g.archived,
               // Mirror the real Inbox move so the group jumps to/from Archived now.
               inInbox: patch.archived !== undefined ? !patch.archived : g.inInbox,
+              // Read clears the badge; unread leaves one reminder dot (count = 1).
+              unreadCount:
+                patch.seen !== undefined ? (patch.seen ? 0 : 1) : g.unreadCount,
               customName:
                 patch.customName !== undefined ? patch.customName : g.customName,
             }
@@ -628,6 +743,91 @@ export function ContactsScreen({
       } catch {
         /* keep the error note; a later sync reconciles */
       }
+    }
+  }
+
+  // ── Bulk actions over the current multi-selection ───────────────────────────
+  // One code path for both kinds: on the Groups tab the ids are group threadIds
+  // (threadState / deleteThread); everywhere else they're contact ids
+  // (contactState / deleteContact). Optimistic, then reconciled by a reload.
+
+  // Apply a state patch (mark read/unread, mute, archive) to every selected row.
+  async function bulkApply(patch: { muted?: boolean; archived?: boolean; seen?: boolean }) {
+    const ids = [...selectedIds];
+    if (ids.length === 0) return;
+    const isGroup = selectKind === "group";
+    if (isGroup) {
+      setGroups((prev) =>
+        prev.map((g) =>
+          selectedIds.has(g.threadId)
+            ? {
+                ...g,
+                muted: patch.muted ?? g.muted,
+                archived: patch.archived ?? g.archived,
+                inInbox: patch.archived !== undefined ? !patch.archived : g.inInbox,
+                unreadCount: patch.seen !== undefined ? (patch.seen ? 0 : 1) : g.unreadCount,
+              }
+            : g,
+        ),
+      );
+    } else {
+      setContacts((prev) =>
+        prev.map((c) =>
+          selectedIds.has(c.id)
+            ? {
+                ...c,
+                muted: patch.muted ?? c.muted,
+                archived: patch.archived ?? c.archived,
+                inInbox: patch.archived !== undefined ? !patch.archived : c.inInbox,
+                unreadCount: patch.seen !== undefined ? (patch.seen ? 0 : 1) : c.unreadCount,
+              }
+            : c,
+        ),
+      );
+    }
+    exitSelect();
+    const call = isGroup
+      ? (id: string) => api.threadState(id, patch)
+      : (id: string) => api.contactState(id, patch);
+    await Promise.allSettled(ids.map(call));
+    // Reconcile from the server (an archive move / single-dot unread can't be
+    // perfectly predicted locally). A failing reload is non-fatal — a later sync
+    // heals it — so swallow it rather than throw an unhandled rejection.
+    try {
+      await reload();
+    } catch {
+      /* keep the optimistic view; the next sync reconciles */
+    }
+  }
+
+  // Delete every selected chat/group: purge on the server, drop the ones that
+  // succeeded, and report a partial failure honestly.
+  async function bulkDelete() {
+    const ids = [...selectedIds];
+    if (ids.length === 0) return;
+    const isGroup = selectKind === "group";
+    setDeleteBusy(true);
+    const call = isGroup
+      ? (id: string) => api.deleteThread(id)
+      : (id: string) => api.deleteContact(id);
+    const results = await Promise.allSettled(ids.map(call));
+    const purged = new Set<string>();
+    results.forEach((r, i) => {
+      if (r.status === "fulfilled") purged.add(ids[i]);
+    });
+    if (isGroup) {
+      for (const id of purged) dropThread(accountEmail, id);
+      setGroups((prev) => prev.filter((g) => !purged.has(g.threadId)));
+    } else {
+      for (const id of purged) dropContact(accountEmail, id);
+      setContacts((prev) => prev.filter((c) => !purged.has(c.id)));
+    }
+    setDeleteBusy(false);
+    setConfirmBulkDelete(false);
+    exitSelect();
+    if (purged.size < ids.length) {
+      setStatusError(true);
+      setStatus(t("delete.failed"));
     }
   }
 
@@ -686,8 +886,38 @@ export function ContactsScreen({
     }
   }
 
+  // Direction of each bulk toggle, read off the live selection. Each mirrors the
+  // single-row logic: any unread → the toggle reads all; any in-Inbox → archives
+  // all; any unmuted → mutes all.
+  const anySelectedUnread =
+    selectKind === "group"
+      ? groups.some((g) => selectedIds.has(g.threadId) && g.unreadCount > 0)
+      : contacts.some((c) => selectedIds.has(c.id) && c.unreadCount > 0);
+  const anySelectedInInbox =
+    selectKind === "group"
+      ? groups.some((g) => selectedIds.has(g.threadId) && g.inInbox)
+      : contacts.some((c) => selectedIds.has(c.id) && c.inInbox);
+  const anySelectedUnmuted =
+    selectKind === "group"
+      ? groups.some((g) => selectedIds.has(g.threadId) && !g.muted)
+      : contacts.some((c) => selectedIds.has(c.id) && !c.muted);
+
   return (
-    <div className="app-screen relative mx-auto flex max-w-2xl flex-col" style={{ background: "var(--chat-panel)" }}>
+    <div className={`app-screen relative flex flex-col ${paneMode ? "pane-fill" : "mx-auto max-w-2xl"}`} style={{ background: "var(--chat-panel)" }}>
+      {selectMode ? (
+        <ChatsSelectionBar
+          count={selectedIds.size}
+          anyUnread={anySelectedUnread}
+          anyInInbox={anySelectedInInbox}
+          anyUnmuted={anySelectedUnmuted}
+          onCancel={exitSelect}
+          onMark={(read) => selectedIds.size > 0 && void bulkApply({ seen: read })}
+          onMute={(mute) => selectedIds.size > 0 && void bulkApply({ muted: mute })}
+          onArchive={(archived) => selectedIds.size > 0 && void bulkApply({ archived })}
+          onDelete={() => selectedIds.size > 0 && setConfirmBulkDelete(true)}
+        />
+      ) : (
+      <>
       <Header
         forceLtr
         onTitleClick={() => {
@@ -696,15 +926,44 @@ export function ContactsScreen({
         title={
           <span
             dir="ltr"
-            className={`text-[1.125rem] font-bold tracking-tight${syncing ? " logo-sync" : ""}`}
-            aria-label={t("chats.sync")}
+            className="logo-tap inline-flex items-center gap-1.5 px-2 py-0.5"
             title={t("chats.sync")}
           >
-            {t("app.name")}
+            <span className={`text-[1.125rem] font-bold tracking-tight${syncing ? " logo-sync" : ""}`}>
+              {t("app.name")}
+            </span>
+            <RefreshCw
+              className={`h-3.5 w-3.5 shrink-0 transition-opacity ${syncing ? "animate-spin opacity-95" : "opacity-50"}`}
+              style={{ color: "var(--accent)" }}
+            />
           </span>
         }
         actions={
           <>
+            {finePointer && (
+              <>
+                <button
+                  ref={foldersBtnRef}
+                  onClick={() => setFoldersMenuOpen((v) => !v)}
+                  className="flex h-9 w-9 items-center justify-center rounded-full transition-colors hover:bg-black/5 active:bg-black/10"
+                  aria-label={t("desktop.folders")}
+                  title={t("desktop.folders")}
+                >
+                  <FolderClosed className="h-5 w-5" style={{ color: "var(--muted)" }} />
+                </button>
+                <ContextMenu
+                  open={foldersMenuOpen}
+                  onClose={() => setFoldersMenuOpen(false)}
+                  anchorRef={foldersBtnRef}
+                  items={[
+                    { label: t("archive.title"), icon: <Archive className="h-4 w-4" />, onClick: () => setShowArchived(true) },
+                    { label: t("folders.starred"), icon: <Star className="h-4 w-4" />, onClick: () => setShowStarred(true) },
+                    { label: t("folders.spam"), icon: <MailX className="h-4 w-4" />, onClick: () => setShowSpam(true) },
+                    { label: t("folders.trash"), icon: <Trash2 className="h-4 w-4" />, onClick: () => setShowTrash(true) },
+                  ]}
+                />
+              </>
+            )}
             <button
               onClick={() => setShowProfile(true)}
               className="ms-1 flex min-w-0 shrink items-center gap-2 rounded-full active:opacity-80"
@@ -742,6 +1001,7 @@ export function ContactsScreen({
         >
           <Search className="h-4 w-4 shrink-0" style={{ color: "var(--muted)" }} />
           <input
+            ref={searchInputRef}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t("chats.search")}
@@ -761,6 +1021,7 @@ export function ContactsScreen({
 
       {/* Tabs — the same mailbox, split into people / channels / bots */}
       <div
+        ref={tabRowRef}
         className="flex gap-1 overflow-x-auto px-2 pb-1.5"
         style={{ background: "var(--chat-header)", borderBottom: "1px solid var(--border)" }}
       >
@@ -788,20 +1049,12 @@ export function ContactsScreen({
           );
         })}
       </div>
-
-      {status && (
-        <div
-          className="flex items-center justify-center gap-2 py-1.5 text-xs"
-          style={{
-            background: statusError ? "#fee2e2" : "var(--chat-header)",
-            color: statusError ? "#b91c1c" : "var(--muted)",
-          }}
-        >
-          {(syncing || loadingOlder) && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-          {statusError && <AlertCircle className="h-3.5 w-3.5" />}
-          {status}
-        </div>
+      </>
       )}
+
+      {/* The sync status (text/spinner/errors) used to live in a pinned pill
+          here; it now rides on the unified pull-to-sync strip above the folder
+          drawer (see below), so there's a single sync indicator instead of two. */}
 
       {/* List — drag sideways to move between tabs. The sync flourish overlays
           this box as a non-scrolling sibling, so the heap stays put while rows
@@ -855,46 +1108,80 @@ export function ContactsScreen({
               </button>
             )}
 
-            {/* Archived area entry — WhatsApp-style: hidden above the top, revealed
-                only by an overscroll pull (see usePullToReveal). The clipping box's
-                height IS the live pull distance, so it slides in as you pull. */}
-            {!search.trim() && archivedCount > 0 && (
-              <div
-                style={{
-                  height: archiveReveal,
-                  overflow: "hidden",
-                  flexShrink: 0,
-                  transition: archiveSnapping ? "height 0.22s ease" : "none",
-                }}
-              >
-                <button
-                  onClick={() => setShowArchived(true)}
-                  className="flex w-full items-center gap-3 px-3 text-start active:bg-black/5"
+            {/* Pull-to-reveal stack — WhatsApp-style, hidden above the top and shown
+                only by an overscroll pull (see usePullToReveal). FIRST detent: the
+                folder drawer slides in. SECOND detent: pull past the open drawer and
+                a sync spinner peeks from under the tabs; release armed → sync runs.
+                Each clipping box's height IS the live pull distance. */}
+            {!search.trim() && (
+              <>
+                {/* Unified sync strip — sits above the drawer, between the tabs and
+                    the folder list. ONE indicator doing the job of the old pair:
+                    the elastic pull-spinner (height tracks the live pull, the icon
+                    rotates and fades in as you drag) AND the status text (label
+                    while syncing, "added N"/"up-to-date" after, errors). It rests
+                    open at SYNC_STRIP_H whenever a sync is in flight or a status is
+                    showing; otherwise its height is the raw pull distance. */}
+                {(() => {
+                  // Open (rest at full height with text) while syncing or while a
+                  // status note is up; otherwise the height is the elastic pull.
+                  const syncOpen = pullSync || syncing || !!status;
+                  return (
+                    <div
+                      className="flex shrink-0 items-center justify-center gap-2 overflow-hidden px-3 text-xs"
+                      style={{
+                        height: syncOpen ? SYNC_STRIP_H : drawerOver,
+                        // Blend with the list while you're pulling; firm up into a
+                        // legible "shelf" once it rests open to show the text. Red
+                        // when the last sync errored.
+                        background: statusError
+                          ? "#fee2e2"
+                          : syncOpen
+                            ? "var(--chat-header)"
+                            : "var(--chat-bg)",
+                        color: statusError ? "#b91c1c" : "var(--muted)",
+                        transition: drawerSnapping ? "height 0.22s ease" : "none",
+                      }}
+                    >
+                      {statusError ? (
+                        <AlertCircle className="h-4 w-4 shrink-0" />
+                      ) : (
+                        <Loader2
+                          className={`h-5 w-5 shrink-0 ${syncOpen ? "animate-spin" : ""}`}
+                          style={{
+                            color: syncArmed || syncOpen ? "var(--accent)" : "var(--muted)",
+                            opacity: syncOpen ? 1 : Math.min(1, drawerOver / 44),
+                            transform: syncOpen ? "none" : `rotate(${drawerOver * 4}deg)`,
+                          }}
+                        />
+                      )}
+                      {syncOpen && status && <span className="truncate">{status}</span>}
+                    </div>
+                  );
+                })()}
+                {/* Folder drawer */}
+                <div
                   style={{
-                    height: ARCHIVE_H,
-                    background: "var(--chat-panel)",
-                    borderBottom: "1px solid var(--border)",
+                    height: drawerReveal,
+                    overflow: "hidden",
+                    flexShrink: 0,
+                    transition: drawerSnapping ? "height 0.22s ease" : "none",
                   }}
                 >
-                  <div
-                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full"
-                    style={{ background: "var(--chat-bg)", color: "var(--muted)" }}
-                  >
-                    <Archive className="h-5 w-5" />
-                  </div>
-                  <span className="min-w-0 flex-1 truncate text-[0.9375rem] font-semibold">
-                    {t("archive.title")}
-                  </span>
-                  <span className="shrink-0 text-[0.75rem]" style={{ color: "var(--muted)" }}>
-                    {archivedCount}
-                  </span>
-                </button>
-              </div>
+                  <FolderDrawer
+                    archivedCount={archivedCount}
+                    onArchive={() => setShowArchived(true)}
+                    onStarred={() => setShowStarred(true)}
+                    onSpam={() => setShowSpam(true)}
+                    onTrash={() => setShowTrash(true)}
+                  />
+                </div>
+              </>
             )}
 
             {/* Saved Messages — the chat with yourself. Always pinned here, just
                 below the Archive area (which reveals above it on pull). */}
-            {!search.trim() && tab !== "group" && (
+            {!search.trim() && (tab === "all" || tab === "person") && (
               <button
                 onClick={openSavedMessages}
                 disabled={openingSaved}
@@ -938,7 +1225,21 @@ export function ContactsScreen({
               ? filteredGroups.length > 0 && (
                   <ul>
                     {filteredGroups.map((g) => (
-                      <GroupThreadRow key={g.threadId} group={g} onMenu={() => setMenuGroup(g)} />
+                      <GroupThreadRow
+                        key={g.threadId}
+                        group={g}
+                        onMenu={() => setMenuGroup(g)}
+                        selectionMode={selectMode}
+                        selected={selectedIds.has(g.threadId)}
+                        onToggle={() => toggleSelect(g.threadId)}
+                        onLongPress={() =>
+                          search.trim()
+                            ? setMenuGroup(g)
+                            : selectMode
+                              ? toggleSelect(g.threadId)
+                              : enterSelect(g.threadId)
+                        }
+                      />
                     ))}
                   </ul>
                 )
@@ -949,7 +1250,21 @@ export function ContactsScreen({
                     )}
                     <ul>
                       {filtered.map((c) => (
-                        <ContactRow key={c.id} contact={c} onMenu={() => setMenuContact(c)} />
+                        <ContactRow
+                          key={c.id}
+                          contact={c}
+                          onMenu={() => setMenuContact(c)}
+                          selectionMode={selectMode}
+                          selected={selectedIds.has(c.id)}
+                          onToggle={() => toggleSelect(c.id)}
+                          onLongPress={() =>
+                            search.trim()
+                              ? setMenuContact(c)
+                              : selectMode
+                                ? toggleSelect(c.id)
+                                : enterSelect(c.id)
+                          }
+                        />
                       ))}
                     </ul>
                   </>
@@ -962,7 +1277,15 @@ export function ContactsScreen({
                 <SectionHeader>{t("chats.section.groups")}</SectionHeader>
                 <ul>
                   {filteredGroups.map((g) => (
-                    <GroupThreadRow key={g.threadId} group={g} onMenu={() => setMenuGroup(g)} />
+                    <GroupThreadRow
+                      key={g.threadId}
+                      group={g}
+                      onMenu={() => setMenuGroup(g)}
+                      selectionMode={false}
+                      selected={false}
+                      onToggle={() => {}}
+                      onLongPress={() => setMenuGroup(g)}
+                    />
                   ))}
                 </ul>
               </>
@@ -1138,6 +1461,21 @@ export function ContactsScreen({
         />
       )}
 
+      {confirmBulkDelete && (
+        <ConfirmDialog
+          title={
+            selectKind === "group"
+              ? t("delete.groupsTitle", { count: selectedIds.size })
+              : t("delete.contactsTitle", { count: selectedIds.size })
+          }
+          body={selectKind === "group" ? t("delete.groupsBody") : t("delete.contactsBody")}
+          confirmLabel={t("delete.cta")}
+          busy={deleteBusy}
+          onConfirm={() => void bulkDelete()}
+          onCancel={() => setConfirmBulkDelete(false)}
+        />
+      )}
+
       {renameContact && (
         <RenameSheet
           title={t("rename.contactTitle")}
@@ -1200,6 +1538,26 @@ export function ContactsScreen({
 
       {showStarred && <StarredOverlay onClose={() => setShowStarred(false)} aliasFor={aliasFor} />}
 
+      {/* Spam / Trash — a live, read-only view of the real server folder. */}
+      {showSpam && (
+        <FolderOverlay
+          kind="spam"
+          title={t("folders.spam")}
+          icon={<MailX className="h-10 w-10" />}
+          emptyText={t("folders.spamEmpty")}
+          onClose={() => setShowSpam(false)}
+        />
+      )}
+      {showTrash && (
+        <FolderOverlay
+          kind="trash"
+          title={t("folders.trash")}
+          icon={<Trash2 className="h-10 w-10" />}
+          emptyText={t("folders.trashEmpty")}
+          onClose={() => setShowTrash(false)}
+        />
+      )}
+
       {showProfile && (
         <ProfileSheet
           email={accountEmail}
@@ -1220,16 +1578,19 @@ export function ContactsScreen({
         />
       )}
 
-      {/* New conversation — compose FAB, its chat/group menu, and the overlay */}
-      <button
-        onClick={() => setCompose((c) => (c ? null : "menu"))}
-        className="absolute bottom-5 z-30 flex h-14 w-14 items-center justify-center rounded-full text-white shadow-lg active:scale-95"
-        style={{ background: "var(--accent)", insetInlineEnd: 20, boxShadow: "0 4px 14px rgba(0,0,0,0.35)" }}
-        aria-label={t("chats.newConversation")}
-        title={t("chats.newConversation")}
-      >
-        <Pencil className="h-6 w-6" />
-      </button>
+      {/* New conversation — compose FAB, its chat/group menu, and the overlay.
+          Hidden while multi-selecting (the selection bar owns the screen then). */}
+      {!selectMode && (
+        <button
+          onClick={() => setCompose((c) => (c ? null : "menu"))}
+          className="absolute bottom-5 z-30 flex h-14 w-14 items-center justify-center rounded-full text-white shadow-lg active:scale-95"
+          style={{ background: "var(--accent)", insetInlineEnd: 20, boxShadow: "0 4px 14px rgba(0,0,0,0.35)" }}
+          aria-label={t("chats.newConversation")}
+          title={t("chats.newConversation")}
+        >
+          <Pencil className="h-6 w-6" />
+        </button>
+      )}
 
       {compose === "menu" && (
         <div className="absolute inset-0 z-30" onClick={() => setCompose(null)}>
@@ -1271,6 +1632,500 @@ export function ContactsScreen({
             setDirectSeed(null);
           }}
         />
+      )}
+    </div>
+  );
+}
+
+// The bar that replaces the header while multi-selecting chats/groups: a ✕ to
+// leave, the running count, and the bulk actions (mark read/unread, mute,
+// archive, delete). Each toggle's direction is decided by the caller off the live
+// selection. Mirrors ThreadsScreen's TopicSelectionBar so the gesture feels the
+// same across the app.
+function ChatsSelectionBar({
+  count,
+  anyUnread,
+  anyInInbox,
+  anyUnmuted,
+  onCancel,
+  onMark,
+  onMute,
+  onArchive,
+  onDelete,
+}: {
+  count: number;
+  anyUnread: boolean;
+  anyInInbox: boolean;
+  anyUnmuted: boolean;
+  onCancel: () => void;
+  onMark: (read: boolean) => void;
+  onMute: (mute: boolean) => void;
+  onArchive: (archived: boolean) => void;
+  onDelete: () => void;
+}) {
+  const t = useT();
+  const btn =
+    "flex h-9 w-9 items-center justify-center rounded-full active:bg-black/10 disabled:opacity-40";
+  return (
+    <div
+      className="flex items-center gap-1 px-2 py-2"
+      style={{ background: "var(--chat-header)", borderBottom: "1px solid var(--border)" }}
+    >
+      <button onClick={onCancel} aria-label={t("chat.cancelSelection")} title={t("chat.cancelSelection")} className={btn}>
+        <X className="h-5 w-5" />
+      </button>
+      <span className="flex-1 ps-1 text-sm font-semibold tabular-nums">
+        {t("chat.selectedCount", { count })}
+      </span>
+      <button
+        onClick={() => onMark(anyUnread)}
+        disabled={count === 0}
+        aria-label={anyUnread ? t("chats.menu.markRead") : t("chats.menu.markUnread")}
+        title={anyUnread ? t("chats.menu.markRead") : t("chats.menu.markUnread")}
+        className={btn}
+      >
+        {anyUnread ? <MailOpen className="h-5 w-5" /> : <Mail className="h-5 w-5" />}
+      </button>
+      <button
+        onClick={() => onMute(anyUnmuted)}
+        disabled={count === 0}
+        aria-label={anyUnmuted ? t("chats.menu.mute") : t("chats.menu.unmute")}
+        title={anyUnmuted ? t("chats.menu.mute") : t("chats.menu.unmute")}
+        className={btn}
+      >
+        {anyUnmuted ? <BellOff className="h-5 w-5" /> : <Bell className="h-5 w-5" />}
+      </button>
+      <button
+        onClick={() => onArchive(anyInInbox)}
+        disabled={count === 0}
+        aria-label={anyInInbox ? t("chats.menu.archive") : t("chats.menu.unarchive")}
+        title={anyInInbox ? t("chats.menu.archive") : t("chats.menu.unarchive")}
+        className={btn}
+      >
+        {anyInInbox ? <Archive className="h-5 w-5" /> : <ArchiveRestore className="h-5 w-5" />}
+      </button>
+      <button onClick={onDelete} disabled={count === 0} aria-label={t("chat.delete")} title={t("chat.delete")} className={btn}>
+        <Trash2 className="h-5 w-5" style={{ color: "#dc2626" }} />
+      </button>
+    </div>
+  );
+}
+
+// The folder drawer revealed by pulling down the top of the chat list — quick
+// access to the mail that lives OUTSIDE the Inbox: Archive (real server move),
+// Starred (flagged), Spam (Junk) and Trash (Deleted). A row of equal cells so it
+// reads as one "shortcuts bar", not another tab system.
+function FolderDrawer({
+  archivedCount,
+  onArchive,
+  onStarred,
+  onSpam,
+  onTrash,
+}: {
+  archivedCount: number;
+  onArchive: () => void;
+  onStarred: () => void;
+  onSpam: () => void;
+  onTrash: () => void;
+}) {
+  const t = useT();
+  const cells: { key: string; icon: React.ReactNode; label: string; count?: number; onClick: () => void }[] = [
+    { key: "archive", icon: <Archive className="h-5 w-5" />, label: t("archive.title"), count: archivedCount, onClick: onArchive },
+    { key: "starred", icon: <Star className="h-5 w-5" />, label: t("folders.starred"), onClick: onStarred },
+    { key: "spam", icon: <MailX className="h-5 w-5" />, label: t("folders.spam"), onClick: onSpam },
+    { key: "trash", icon: <Trash2 className="h-5 w-5" />, label: t("folders.trash"), onClick: onTrash },
+  ];
+  return (
+    <div
+      className="flex items-stretch gap-1.5 px-2 py-2"
+      style={{ height: DRAWER_H, background: "var(--chat-panel)", borderBottom: "1px solid var(--border)" }}
+    >
+      {cells.map((c) => (
+        <button
+          key={c.key}
+          onClick={c.onClick}
+          className="flex flex-1 flex-col items-center justify-center gap-1 rounded-xl px-1 py-1 active:scale-95"
+          style={{ background: "var(--chat-bg)" }}
+        >
+          <span className="relative flex items-center justify-center" style={{ color: "var(--muted)" }}>
+            {c.icon}
+            {c.count != null && c.count > 0 && (
+              <span
+                className="absolute -top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[0.625rem] font-bold text-white"
+                style={{ insetInlineEnd: -8, background: "var(--accent)" }}
+              >
+                {c.count}
+              </span>
+            )}
+          </span>
+          <span className="truncate text-[0.6875rem] font-medium leading-tight" style={{ color: "var(--fg)" }}>
+            {c.label}
+          </span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+// A live, read-only view of a real mail folder (Spam / Trash): fetched straight
+// from the server on open — never threaded into the chat model. These aren't
+// conversations, so rows are informational (sender · subject · date), not links.
+function FolderOverlay({
+  kind,
+  title,
+  icon,
+  emptyText,
+  onClose,
+}: {
+  kind: "spam" | "trash";
+  title: string;
+  icon: React.ReactNode;
+  emptyText: string;
+  onClose: () => void;
+}) {
+  const t = useT();
+  useOnEscape(onClose);
+  useBackClose(onClose);
+  const [state, setState] = useState<
+    | { phase: "loading" }
+    | { phase: "error" }
+    | { phase: "ready"; supported: boolean; messages: FolderMessageDTO[] }
+  >({ phase: "loading" });
+  const [reloadKey, setReloadKey] = useState(0);
+  // The message open in the reader, the one pending a permanent-delete confirm,
+  // and whether an action is in flight / just failed.
+  const [reading, setReading] = useState<FolderMessageDTO | null>(null);
+  const [confirmPurge, setConfirmPurge] = useState<FolderMessageDTO | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState(false);
+  // Sender-type filter — the same people / channels / bots split as the inbox and
+  // archive, applied to this flat folder. (No "group" — folder messages aren't
+  // threaded into groups.)
+  const [tab, setTab] = useState<"all" | "person" | "channel" | "bot">("all");
+
+  useEffect(() => {
+    let alive = true;
+    setState({ phase: "loading" });
+    api
+      .folder(kind)
+      .then((r) => alive && setState({ phase: "ready", supported: r.supported, messages: r.messages }))
+      .catch(() => alive && setState({ phase: "error" }));
+    return () => {
+      alive = false;
+    };
+  }, [kind, reloadKey]);
+
+  // Run a faithful IMAP action, then drop the row optimistically (a re-open or the
+  // next account sync reconciles). On failure keep the reader open with a note.
+  async function act(msg: FolderMessageDTO, action: "inbox" | "delete") {
+    setBusy(true);
+    setActionError(false);
+    try {
+      await api.folderAction(kind, msg.uid, action);
+      setState((s) =>
+        s.phase === "ready" ? { ...s, messages: s.messages.filter((m) => m.uid !== msg.uid) } : s,
+      );
+      setReading(null);
+      setConfirmPurge(null);
+    } catch {
+      setActionError(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // The reader's delete button: Spam deletes straight to Trash (recoverable);
+  // Trash asks to confirm the irreversible purge.
+  function requestDelete(msg: FolderMessageDTO) {
+    if (kind === "spam") void act(msg, "delete");
+    else setConfirmPurge(msg);
+  }
+
+  // Tabs split the (already date-sorted) flat list by sender type without
+  // reordering — "all" keeps the full list; each tab is a same-order subset. Tabs
+  // only appear once at least two buckets have content (else "all" IS that bucket).
+  const messages = state.phase === "ready" ? state.messages : [];
+  const tabDefs = (
+    [
+      { key: "all", label: t("chats.tab.all"), count: messages.length },
+      { key: "person", label: t("chats.tab.person"), count: messages.filter((m) => m.senderType === "person").length },
+      { key: "channel", label: t("chats.tab.channel"), count: messages.filter((m) => m.senderType === "channel").length },
+      { key: "bot", label: t("chats.tab.bot"), count: messages.filter((m) => m.senderType === "bot").length },
+    ] as const
+  ).filter((d) => d.key === "all" || d.count > 0);
+  const showTabs =
+    state.phase === "ready" && state.supported && messages.length > 0 && tabDefs.length >= 3;
+  const activeTab = showTabs ? tab : "all";
+  const visible = activeTab === "all" ? messages : messages.filter((m) => m.senderType === activeTab);
+
+  return (
+    <div className="fixed inset-0 z-50 flex flex-col" style={{ background: "var(--chat-panel)" }}>
+      <div
+        className="flex items-center gap-3 px-3 py-3"
+        style={{ background: "var(--chat-header)", borderBottom: "1px solid var(--border)" }}
+      >
+        <button
+          onClick={onClose}
+          className="flex h-9 w-9 items-center justify-center rounded-full active:bg-black/10"
+          aria-label={t("common.back")}
+        >
+          <ChevronRight className="h-6 w-6" />
+        </button>
+        <span className="font-semibold">{title}</span>
+      </div>
+
+      {showTabs && (
+        <div
+          className="flex gap-1 overflow-x-auto px-2 py-1.5"
+          style={{ background: "var(--chat-header)", borderBottom: "1px solid var(--border)" }}
+        >
+          {tabDefs.map((d) => {
+            const on = activeTab === d.key;
+            return (
+              <button
+                key={d.key}
+                onClick={() => setTab(d.key)}
+                aria-pressed={on}
+                className="flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-[0.8125rem] font-medium"
+                // Grey selected pill (not the inbox accent) → reads as "not inbox".
+                style={{ background: on ? "var(--muted)" : "transparent", color: on ? "#fff" : "var(--muted)" }}
+              >
+                {d.label}
+                <span className="text-[0.6875rem]" style={{ opacity: 0.85 }}>
+                  {d.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="scroll-area flex-1 overflow-y-auto" style={{ background: "var(--chat-bg)" }}>
+        {state.phase === "loading" ? (
+          <CenterMsg icon={<Loader2 className="h-8 w-8 animate-spin" />} text={t("common.loading")} />
+        ) : state.phase === "error" ? (
+          <CenterMsg
+            icon={<AlertCircle className="h-10 w-10" />}
+            text={t("folders.loadError")}
+            action={
+              <button
+                onClick={() => setReloadKey((k) => k + 1)}
+                className="rounded-full px-4 py-1.5 text-sm font-medium"
+                style={{ background: "var(--accent)", color: "#fff" }}
+              >
+                {t("common.retry")}
+              </button>
+            }
+          />
+        ) : !state.supported ? (
+          <CenterMsg icon={icon} text={t("folders.unsupported")} />
+        ) : state.messages.length === 0 ? (
+          <CenterMsg icon={icon} text={emptyText} />
+        ) : (
+          <ul>
+            {visible.map((m) => (
+              <FolderMessageRow
+                key={m.uid}
+                msg={m}
+                onSelect={() => {
+                  setActionError(false);
+                  setReading(m);
+                }}
+              />
+            ))}
+          </ul>
+        )}
+      </div>
+
+      {/* Reader — read the message, with the faithful IMAP actions in its footer. */}
+      {reading && (
+        <FolderReader
+          msg={reading}
+          kind={kind}
+          busy={busy}
+          actionError={actionError}
+          onClose={() => !busy && setReading(null)}
+          onMoveInbox={() => void act(reading, "inbox")}
+          onDelete={() => requestDelete(reading)}
+        />
+      )}
+
+      {confirmPurge && (
+        <ConfirmDialog
+          title={t("folders.purgeTitle")}
+          body={t("folders.purgeBody")}
+          confirmLabel={t("folders.deleteForever")}
+          busy={busy}
+          onConfirm={() => void act(confirmPurge, "delete")}
+          onCancel={() => setConfirmPurge(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+function FolderMessageRow({ msg, onSelect }: { msg: FolderMessageDTO; onSelect: () => void }) {
+  const t = useT();
+  const who = msg.fromName || msg.fromEmail || t("common.unknown");
+  return (
+    <li style={{ borderBottom: "1px solid var(--border)", background: "var(--chat-panel)" }}>
+      <button
+        onClick={onSelect}
+        className="flex w-full items-center gap-3 px-3 py-2.5 text-start active:bg-black/5"
+      >
+        <Avatar name={who} color="#4363d8" email={msg.fromEmail ?? undefined} size={40} />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-baseline justify-between gap-2">
+            <span
+              className={`truncate text-[0.875rem] ${msg.seen ? "font-medium" : "font-semibold"}`}
+              dir="auto"
+            >
+              {who}
+            </span>
+            <span className="shrink-0 text-[0.6875rem]" style={{ color: "var(--muted)" }}>
+              {formatListStamp(msg.date)}
+            </span>
+          </div>
+          <div className="truncate text-[0.8125rem]" style={{ color: "var(--muted)" }} dir="auto">
+            {msg.subject?.trim() || t("common.noSubject")}
+          </div>
+        </div>
+      </button>
+    </li>
+  );
+}
+
+// A read-only reader for one Spam/Trash message: fetches the full body live and
+// renders the server-sanitized HTML (remote images held back) or the plain-text
+// fallback, with the faithful actions (move to inbox / delete) in the footer.
+function FolderReader({
+  msg,
+  kind,
+  busy,
+  actionError,
+  onClose,
+  onMoveInbox,
+  onDelete,
+}: {
+  msg: FolderMessageDTO;
+  kind: "spam" | "trash";
+  busy: boolean;
+  actionError: boolean;
+  onClose: () => void;
+  onMoveInbox: () => void;
+  onDelete: () => void;
+}) {
+  const t = useT();
+  useOnEscape(onClose);
+  useBackClose(onClose);
+  const [body, setBody] = useState<FolderMessageBodyDTO | null | "error">(null);
+
+  useEffect(() => {
+    let alive = true;
+    setBody(null);
+    api
+      .folderMessage(kind, msg.uid)
+      .then((r) => alive && setBody(r.message ?? "error"))
+      .catch(() => alive && setBody("error"));
+    return () => {
+      alive = false;
+    };
+  }, [kind, msg.uid]);
+
+  const who = msg.fromName || msg.fromEmail || t("common.unknown");
+
+  return (
+    <div className="fixed inset-0 z-50 flex flex-col" style={{ background: "var(--chat-panel)" }}>
+      <div
+        className="flex items-center gap-3 px-3 py-3"
+        style={{ background: "var(--chat-header)", borderBottom: "1px solid var(--border)" }}
+      >
+        <button
+          onClick={onClose}
+          className="flex h-9 w-9 items-center justify-center rounded-full active:bg-black/10"
+          aria-label={t("common.back")}
+        >
+          <ChevronRight className="h-6 w-6" />
+        </button>
+        <span className="min-w-0 flex-1 truncate font-semibold" dir="auto">
+          {msg.subject?.trim() || t("common.noSubject")}
+        </span>
+      </div>
+
+      <div className="scroll-area flex-1 overflow-y-auto" style={{ background: "var(--chat-bg)" }}>
+        <div
+          className="flex items-center gap-3 px-4 py-3"
+          style={{ background: "var(--chat-panel)", borderBottom: "1px solid var(--border)" }}
+        >
+          <Avatar name={who} color="#4363d8" email={msg.fromEmail ?? undefined} size={44} />
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[0.9375rem] font-semibold" dir="auto">
+              {who}
+            </div>
+            {msg.fromEmail && (
+              <div className="truncate text-[0.75rem]" style={{ color: "var(--muted)" }} dir="ltr">
+                {msg.fromEmail}
+              </div>
+            )}
+          </div>
+          <span className="shrink-0 text-[0.6875rem]" style={{ color: "var(--muted)" }}>
+            {formatListStamp(msg.date)}
+          </span>
+        </div>
+
+        {body === null ? (
+          <CenterMsg icon={<Loader2 className="h-8 w-8 animate-spin" />} text={t("common.loading")} />
+        ) : body === "error" ? (
+          <CenterMsg icon={<AlertCircle className="h-10 w-10" />} text={t("folders.loadError")} />
+        ) : (
+          <div className="px-3 py-3">
+            {body.html ? (
+              <HtmlBody
+                html={body.html}
+                loadSource={body.sourceHtml ? () => Promise.resolve(body.sourceHtml!) : undefined}
+              />
+            ) : body.text ? (
+              <pre className="whitespace-pre-wrap break-words font-sans text-[0.9375rem] leading-relaxed" dir="auto">
+                {body.text}
+              </pre>
+            ) : (
+              <CenterMsg icon={<Mail className="h-10 w-10" />} text={t("folders.noBody")} />
+            )}
+          </div>
+        )}
+      </div>
+
+      <div
+        className="flex items-center gap-2 px-3 py-2.5"
+        style={{ background: "var(--chat-header)", borderTop: "1px solid var(--border)" }}
+      >
+        <button
+          onClick={onMoveInbox}
+          disabled={busy}
+          className="flex flex-1 items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-medium disabled:opacity-60"
+          style={{ background: "var(--accent)", color: "#fff" }}
+        >
+          <Mail className="h-4 w-4" />
+          {kind === "spam" ? t("folders.notSpam") : t("folders.moveToInbox")}
+        </button>
+        <button
+          onClick={onDelete}
+          disabled={busy}
+          className="flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-medium disabled:opacity-60"
+          style={{ border: "1px solid var(--border)", color: "#ef4444" }}
+        >
+          {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+          {kind === "spam" ? t("folders.delete") : t("folders.deleteForever")}
+        </button>
+      </div>
+
+      {actionError && (
+        <div
+          className="px-4 py-2 text-center text-[0.8125rem]"
+          style={{ background: "var(--chat-header)", color: "#ef4444" }}
+        >
+          {t("folders.actionFailed")}
+        </div>
       )}
     </div>
   );
@@ -1573,24 +2428,57 @@ function MessageResultRow({
   );
 }
 
-function ContactRow({ contact, onMenu }: { contact: ContactDTO; onMenu: () => void }) {
+function ContactRow({
+  contact,
+  onMenu,
+  selectionMode,
+  selected,
+  onToggle,
+  onLongPress,
+}: {
+  contact: ContactDTO;
+  onMenu: () => void;
+  selectionMode: boolean;
+  selected: boolean;
+  onToggle: () => void;
+  onLongPress: () => void;
+}) {
   const t = useT();
   // The user's alias wins the headline; the real name stays beside it (small,
   // muted, in parentheses) so the default identity is never lost.
   const shown = contact.customName || contact.name;
-  // Long-press (or right-click) anywhere on the row opens the same actions sheet
-  // as the trailing ⋮ button — the Telegram-style gesture, with the explicit
-  // button kept for discoverability.
-  const press = useLongPress(onMenu);
+  // Long-press (or right-click) arms multi-select; the trailing ⋮ button still
+  // opens the single-chat actions sheet. In selection mode a tap toggles this row
+  // (capture phase) instead of navigating — the same gesture as the topic list.
+  const press = useLongPress(onLongPress, { onTap: selectionMode ? onToggle : undefined });
   return (
     <li
       className="flex select-none items-stretch [-webkit-touch-callout:none]"
-      style={{ borderBottom: "1px solid var(--border)" }}
+      style={{
+        borderBottom: "1px solid var(--border)",
+        background: selectionMode && selected ? "var(--chat-header)" : undefined,
+      }}
+      aria-pressed={selectionMode ? selected : undefined}
       {...press}
     >
+      {selectionMode && (
+        <span className="flex shrink-0 items-center ps-3">
+          <span
+            className="flex h-6 w-6 items-center justify-center rounded-full"
+            style={{
+              background: selected ? "var(--accent)" : "transparent",
+              border: selected ? "none" : "2px solid var(--border)",
+              color: "#fff",
+            }}
+            aria-hidden
+          >
+            {selected && <Check className="h-4 w-4" />}
+          </span>
+        </span>
+      )}
       <Link
         href={`/chats/${contact.id}`}
-        className="flex min-w-0 flex-1 items-center gap-3 py-2.5 px-3 active:bg-black/5"
+        className="row-hover flex min-w-0 flex-1 items-center gap-3 py-2.5 px-3 active:bg-black/5"
       >
         <Avatar name={shown} color={contact.avatarColor} email={contact.email} />
         <div className="min-w-0 flex-1">
@@ -1664,21 +2552,37 @@ function ContactRow({ contact, onMenu }: { contact: ContactDTO; onMenu: () => vo
           </div>
         </div>
       </Link>
-      <button
-        onClick={onMenu}
-        className="flex w-10 shrink-0 items-center justify-center active:bg-black/10"
-        style={{ color: "var(--muted)" }}
-        aria-label={t("chats.chatActions")}
-      >
-        <MoreVertical className="h-5 w-5" />
-      </button>
+      {!selectionMode && (
+        <button
+          onClick={onMenu}
+          className="flex w-10 shrink-0 items-center justify-center active:bg-black/10"
+          style={{ color: "var(--muted)" }}
+          aria-label={t("chats.chatActions")}
+        >
+          <MoreVertical className="h-5 w-5" />
+        </button>
+      )}
     </li>
   );
 }
 
 // A group conversation row in the Groups tab — its subject is the group's name,
 // with a roster of participants, opening straight into the chat.
-function GroupThreadRow({ group, onMenu }: { group: GroupThreadDTO; onMenu: () => void }) {
+function GroupThreadRow({
+  group,
+  onMenu,
+  selectionMode,
+  selected,
+  onToggle,
+  onLongPress,
+}: {
+  group: GroupThreadDTO;
+  onMenu: () => void;
+  selectionMode: boolean;
+  selected: boolean;
+  onToggle: () => void;
+  onLongPress: () => void;
+}) {
   const t = useT();
   const names = group.participants
     .map((p) => displayNameFor(p.name, p.address ?? ""))
@@ -1689,17 +2593,36 @@ function GroupThreadRow({ group, onMenu }: { group: GroupThreadDTO; onMenu: () =
   // headline but keeps the subject visible beside it (small, in parentheses).
   const subject = group.subject?.trim() || t("chats.groupChat");
   const shown = group.customName || subject;
-  // Long-press / right-click opens the group's actions sheet, same as the ⋮.
-  const press = useLongPress(onMenu);
+  // Long-press / right-click arms multi-select; the ⋮ still opens the group sheet.
+  const press = useLongPress(onLongPress, { onTap: selectionMode ? onToggle : undefined });
   return (
     <li
       className="flex select-none items-stretch [-webkit-touch-callout:none]"
-      style={{ borderBottom: "1px solid var(--border)" }}
+      style={{
+        borderBottom: "1px solid var(--border)",
+        background: selectionMode && selected ? "var(--chat-header)" : undefined,
+      }}
+      aria-pressed={selectionMode ? selected : undefined}
       {...press}
     >
+      {selectionMode && (
+        <span className="flex shrink-0 items-center ps-3">
+          <span
+            className="flex h-6 w-6 items-center justify-center rounded-full"
+            style={{
+              background: selected ? "var(--accent)" : "transparent",
+              border: selected ? "none" : "2px solid var(--border)",
+              color: "#fff",
+            }}
+            aria-hidden
+          >
+            {selected && <Check className="h-4 w-4" />}
+          </span>
+        </span>
+      )}
       <Link
         href={`/chats/${group.contactId}/${group.threadId}`}
-        className="flex min-w-0 flex-1 items-center gap-3 py-2.5 px-3 active:bg-black/5"
+        className="row-hover flex min-w-0 flex-1 items-center gap-3 py-2.5 px-3 active:bg-black/5"
       >
         <div
           className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white"
@@ -1750,14 +2673,16 @@ function GroupThreadRow({ group, onMenu }: { group: GroupThreadDTO; onMenu: () =
           </div>
         </div>
       </Link>
-      <button
-        onClick={onMenu}
-        className="flex w-10 shrink-0 items-center justify-center active:bg-black/10"
-        style={{ color: "var(--muted)" }}
-        aria-label={t("chats.chatActions")}
-      >
-        <MoreVertical className="h-5 w-5" />
-      </button>
+      {!selectionMode && (
+        <button
+          onClick={onMenu}
+          className="flex w-10 shrink-0 items-center justify-center active:bg-black/10"
+          style={{ color: "var(--muted)" }}
+          aria-label={t("chats.chatActions")}
+        >
+          <MoreVertical className="h-5 w-5" />
+        </button>
+      )}
     </li>
   );
 }
@@ -1796,6 +2721,7 @@ function ActionSheet({
     pinned?: boolean;
     muted?: boolean;
     archived?: boolean;
+    seen?: boolean;
     snoozedUntil?: number | null;
   }) => void;
   onUnsubscribe: () => void;
@@ -1837,6 +2763,21 @@ function ActionSheet({
               icon={<Pencil className="h-5 w-5" />}
               label={t("rename.contactAction")}
               onClick={onRename}
+            />
+            <SheetItem
+              icon={
+                contact.unreadCount > 0 ? (
+                  <MailOpen className="h-5 w-5" />
+                ) : (
+                  <Mail className="h-5 w-5" />
+                )
+              }
+              label={
+                contact.unreadCount > 0
+                  ? t("chats.menu.markRead")
+                  : t("chats.menu.markUnread")
+              }
+              onClick={() => onApply({ seen: contact.unreadCount > 0 })}
             />
             <SheetItem
               icon={<Pin className="h-5 w-5" />}
@@ -1923,7 +2864,7 @@ function GroupActionSheet({
 }: {
   group: GroupThreadDTO;
   onClose: () => void;
-  onApply: (patch: { muted?: boolean; archived?: boolean }) => void;
+  onApply: (patch: { muted?: boolean; archived?: boolean; seen?: boolean }) => void;
   onRename: () => void;
   onDelete: () => void;
 }) {
@@ -1951,6 +2892,21 @@ function GroupActionSheet({
             icon={<Pencil className="h-5 w-5" />}
             label={t("rename.contactAction")}
             onClick={onRename}
+          />
+          <SheetItem
+            icon={
+              group.unreadCount > 0 ? (
+                <MailOpen className="h-5 w-5" />
+              ) : (
+                <Mail className="h-5 w-5" />
+              )
+            }
+            label={
+              group.unreadCount > 0
+                ? t("chats.menu.markRead")
+                : t("chats.menu.markUnread")
+            }
+            onClick={() => onApply({ seen: group.unreadCount > 0 })}
           />
           <SheetItem
             icon={<BellOff className="h-5 w-5" />}
@@ -2115,6 +3071,7 @@ function ComposeOverlay({
 }) {
   const router = useRouter();
   const { prefs, t } = usePrefs();
+  const finePointer = useHasFinePointer();
   const [recipients, setRecipients] = useState<{ address: string; name: string | null }[]>(
     initialEmail ? [{ address: initialEmail.toLowerCase(), name: null }] : [],
   );
@@ -2341,7 +3298,14 @@ function ComposeOverlay({
             value={body}
             onChange={(e) => setBody(e.target.value)}
             onKeyDown={(e) => {
-              if (prefs.enterToSend && e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void submit();
+                return;
+              }
+              // Desktop (real pointer) always sends on Enter; touch honours the pref.
+              const enterSends = finePointer || prefs.enterToSend;
+              if (enterSends && e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 void submit();
               }

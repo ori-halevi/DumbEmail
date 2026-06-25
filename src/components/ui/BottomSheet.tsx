@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { X } from "lucide-react";
+import { useT } from "@/components/prefs/PrefsProvider";
 import { useOnEscape } from "@/components/util/useOnEscape";
 import { useBackClose } from "@/components/util/useBackClose";
 import { useKeyboardViewport } from "@/components/util/useKeyboardViewport";
@@ -20,6 +22,7 @@ export function BottomSheet({
   title?: React.ReactNode;
   children: React.ReactNode;
 }) {
+  const t = useT();
   useOnEscape(onClose);
   useBackClose(onClose);
   // Clamp the whole overlay to the visual viewport so an input inside the sheet
@@ -61,24 +64,40 @@ export function BottomSheet({
   }
 
   return (
-    <div ref={containerRef} className="fixed inset-0 z-50 flex flex-col justify-end" onClick={onClose}>
+    <div
+      ref={containerRef}
+      className="fixed inset-0 z-50 flex flex-col justify-end sm:justify-center"
+      onClick={onClose}
+    >
       <div className="absolute inset-0 bg-black/40" />
       <div
         ref={panelRef}
-        className="relative z-10 mx-auto w-full max-w-2xl rounded-t-2xl pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+        // Mobile: a bottom sheet (rounded top, safe-area inset, drag-to-dismiss).
+        // Desktop (sm:): a centered, fully-rounded modal with a ✕ — a mouse can't
+        // grab-drag and a sheet sliding from the bottom reads wrong on a big screen.
+        className="relative z-10 mx-auto w-full max-w-2xl rounded-t-2xl pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:max-w-md sm:rounded-2xl sm:pb-3"
         style={{ background: "var(--chat-panel)" }}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Grabber — also the drag-to-dismiss handle. */}
+        {/* Grabber — also the drag-to-dismiss handle. Touch only. */}
         <div
-          className="flex justify-center pb-1 pt-2"
+          className="flex justify-center pb-1 pt-2 sm:hidden"
           onTouchStart={onGrabStart}
           onTouchMove={onGrabMove}
           onTouchEnd={onGrabEnd}
         >
           <div className="h-1 w-9 rounded-full" style={{ background: "var(--border)" }} />
         </div>
-        {title && <div className="px-4 pb-1 pt-1 text-base font-bold">{title}</div>}
+        {/* Desktop close button (the grabber's mouse-friendly counterpart). */}
+        <button
+          onClick={onClose}
+          aria-label={t("common.close")}
+          className="absolute end-2 top-2 hidden h-8 w-8 items-center justify-center rounded-full transition-colors hover:bg-black/5 sm:flex"
+          style={{ color: "var(--muted)" }}
+        >
+          <X className="h-5 w-5" />
+        </button>
+        {title && <div className="px-4 pb-1 pt-1 text-base font-bold sm:pt-3">{title}</div>}
         <div className="max-h-[80vh] overflow-y-auto">{children}</div>
       </div>
     </div>

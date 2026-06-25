@@ -147,6 +147,23 @@ export const he: Messages = {
   "archive.empty": "אין שיחות בארכיון",
   "archive.unarchive": "שחזר",
 
+  // ── מגירת התיקיות (משיכה מלמעלה ברשימת הצ׳אטים) ──
+  "folders.starred": "מסומנים",
+  "folders.spam": "ספאם",
+  "folders.trash": "סל מחזור",
+  "folders.spamEmpty": "אין דואר זבל",
+  "folders.trashEmpty": "סל המחזור ריק",
+  "folders.unsupported": "אין תיקייה כזו בחשבון הזה",
+  "folders.loadError": "טעינת התיקייה נכשלה",
+  "folders.moveToInbox": "העבר לתיבת הדואר",
+  "folders.notSpam": "זה לא ספאם — העבר לתיבה",
+  "folders.delete": "העבר לסל המחזור",
+  "folders.deleteForever": "מחק לצמיתות",
+  "folders.purgeTitle": "למחוק לצמיתות?",
+  "folders.purgeBody": "ההודעה תימחק מהשרת לתמיד ולא ניתן יהיה לשחזר אותה.",
+  "folders.actionFailed": "הפעולה נכשלה",
+  "folders.noBody": "אין תוכן להצגה",
+
   // ── time ──
   "time.today": "היום",
   "time.yesterday": "אתמול",
@@ -168,7 +185,7 @@ export const he: Messages = {
   // ── chats shell ──
   "chats.search": "חיפוש איש קשר או הודעה",
   "chats.sync": "סנכרון",
-  "chats.tab.all": "הכול",
+  "chats.tab.all": "הכל",
   "chats.tab.person": "אנשים",
   "chats.tab.group": "קבוצות",
   "chats.tab.channel": "ערוצים",
@@ -216,6 +233,8 @@ export const he: Messages = {
   "chats.menu.unpin": "בטל נעיצה",
   "chats.menu.mute": "השתק",
   "chats.menu.unmute": "בטל השתקה",
+  "chats.menu.markRead": "סמן כנקרא",
+  "chats.menu.markUnread": "סמן כלא נקרא",
   "chats.menu.snooze": "נודניק…",
   "chats.menu.unsnooze": "בטל נודניק",
   "chats.menu.archive": "העבר לארכיון",
@@ -236,6 +255,12 @@ export const he: Messages = {
   "delete.topicsTitle": "למחוק {count} נושאים?",
   "delete.topicsBody":
     "השיחות האלה יוסרו מהאפליקציה ויועברו לפח שלך. הצד השני שומר את העותק שלו.",
+  "delete.contactsTitle": "למחוק {count} צ׳אטים?",
+  "delete.contactsBody":
+    "כל הנושאים בצ׳אטים האלה יוסרו מהאפליקציה ויועברו לפח שלך. הצד השני שומר את העותק שלו.",
+  "delete.groupsTitle": "למחוק {count} קבוצות?",
+  "delete.groupsBody":
+    "שיחות הקבוצה האלה יוסרו מהאפליקציה ויועברו לפח שלך. כל השאר שומרים את העותק שלהם.",
   "delete.cta": "מחק אצלי",
   "delete.failed": "המחיקה נכשלה",
   "threads.selectTopics": "בחירת נושאים",
@@ -272,6 +297,12 @@ export const he: Messages = {
   "savedMessages.title": "הודעות שמורות",
   "savedMessages.subtitle": "הודעות לעצמך",
   "savedMessages.empty": "אין עדיין הודעות שמורות. שלח לעצמך הערה, קישור או קובץ.",
+
+  // ── תצוגת מחשב (פאנלים) ──
+  "desktop.allChats": "כל הצ'אטים",
+  "desktop.pickContact": "בחר/י שיחה כדי להתחיל",
+  "desktop.pickTopic": "בחר/י נושא כדי לקרוא",
+  "desktop.folders": "תיקיות",
 
   // ── profile menu ──
   "profile.title": "הפרופיל שלי",
@@ -490,6 +521,7 @@ export const he: Messages = {
   // קבצים מצורפים / עורך
   "chat.removeFile": "הסר קובץ",
   "chat.attachFile": "צירוף קובץ",
+  "chat.dropToAttach": "שחרר/י קבצים כדי לצרף",
   "chat.message": "הודעה",
   // סרגל עיצוב
   "chat.fmt.bold": "מודגש",
@@ -565,6 +597,8 @@ export const he: Messages = {
   // בר בחירה
   "chat.cancelSelection": "ביטול בחירה",
   "chat.selectedCount": "{count} נבחרו",
+  "chat.select": "בחירה",
+  "chat.more": "עוד",
   "chat.copy": "העתקה",
   "chat.forward": "העבר",
   "chat.delete": "מחיקה",
@@ -599,6 +633,21 @@ export const he: Messages = {
   "chat.addRecipientTitle": "הוספת נמען לשיחה",
   "chat.addRecipientHint":
     "בחר איש קשר, או הקלד כל כתובת אימייל. הנמען החדש יצורף לשיחה ותתקבל אצלו ההיסטוריה.",
+  // חברים שקטים (Bcc אוטומטי בכל שליחה)
+  "chat.silent.add": "צירוף בשקט",
+  "chat.silent.manage": "חברים שקטים ({count})",
+  "chat.silent.addTitle": "צירוף חבר שקט",
+  "chat.silent.addHint":
+    "הוא יקבל עותק מוסתר (Bcc) של כל הודעה שתשלח כאן — בלתי נראה לכל השאר בשיחה.",
+  "chat.silent.warning":
+    "הוא מקבל רק את ההודעות שלך, לא את התשובות של האחרים. אם יענה לכולם — הוא יחשוף את עצמו.",
+  "chat.silent.indicator": "{count} בשקט — מקבלים רק את ההודעות שלך",
+  "chat.silent.modeVisible": "גלוי",
+  "chat.silent.modeSilent": "נסתר (Bcc)",
+  "chat.silent.manageTitle": "חברים שקטים",
+  "chat.silent.manageHint":
+    "מקבלים עותק מוסתר של כל הודעה שתשלח כאן. רואים רק את ההודעות שלך, לא את תשובות האחרים.",
+  "chat.silent.remove": "הסרה",
   "chat.yourOwnAddress": "זו הכתובת שלך",
   "chat.addEmail": "צרף את {email}",
   "chat.noMoreContacts": "אין אנשי קשר נוספים להוספה",
