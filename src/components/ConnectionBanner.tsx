@@ -13,7 +13,7 @@ export function ConnectionBanner() {
   if (online) return null;
   return (
     <div
-      className="flex items-center justify-center gap-2 px-3 py-1.5 text-[12px] font-medium text-white"
+      className="flex items-center justify-center gap-2 px-3 py-1.5 text-[0.75rem] font-medium text-white"
       style={{ background: "#dc2626" }}
       role="status"
       aria-live="polite"

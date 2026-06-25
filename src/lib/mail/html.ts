@@ -6,10 +6,13 @@
 // Strategy: a strict allowlist. We drop whole dangerous elements (script/style/
 // etc. with their content), keep only a small set of formatting tags, and strip
 // EVERY attribute except a vetted few (href on <a>, src/alt on <img>, and a
-// sanitized text/background color on the rest) whose values are validated. With
-// all event handlers, class, and unvetted styles gone, the usual attribute-borne
-// XSS vectors disappear; the residual risk (mutation XSS on malformed markup) is
-// acceptable for a single-user personal client.
+// sanitized text/background color on the rest) whose values are validated, then
+// re-EMIT each allowed tag from scratch — so no attacker-supplied attribute (event
+// handler, class, unvetted style) is ever passed through verbatim. The tokenizer
+// is quote-aware so an attribute value containing ">" can't prematurely close a
+// tag. This is a hosted, multi-user renderer of arbitrary inbound mail; the
+// residual risk is mutation XSS on adversarially-malformed markup. If that ever
+// matters, swap this for a real parser-based sanitizer (DOMPurify on linkedom).
 
 /** Decode the common HTML entities (numeric + a handful of named ones). */
 export function decodeEntities(s: string): string {
@@ -44,6 +47,22 @@ export function htmlToText(html: string): string {
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
+}
+
+/**
+ * Does this HTML actually embed the given Content-ID inline (an
+ * `<img src="cid:…">`)? A part is only truly "inline" when the body references
+ * it — a leftover Content-ID on an unreferenced attachment (e.g. a forwarded
+ * inline image a client re-attached) must still surface as a real attachment,
+ * not be hidden as if it rendered in the body. `cid` is expected without the
+ * angle brackets.
+ */
+export function htmlReferencesCid(
+  html: string | null | undefined,
+  cid: string | null | undefined,
+): boolean {
+  if (!html || !cid) return false;
+  return html.toLowerCase().includes("cid:" + cid.toLowerCase());
 }
 
 // Formatting/structural tags we keep. Everything else has its tag dropped but
@@ -287,8 +306,11 @@ function cleanInvisibleNoise(html: string): string {
  */
 export function sanitizeEmailHtml(html: string, opts: SanitizeOptions = {}): string {
   if (!html) return "";
+  // Quote-aware tag matcher: the attribute run consumes whole "…"/'…' segments
+  // (which may legally contain ">") so the tag closes at the REAL ">", not at a
+  // ">" sitting inside an attribute value. Falls back to [^>] for unquoted chars.
   const out = stripDangerousBlocks(html).replace(
-    /<(\/?)([a-zA-Z][a-zA-Z0-9]*)\b([^>]*)>/g,
+    /<(\/?)([a-zA-Z][a-zA-Z0-9]*)\b((?:"[^"]*"|'[^']*'|[^>])*)>/g,
     (_full, slash, rawName, attrs) => {
       const name = rawName.toLowerCase();
       if (!ALLOWED_TAGS.has(name)) return ""; // drop tag, keep inner text

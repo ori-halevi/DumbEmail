@@ -1,8 +1,8 @@
 // A small, dependency-free iCalendar (RFC 5545) reader/writer — just enough to
 // turn a meeting invite (text/calendar, METHOD:REQUEST) into a card and to send
 // back an RSVP (METHOD:REPLY). Handles line folding, the common DATE/DATE-TIME
-// forms, and TEXT escaping. TZID times are treated as local (good enough for
-// display); UTC ("Z") times are exact.
+// forms, and TEXT escaping. TZID times are converted from their named zone via
+// Intl; UTC ("Z") times are exact; a floating time (no zone) falls back to local.
 
 export interface IcsEvent {
   uid: string | null;
@@ -61,6 +61,30 @@ function mailtoOf(value: string): string | null {
   return m ? m[1].trim().toLowerCase() : null;
 }
 
+// Convert a wall-clock time in a named IANA zone to epoch ms — dependency-free via
+// Intl. Take the naive-UTC guess, ask what wall time that instant shows in the
+// zone, and correct by the difference. (A single DST-transition hour is the only
+// fuzz; fine for invite display.) Returns null for an unknown/invalid zone.
+function zonedWallTimeToUtc(
+  y: number, mo: number, d: number, h: number, mi: number, s: number, tz: string,
+): number | null {
+  const guess = Date.UTC(y, mo - 1, d, h, mi, s);
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: tz,
+      hourCycle: "h23",
+      year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit",
+    }).formatToParts(new Date(guess));
+    const get = (t: string) => Number(parts.find((p) => p.type === t)?.value);
+    const wall = Date.UTC(get("year"), get("month") - 1, get("day"), get("hour"), get("minute"), get("second"));
+    if (!Number.isFinite(wall)) return null;
+    return guess - (wall - guess); // subtract the zone's offset at that instant
+  } catch {
+    return null; // unknown TZID → caller falls back
+  }
+}
+
 function parseDate(value: string, params: string): { ms: number | null; allDay: boolean } {
   const v = value.trim();
   if (/VALUE=DATE(?![-A-Z])/i.test(params) || /^\d{8}$/.test(v)) {
@@ -70,10 +94,17 @@ function parseDate(value: string, params: string): { ms: number | null; allDay: 
   const m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(Z)?$/.exec(v);
   if (!m) return { ms: null, allDay: false };
   const [, y, mo, d, h, mi, s, z] = m;
-  const ms =
-    z === "Z"
-      ? Date.UTC(+y, +mo - 1, +d, +h, +mi, +s)
-      : new Date(+y, +mo - 1, +d, +h, +mi, +s).getTime();
+  let ms: number;
+  if (z === "Z") {
+    ms = Date.UTC(+y, +mo - 1, +d, +h, +mi, +s); // explicit UTC — exact
+  } else {
+    // A TZID-qualified time is a wall clock in that zone — convert it properly
+    // instead of guessing the SERVER's zone (the old bug: meeting at the wrong
+    // hour). A truly floating time (no TZID) still falls back to local.
+    const tzid = /TZID=([^;:]+)/i.exec(params)?.[1]?.trim();
+    const zoned = tzid ? zonedWallTimeToUtc(+y, +mo, +d, +h, +mi, +s, tzid) : null;
+    ms = zoned ?? new Date(+y, +mo - 1, +d, +h, +mi, +s).getTime();
+  }
   return { ms, allDay: false };
 }
 
@@ -153,10 +184,39 @@ export function icsStamp(d: Date): string {
   );
 }
 
+// A crafted invite controls UID / ORGANIZER / DTSTART, all of which we echo back
+// into the REPLY we send the organizer. unfold() already strips any CRLF (so a
+// new iCal line can't be injected), but we still escape/validate so an attacker
+// can't smuggle extra params or property-value confusion into our outgoing REPLY.
+const ICS_EMAIL = /^[^@\s;:,]+@[^@\s;:,]+\.[^@\s;:,]+$/;
+
+/** Keep only known, safely-formatted DTSTART params (TZID / VALUE); drop the rest. */
+function sanitizeDtStartParams(params: string | null): string {
+  if (!params) return "";
+  const out: string[] = [];
+  for (const part of params.split(";")) {
+    if (!part) continue;
+    const eq = part.indexOf("=");
+    if (eq < 0) continue;
+    const key = part.slice(0, eq).toUpperCase();
+    const val = part.slice(eq + 1);
+    if (key === "TZID" && /^[A-Za-z0-9_/+.\- ]{1,80}$/.test(val)) out.push(`TZID=${val}`);
+    else if (key === "VALUE" && /^DATE(-TIME)?$/i.test(val)) out.push(`VALUE=${val.toUpperCase()}`);
+  }
+  return out.length ? `;${out.join(";")}` : "";
+}
+
+/** A valid iCal DATE (YYYYMMDD) or DATE-TIME (…THHMMSS[Z]) value — anything else
+ *  is dropped rather than echoed verbatim. */
+function isIcsDateValue(v: string): boolean {
+  return /^\d{8}(T\d{6}Z?)?$/.test(v.trim());
+}
+
 /**
  * Build a METHOD:REPLY iCalendar acknowledging an invite, with the attendee's
  * PARTSTAT (ACCEPTED/DECLINED/TENTATIVE). Echoes the original UID/SEQUENCE/
- * DTSTART so the organizer's calendar matches it to the event.
+ * DTSTART so the organizer's calendar matches it to the event — each field
+ * escaped/validated so a crafted invite can't shape our outgoing REPLY.
  */
 export function buildReplyIcs(
   event: IcsEvent,
@@ -164,19 +224,25 @@ export function buildReplyIcs(
   partstat: "ACCEPTED" | "DECLINED" | "TENTATIVE",
   dtstamp: string,
 ): string {
+  const organizer = event.organizer && ICS_EMAIL.test(event.organizer) ? event.organizer : null;
+  const self = ICS_EMAIL.test(selfEmail) ? selfEmail : null;
+  const dtstart =
+    event.rawStart && isIcsDateValue(event.rawStart)
+      ? `DTSTART${sanitizeDtStartParams(event.startParams)}:${event.rawStart.trim()}`
+      : "";
   return [
     "BEGIN:VCALENDAR",
     "PRODID:-//DumbEmail//RSVP//EN",
     "VERSION:2.0",
     "METHOD:REPLY",
     "BEGIN:VEVENT",
-    `UID:${event.uid ?? "dumbemail-unknown"}`,
-    `SEQUENCE:${event.sequence}`,
+    `UID:${escapeText(event.uid ?? "dumbemail-unknown")}`,
+    `SEQUENCE:${Number.isFinite(event.sequence) ? event.sequence : 0}`,
     `DTSTAMP:${dtstamp}`,
-    event.organizer ? `ORGANIZER:mailto:${event.organizer}` : "",
-    `ATTENDEE;PARTSTAT=${partstat}:mailto:${selfEmail}`,
+    organizer ? `ORGANIZER:mailto:${organizer}` : "",
+    self ? `ATTENDEE;PARTSTAT=${partstat}:mailto:${self}` : "",
     event.summary ? `SUMMARY:${escapeText(event.summary)}` : "",
-    event.rawStart ? `DTSTART${event.startParams ?? ""}:${event.rawStart}` : "",
+    dtstart,
     "END:VEVENT",
     "END:VCALENDAR",
   ]

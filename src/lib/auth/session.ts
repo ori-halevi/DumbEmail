@@ -8,6 +8,7 @@ import { cookies } from "next/headers";
 import { env } from "../env";
 import { getAccountById } from "../db/queries";
 import type { AccountRow } from "../db/types";
+import { isAccountUsable } from "./admin";
 import { signSession, verifySession, type SessionData } from "./token";
 
 const COOKIE = "de_session";
@@ -125,10 +126,14 @@ export async function requireActiveAccount(): Promise<
 > {
   const account = await getSessionAccount();
   if (!account) return { error: { status: 401, message: "לא מחובר" } };
-  if (account.status !== "active") {
-    return {
-      error: { status: 403, message: "החשבון ממתין לאישור מנהל" },
-    };
+  // 'error' (a transient sync failure) is still a usable, approved account — only
+  // 'pending'/'suspended' are gated. See isAccountUsable for why this matters.
+  if (!isAccountUsable(account.status)) {
+    const message =
+      account.status === "suspended"
+        ? "החשבון הושעה על ידי מנהל"
+        : "החשבון ממתין לאישור מנהל";
+    return { error: { status: 403, message } };
   }
   return { account };
 }

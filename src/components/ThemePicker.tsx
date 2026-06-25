@@ -103,7 +103,7 @@ function Row({
   return (
     <button
       onClick={onClick}
-      className="flex w-full items-center gap-3 px-4 py-3 text-[15px] active:bg-black/5"
+      className="flex w-full items-center gap-3 px-4 py-3 text-[0.9375rem] active:bg-black/5"
     >
       {swatch ? (
         <span

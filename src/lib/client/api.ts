@@ -15,6 +15,26 @@ import type {
 } from "../api/dto";
 import { reportOffline, reportOnline } from "./connection";
 
+/**
+ * A failed HTTP response, carrying the status (and Retry-After when present) so
+ * callers can react: 403 → the account is no longer usable, 429 → backed off.
+ * Extends Error, so existing `catch (e) { e.message }` paths keep working.
+ */
+export class ApiError extends Error {
+  status: number;
+  retryAfterSec?: number;
+  constructor(message: string, status: number, retryAfterSec?: number) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.retryAfterSec = retryAfterSec;
+  }
+}
+
+// Once we've seen a 403 we bounce to /chats exactly once; the guard stops a
+// burst of in-flight requests from each kicking off their own navigation.
+let redirectingForAuth = false;
+
 /** A maintenance action for the admin dashboard. */
 export type AdminMaintenance =
   | { action: "vacuum" }
@@ -23,25 +43,59 @@ export type AdminMaintenance =
 
 export type AdminStatus = "active" | "pending" | "suspended";
 
-async function req<T>(url: string, init?: RequestInit): Promise<T> {
+// A connection that's open but stalled never rejects on its own, so every
+// spinner would hang forever. Abort each request after a ceiling so the UI can
+// fall back to cached data + an offline banner. Default suits quick JSON calls;
+// slow IMAP/SMTP paths (sync, send, remote search) pass a longer budget.
+const DEFAULT_TIMEOUT_MS = 30_000;
+
+/** A timeout abort surfaces like a network failure, so callers fall back to
+ *  cached data and the offline banner instead of hanging. */
+function withTimeout(init: RequestInit | undefined, timeoutMs: number): RequestInit {
+  // Respect a caller-provided signal; otherwise arm a timeout when one is set.
+  if (init?.signal || timeoutMs <= 0) return init ?? {};
+  return { ...init, signal: AbortSignal.timeout(timeoutMs) };
+}
+
+async function req<T>(
+  url: string,
+  init?: RequestInit,
+  timeoutMs: number = DEFAULT_TIMEOUT_MS,
+): Promise<T> {
   let res: Response;
   try {
     res = await fetch(url, {
-      ...init,
+      ...withTimeout(init, timeoutMs),
       headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
     });
   } catch (e) {
-    // Network-layer failure (offline / weak connection) — flag it so the UI can
-    // fall back to cached data with an offline banner instead of a hard error.
+    // Network-layer failure (offline / weak connection / timeout) — flag it so
+    // the UI can fall back to cached data with an offline banner instead of a
+    // hard error.
     reportOffline();
     throw e;
   }
   reportOnline(); // got a response → the connection works
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error((data as { error?: string }).error ?? `שגיאה (${res.status})`);
+    throw toApiError(res, data);
   }
   return data as T;
+}
+
+/** Build a typed ApiError from a failed response, and — for a 403 (the account
+ *  became pending/suspended mid-session) — bounce to /chats so the server
+ *  re-renders the proper "waiting for approval" screen instead of leaving the SPA
+ *  stuck on a stale inbox that re-fires 403s forever. */
+function toApiError(res: Response, data: unknown): ApiError {
+  const msg = (data as { error?: string }).error ?? `שגיאה (${res.status})`;
+  const raHeader = Number(res.headers.get("retry-after") ?? "");
+  const retryAfterSec = Number.isFinite(raHeader) && raHeader > 0 ? raHeader : undefined;
+  if (res.status === 403 && typeof window !== "undefined" && !redirectingForAuth) {
+    redirectingForAuth = true;
+    window.location.assign("/chats");
+  }
+  return new ApiError(msg, res.status, retryAfterSec);
 }
 
 export const api = {
@@ -120,12 +174,15 @@ export const api = {
       body: JSON.stringify(input),
     }),
 
-  sync: () => req<{ ok: true; newCount: number }>("/api/sync", { method: "POST" }),
+  sync: () =>
+    req<{ ok: true; newCount: number }>("/api/sync", { method: "POST" }, 90_000),
 
   syncOlder: () =>
-    req<{ ok: true; newCount: number; done: boolean }>("/api/sync/older", {
-      method: "POST",
-    }),
+    req<{ ok: true; newCount: number; done: boolean }>(
+      "/api/sync/older",
+      { method: "POST" },
+      90_000,
+    ),
 
   contacts: (q?: string) =>
     req<{ contacts: ContactDTO[] }>(
@@ -157,12 +214,20 @@ export const api = {
   // Search the whole mailbox on the server (IMAP), importing matches not yet
   // synced. Returns how many were imported and whether more remain.
   searchRemote: (q: string, max?: number) =>
-    req<{ ok: true; imported: number; more: boolean }>("/api/search/remote", {
-      method: "POST",
-      body: JSON.stringify({ q, max }),
-    }),
+    req<{ ok: true; imported: number; more: boolean }>(
+      "/api/search/remote",
+      { method: "POST", body: JSON.stringify({ q, max }) },
+      90_000,
+    ),
 
-  saved: () => req<{ saved: SearchResultDTO[] }>("/api/saved"),
+  // The starred (\Flagged) messages collection.
+  starred: () => req<{ starred: SearchResultDTO[] }>("/api/starred"),
+
+  // Open (creating on first use) the "Saved Messages" chat with yourself — the
+  // contact whose address is your own. Returns its contact id to navigate into
+  // its topic list.
+  savedMessages: () =>
+    req<{ contactId: string }>("/api/saved-messages", { method: "POST" }),
 
   threads: (contactId: string) =>
     req<{ contact: ContactDTO; threads: ThreadDTO[] }>(
@@ -245,6 +310,16 @@ export const api = {
   deleteMessage: (messageId: string) =>
     req<{ ok: true }>(`/api/messages/${messageId}`, { method: "DELETE" }),
 
+  // Delete a whole topic OR group (both are threads) — moves your copies to your
+  // Trash and removes it from the app. The other side keeps their copy.
+  deleteThread: (threadId: string) =>
+    req<{ ok: true }>(`/api/threads/${threadId}`, { method: "DELETE" }),
+
+  // Delete a whole contact and every 1:1 topic with them. Groups they only take
+  // part in stay; the other side's copies are untouched.
+  deleteContact: (contactId: string) =>
+    req<{ ok: true }>(`/api/contacts/${contactId}`, { method: "DELETE" }),
+
   // Forward messages to another contact/conversation. mode: "inline" (Fwd with
   // attribution + files), "plain" (content only, no credit), "eml" (.eml attached).
   forward: (
@@ -277,7 +352,12 @@ export const api = {
       contact: ContactDTO | null;
       messages: MessageDTO[];
       bodiesError?: boolean;
-    }>(`/api/threads/${threadId}/messages${withBodies ? "?bodies=1" : ""}`),
+    }>(
+      `/api/threads/${threadId}/messages${withBodies ? "?bodies=1" : ""}`,
+      undefined,
+      // Fetching bodies hits IMAP and can be slow on a cold mailbox.
+      withBodies ? 60_000 : DEFAULT_TIMEOUT_MS,
+    ),
 
   send: async (input: {
     threadId: string;
@@ -307,7 +387,13 @@ export const api = {
       for (const f of input.files) form.append("files", f);
       let res: Response;
       try {
-        res = await fetch("/api/send", { method: "POST", body: form });
+        // Generous ceiling — uploading attachments over mobile data is slow,
+        // but a truly stalled upload must still eventually reject.
+        res = await fetch("/api/send", {
+          method: "POST",
+          body: form,
+          signal: AbortSignal.timeout(120_000),
+        });
       } catch (e) {
         reportOffline();
         throw e;
@@ -315,7 +401,7 @@ export const api = {
       reportOnline();
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error((data as { error?: string }).error ?? `שגיאה (${res.status})`);
+        throw toApiError(res, data);
       }
       return data as { ok: true; message: MessageDTO };
     }

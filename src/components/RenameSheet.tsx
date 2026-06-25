@@ -50,15 +50,15 @@ export function RenameSheet({
           maxLength={120}
           dir="auto"
           placeholder={t("rename.placeholder")}
-          className="w-full rounded-xl px-3 py-2.5 text-[15px] outline-none"
+          className="w-full rounded-xl px-3 py-2.5 text-[0.9375rem] outline-none"
           style={{ background: "var(--chat-bg)", border: "1px solid var(--border)" }}
         />
 
         {/* The original keeps its place, in small/muted text — what the alias hides. */}
-        <div className="mt-2 truncate text-[12px]" style={{ color: "var(--muted)" }} dir="auto">
+        <div className="mt-2 truncate text-[0.75rem]" style={{ color: "var(--muted)" }} dir="auto">
           {t("rename.original")}: {original}
         </div>
-        <p className="mt-2 text-[12px] leading-snug" style={{ color: "var(--muted)" }}>
+        <p className="mt-2 text-[0.75rem] leading-snug" style={{ color: "var(--muted)" }}>
           {t("rename.hint")}
         </p>
 

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getSessionAccount } from "@/lib/auth/session";
+import { requireActiveAccount } from "@/lib/auth/session";
 import { getContact, getThread, getThreadMessages } from "@/lib/db/queries";
 import { openThread } from "@/lib/imap/sync";
 import { contactDTO, messageDTO, threadDTO } from "@/lib/api/serialize";
@@ -13,8 +13,9 @@ export async function GET(
   req: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const account = await getSessionAccount();
-  if (!account) return NextResponse.json({ error: "לא מחובר" }, { status: 401 });
+  const gate = await requireActiveAccount();
+  if (gate.error) return NextResponse.json({ error: gate.error.message }, { status: gate.error.status });
+  const account = gate.account;
   const { id } = await params;
   const thread = getThread(account.id, id);
   if (!thread) return NextResponse.json({ error: "שרשור לא נמצא" }, { status: 404 });

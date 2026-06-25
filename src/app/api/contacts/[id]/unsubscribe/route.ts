@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getSessionAccount } from "@/lib/auth/session";
+import { requireActiveAccount } from "@/lib/auth/session";
 import { getContact, getLatestUnsubscribe } from "@/lib/db/queries";
 import { parseListUnsubscribe } from "@/lib/mail/inspect";
 import { sendUnsubscribeMail } from "@/lib/smtp/send";
@@ -14,8 +14,9 @@ export async function POST(
   _req: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const account = await getSessionAccount();
-  if (!account) return NextResponse.json({ error: "לא מחובר" }, { status: 401 });
+  const gate = await requireActiveAccount();
+  if (gate.error) return NextResponse.json({ error: gate.error.message }, { status: gate.error.status });
+  const account = gate.account;
   const { id } = await params;
   if (!getContact(account.id, id)) {
     return NextResponse.json({ error: "איש קשר לא נמצא" }, { status: 404 });

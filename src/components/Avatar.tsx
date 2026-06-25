@@ -26,6 +26,7 @@ export function Avatar({
   const key = email?.trim().toLowerCase() ?? "";
   const seed = key || name;
   const [failed, setFailed] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   const showPhoto = key.includes("@") && !failed && !noPhoto.has(key);
 
   return (
@@ -43,8 +44,10 @@ export function Avatar({
     >
       {initials(name)}
       {showPhoto && (
-        // Overlays the monogram; if it loads, it covers it. 404 → onError →
-        // stays on the generated avatar and we remember the miss for this session.
+        // Overlays the monogram; once it loads it covers it. Kept invisible until
+        // onLoad so a failing fetch never flashes the browser's broken-image icon
+        // over the gradient — on a 404, onError fires and we drop back to the
+        // generated avatar, remembering the miss for this session.
         // eslint-disable-next-line @next/next/no-img-element
         <img
           src={`/api/avatar?email=${encodeURIComponent(key)}`}
@@ -53,7 +56,9 @@ export function Avatar({
           height={size}
           loading="lazy"
           decoding="async"
-          className="absolute inset-0 h-full w-full object-cover"
+          className="absolute inset-0 h-full w-full object-cover transition-opacity duration-200"
+          style={{ opacity: loaded ? 1 : 0 }}
+          onLoad={() => setLoaded(true)}
           onError={() => {
             noPhoto.add(key);
             setFailed(true);

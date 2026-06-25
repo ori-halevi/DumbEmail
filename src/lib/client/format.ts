@@ -18,6 +18,17 @@ function intl(opts: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
   return new Intl.DateTimeFormat(INTL_LOCALE[currentLocale], opts);
 }
 
+/** The active BCP-47 locale, for ad-hoc Intl calls (e.g. a calendar event date). */
+export function intlLocale(): string {
+  return INTL_LOCALE[currentLocale];
+}
+
+/** A locale-grouped integer — admin counts etc., so separators follow the chosen
+ *  UI language rather than the browser's. */
+export function formatNumber(n: number): string {
+  return new Intl.NumberFormat(INTL_LOCALE[currentLocale]).format(n);
+}
+
 function startOfDay(d: Date): number {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 }

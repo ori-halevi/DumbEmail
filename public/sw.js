@@ -4,8 +4,8 @@
 // client-rendered (the actual mail is fetched in the browser and falls back to
 // the localStorage snapshot), so a cached shell carries no stale mail — it just
 // lets the app boot offline and render from saved data instead of a dead wall.
-const CACHE = "dumbemail-v4"; // offline shell + immutable static assets
-const PAGE_CACHE = "dumbemail-pages-v4"; // navigated page shells (LRU-capped)
+const CACHE = "dumbemail-v5"; // offline shell + immutable static assets
+const PAGE_CACHE = "dumbemail-pages-v5"; // navigated page shells (LRU-capped)
 const PAGE_MAX = 60; // cap so browsing many threads can't bloat storage
 const SHELL = ["/offline.html", "/icon.svg?v=2", "/icons/icon-192.png?v=2"];
 

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireActiveAccount } from "@/lib/auth/session";
+import { accountRateLimit } from "@/lib/security/route-limit";
 import { sendReply, type OutgoingAttachment } from "@/lib/smtp/send";
 import { messageDTO } from "@/lib/api/serialize";
 
@@ -12,15 +13,16 @@ const MAX_TOTAL_BYTES = 20 * 1024 * 1024; // 20MB cap on outgoing attachments
 const schema = z.object({
   threadId: z.string().min(1),
   contactId: z.string().min(1),
-  body: z.string().min(1, "ההודעה ריקה"),
-  bodyHtml: z.string().nullable().optional(),
+  body: z.string().min(1, "ההודעה ריקה").max(100_000, "ההודעה ארוכה מדי"),
+  bodyHtml: z.string().max(1_000_000).nullable().optional(),
   replyToMessageId: z.string().nullable().optional(),
   replyAll: z.boolean().optional(),
   toOverride: z
-    .array(z.object({ address: z.string(), name: z.string().nullable() }))
+    .array(z.object({ address: z.string().max(320), name: z.string().max(200).nullable() }))
+    .max(100)
     .optional(),
   includeHistory: z.boolean().optional(),
-  fromAddress: z.string().optional(),
+  fromAddress: z.string().max(320).optional(),
 });
 
 export async function POST(req: Request) {
@@ -28,6 +30,8 @@ export async function POST(req: Request) {
   if (gate.error)
     return NextResponse.json({ error: gate.error.message }, { status: gate.error.status });
   const { account } = gate;
+  const limited = accountRateLimit(account.id, "send", { limit: 30, windowMs: 60_000 });
+  if (limited) return limited;
 
   // The composer sends multipart/form-data when there are attachments, plain
   // JSON otherwise. Normalize both into the same validated shape.

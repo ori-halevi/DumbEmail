@@ -19,6 +19,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { Header } from "@/components/Header";
+import { useScreenBack } from "@/components/util/useBackClose";
 import { Avatar } from "@/components/Avatar";
 import { AppLink } from "@/components/AppLink";
 import { LogoutDialog } from "@/components/LogoutDialog";
@@ -86,6 +87,10 @@ export function SettingsScreen({
   lastSyncAt: number | null;
 }) {
   const { prefs, t, locale, setLang, setTheme, update } = usePrefs();
+
+  // Let the native browser Back pop back up to the inbox (this just clears any
+  // stale Back-guard the screen we came from left armed — see useScreenBack).
+  useScreenBack();
 
   const [name, setName] = useState(displayName ?? "");
   const [savingName, setSavingName] = useState(false);
@@ -167,15 +172,15 @@ export function SettingsScreen({
         <div className="flex items-center gap-3 px-4 py-5" style={{ background: "var(--chat-panel)", borderBottom: "1px solid var(--border)" }}>
           <Avatar name={shownName} color={avatarColor(email)} email={email} size={60} />
           <div className="min-w-0">
-            <div className="truncate text-[18px] font-bold">{shownName}</div>
-            <div className="truncate text-[13px]" style={{ color: "var(--muted)" }} dir="ltr">{email}</div>
+            <div className="truncate text-[1.125rem] font-bold">{shownName}</div>
+            <div className="truncate text-[0.8125rem]" style={{ color: "var(--muted)" }} dir="ltr">{email}</div>
           </div>
         </div>
 
         {/* Account */}
         <Section icon={<User className="h-4 w-4" />} title={t("settings.section.account")}>
           <div className="px-4 py-3" style={{ borderBottom: "1px solid var(--border)" }}>
-            <label className="mb-1 block text-[12px] font-medium" style={{ color: "var(--muted)" }}>
+            <label className="mb-1 block text-[0.75rem] font-medium" style={{ color: "var(--muted)" }}>
               {t("settings.account.displayName")}
             </label>
             <div className="flex items-center gap-2">
@@ -197,7 +202,7 @@ export function SettingsScreen({
                 {nameSaved ? t("common.saved") : t("common.save")}
               </button>
             </div>
-            <p className="mt-1 text-[11px]" style={{ color: "var(--muted)" }}>
+            <p className="mt-1 text-[0.6875rem]" style={{ color: "var(--muted)" }}>
               {t("settings.account.displayNameHint")}
             </p>
           </div>
@@ -206,7 +211,7 @@ export function SettingsScreen({
             icon={<ShieldCheck className="h-4 w-4" />}
             label={t("settings.account.status")}
             value={
-              <span className="rounded-full px-2 py-0.5 text-[11px] font-semibold" style={{ background: statusColor.bg, color: statusColor.color }}>
+              <span className="rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold" style={{ background: statusColor.bg, color: statusColor.color }}>
                 {t(STATUS_KEY[status] ?? "admin.status.error")}
               </span>
             }
@@ -218,7 +223,7 @@ export function SettingsScreen({
         {/* Appearance */}
         <Section icon={<Palette className="h-4 w-4" />} title={t("settings.section.appearance")}>
           <div className="px-4 py-3" style={{ borderBottom: "1px solid var(--border)" }}>
-            <div className="mb-2 text-[13px] font-medium">{t("settings.theme")}</div>
+            <div className="mb-2 text-[0.8125rem] font-medium">{t("settings.theme")}</div>
             <div className="flex flex-wrap gap-2">
               {THEMES.map((th) => {
                 const selected = prefs.theme === th.key;
@@ -227,7 +232,7 @@ export function SettingsScreen({
                     key={th.key}
                     onClick={() => setTheme(th.key as ThemeKey)}
                     aria-pressed={selected}
-                    className="flex items-center gap-2 rounded-full py-1.5 pe-3 ps-1.5 text-[13px]"
+                    className="flex items-center gap-2 rounded-full py-1.5 pe-3 ps-1.5 text-[0.8125rem]"
                     style={{ border: `1px solid ${selected ? "var(--accent)" : "var(--border)"}`, background: selected ? "var(--chat-panel)" : "transparent" }}
                   >
                     <span className="flex h-7 w-7 items-center justify-center overflow-hidden rounded-full" style={{ background: th.swatch.bg }} aria-hidden>
@@ -243,7 +248,7 @@ export function SettingsScreen({
           {/* Chat wallpaper — each swatch previews the real pattern (data-wallpaper
               on the swatch drives the same CSS the chat canvas uses). */}
           <div className="px-4 py-3" style={{ borderBottom: "1px solid var(--border)" }}>
-            <div className="mb-2 text-[13px] font-medium">{t("settings.wallpaper")}</div>
+            <div className="mb-2 text-[0.8125rem] font-medium">{t("settings.wallpaper")}</div>
             <div className="flex flex-wrap gap-2">
               {WALLPAPERS.map((w) => {
                 const selected = prefs.chatWallpaper === w.key;
@@ -252,7 +257,7 @@ export function SettingsScreen({
                     key={w.key}
                     onClick={() => update({ chatWallpaper: w.key as WallpaperKey })}
                     aria-pressed={selected}
-                    className="flex items-center gap-2 rounded-full py-1.5 pe-3 ps-1.5 text-[13px]"
+                    className="flex items-center gap-2 rounded-full py-1.5 pe-3 ps-1.5 text-[0.8125rem]"
                     style={{ border: `1px solid ${selected ? "var(--accent)" : "var(--border)"}`, background: selected ? "var(--chat-panel)" : "transparent" }}
                   >
                     <span
@@ -269,7 +274,7 @@ export function SettingsScreen({
             </div>
           </div>
           <div className="px-4 py-3">
-            <div className="mb-2 flex items-center gap-2 text-[13px] font-medium">
+            <div className="mb-2 flex items-center gap-2 text-[0.8125rem] font-medium">
               <Globe className="h-4 w-4" style={{ color: "var(--muted)" }} />
               {t("settings.language")}
             </div>
@@ -281,7 +286,7 @@ export function SettingsScreen({
                     key={l}
                     onClick={() => setLang(l)}
                     aria-pressed={selected}
-                    className="flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[13px]"
+                    className="flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[0.8125rem]"
                     style={{ border: `1px solid ${selected ? "var(--accent)" : "var(--border)"}`, background: selected ? "var(--chat-panel)" : "transparent" }}
                   >
                     {t(`lang.${l}`)}
@@ -302,7 +307,7 @@ export function SettingsScreen({
             onChange={(v) => update({ autoSync: v })}
           />
           <div className="px-4 py-3" style={{ opacity: prefs.autoSync ? 1 : 0.5 }}>
-            <div className="mb-2 text-[13px] font-medium">{t("settings.sync.interval")}</div>
+            <div className="mb-2 text-[0.8125rem] font-medium">{t("settings.sync.interval")}</div>
             <div className="flex flex-wrap gap-2">
               {SYNC_INTERVALS.map((sec) => {
                 const selected = prefs.syncIntervalSec === sec;
@@ -312,7 +317,7 @@ export function SettingsScreen({
                     disabled={!prefs.autoSync}
                     onClick={() => update({ syncIntervalSec: sec as SyncInterval })}
                     aria-pressed={selected}
-                    className="rounded-full px-3 py-1.5 text-[13px]"
+                    className="rounded-full px-3 py-1.5 text-[0.8125rem]"
                     style={{ border: `1px solid ${selected ? "var(--accent)" : "var(--border)"}`, background: selected ? "var(--accent)" : "transparent", color: selected ? "#fff" : "var(--fg)" }}
                   >
                     {t(`settings.sync.int.${sec}`)}
@@ -351,7 +356,7 @@ export function SettingsScreen({
           />
           <div className="px-4 py-3" style={{ borderBottom: "1px solid var(--border)" }}>
             <div
-              className="mb-2 text-[13px] font-medium"
+              className="mb-2 text-[0.8125rem] font-medium"
               style={{ opacity: prefs.undoSend ? 1 : 0.5 }}
             >
               {t("settings.chats.undoSendWindow")}
@@ -365,7 +370,7 @@ export function SettingsScreen({
                     disabled={!prefs.undoSend}
                     onClick={() => update({ undoSendSeconds: sec as UndoSeconds })}
                     aria-pressed={selected}
-                    className="rounded-full px-3 py-1.5 text-[13px] disabled:opacity-50"
+                    className="rounded-full px-3 py-1.5 text-[0.8125rem] disabled:opacity-50"
                     style={{
                       border: `1px solid ${selected ? "var(--accent)" : "var(--border)"}`,
                       background: selected ? "var(--accent)" : "transparent",
@@ -384,7 +389,7 @@ export function SettingsScreen({
         <Section icon={<Type className="h-4 w-4" />} title={t("settings.section.compose")}>
           {/* Default font */}
           <div className="px-4 py-3" style={{ borderBottom: "1px solid var(--border)" }}>
-            <div className="mb-2 text-[13px] font-medium">{t("settings.compose.font")}</div>
+            <div className="mb-2 text-[0.8125rem] font-medium">{t("settings.compose.font")}</div>
             <div className="flex flex-wrap gap-2">
               {COMPOSE_FONTS.map((f) => {
                 const selected = prefs.composeFont === f;
@@ -393,7 +398,7 @@ export function SettingsScreen({
                     key={f}
                     onClick={() => update({ composeFont: f })}
                     aria-pressed={selected}
-                    className="rounded-full px-3 py-1.5 text-[13px]"
+                    className="rounded-full px-3 py-1.5 text-[0.8125rem]"
                     style={{
                       border: `1px solid ${selected ? "var(--accent)" : "var(--border)"}`,
                       background: selected ? "var(--accent)" : "transparent",
@@ -410,7 +415,7 @@ export function SettingsScreen({
 
           {/* Default size */}
           <div className="px-4 py-3" style={{ borderBottom: "1px solid var(--border)" }}>
-            <div className="mb-2 text-[13px] font-medium">{t("settings.compose.size")}</div>
+            <div className="mb-2 text-[0.8125rem] font-medium">{t("settings.compose.size")}</div>
             <div className="flex flex-wrap gap-2">
               {COMPOSE_SIZES.map((sz) => {
                 const selected = prefs.composeSize === sz;
@@ -419,7 +424,7 @@ export function SettingsScreen({
                     key={sz}
                     onClick={() => update({ composeSize: sz as ComposeSize })}
                     aria-pressed={selected}
-                    className="rounded-full px-3 py-1.5 text-[13px]"
+                    className="rounded-full px-3 py-1.5 text-[0.8125rem]"
                     style={{
                       border: `1px solid ${selected ? "var(--accent)" : "var(--border)"}`,
                       background: selected ? "var(--accent)" : "transparent",
@@ -435,12 +440,12 @@ export function SettingsScreen({
 
           {/* Default color + live preview */}
           <div className="px-4 py-3" style={{ borderBottom: "1px solid var(--border)" }}>
-            <div className="mb-2 text-[13px] font-medium">{t("settings.compose.color")}</div>
+            <div className="mb-2 text-[0.8125rem] font-medium">{t("settings.compose.color")}</div>
             <div className="flex flex-wrap items-center gap-2">
               <button
                 onClick={() => update({ composeColor: "" })}
                 aria-pressed={prefs.composeColor === ""}
-                className="rounded-full px-3 py-1.5 text-[13px]"
+                className="rounded-full px-3 py-1.5 text-[0.8125rem]"
                 style={{
                   border: `1px solid ${prefs.composeColor === "" ? "var(--accent)" : "var(--border)"}`,
                   background: prefs.composeColor === "" ? "var(--accent)" : "transparent",
@@ -481,7 +486,7 @@ export function SettingsScreen({
 
           {/* Signature mode */}
           <div className="px-4 py-3" style={{ borderBottom: "1px solid var(--border)" }}>
-            <div className="mb-2 text-[13px] font-medium">{t("settings.sig.mode")}</div>
+            <div className="mb-2 text-[0.8125rem] font-medium">{t("settings.sig.mode")}</div>
             <div className="flex flex-wrap gap-2">
               {(["off", "newChat", "always"] as SignatureMode[]).map((m) => {
                 const selected = prefs.signatureMode === m;
@@ -490,7 +495,7 @@ export function SettingsScreen({
                     key={m}
                     onClick={() => update({ signatureMode: m })}
                     aria-pressed={selected}
-                    className="rounded-full px-3 py-1.5 text-[13px]"
+                    className="rounded-full px-3 py-1.5 text-[0.8125rem]"
                     style={{
                       border: `1px solid ${selected ? "var(--accent)" : "var(--border)"}`,
                       background: selected ? "var(--accent)" : "transparent",
@@ -507,17 +512,17 @@ export function SettingsScreen({
           {/* Signatures list */}
           <div className="px-4 py-3">
             <div className="mb-2 flex items-center justify-between">
-              <div className="text-[13px] font-medium">{t("settings.sig.list")}</div>
+              <div className="text-[0.8125rem] font-medium">{t("settings.sig.list")}</div>
               <button
                 onClick={addSignature}
-                className="flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[12px] font-medium"
+                className="flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[0.75rem] font-medium"
                 style={{ border: "1px solid var(--border)", color: "var(--accent)" }}
               >
                 <Plus className="h-3.5 w-3.5" /> {t("settings.sig.add")}
               </button>
             </div>
             {prefs.signatures.length === 0 ? (
-              <p className="text-[12px]" style={{ color: "var(--muted)" }}>
+              <p className="text-[0.75rem]" style={{ color: "var(--muted)" }}>
                 {t("settings.sig.empty")}
               </p>
             ) : (
@@ -537,7 +542,7 @@ export function SettingsScreen({
                         <button
                           onClick={() => update({ activeSignatureId: sig.id })}
                           aria-pressed={active}
-                          className="flex shrink-0 items-center gap-1.5 text-[12px] font-medium"
+                          className="flex shrink-0 items-center gap-1.5 text-[0.75rem] font-medium"
                           style={{ color: active ? "var(--accent)" : "var(--muted)" }}
                         >
                           <span
@@ -558,7 +563,7 @@ export function SettingsScreen({
                           onChange={(e) => updateSignature(sig.id, { name: e.target.value.slice(0, 80) })}
                           placeholder={t("settings.sig.namePlaceholder")}
                           dir="auto"
-                          className="min-w-0 flex-1 rounded px-2 py-1 text-[12px] outline-none"
+                          className="min-w-0 flex-1 rounded px-2 py-1 text-[0.75rem] outline-none"
                           style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
                         />
                         <button onClick={() => deleteSignature(sig.id)} aria-label={t("common.delete")}>
@@ -596,7 +601,7 @@ export function SettingsScreen({
         {/* Data & storage */}
         <Section icon={<Database className="h-4 w-4" />} title={t("settings.section.data")}>
           <div className="px-4 py-3">
-            <p className="mb-3 text-[12px]" style={{ color: "var(--muted)" }}>{t("settings.data.hint")}</p>
+            <p className="mb-3 text-[0.75rem]" style={{ color: "var(--muted)" }}>{t("settings.data.hint")}</p>
             <button
               onClick={syncNow}
               disabled={syncing}
@@ -606,16 +611,16 @@ export function SettingsScreen({
               {syncing ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
               {t("settings.data.syncNow")}
             </button>
-            {syncNote && <p className="mt-2 text-[12px]" style={{ color: "var(--muted)" }}>{syncNote}</p>}
+            {syncNote && <p className="mt-2 text-[0.75rem]" style={{ color: "var(--muted)" }}>{syncNote}</p>}
           </div>
         </Section>
 
         {/* About */}
         <Section icon={<Info className="h-4 w-4" />} title={t("settings.section.about")}>
           <div className="px-4 py-3">
-            <div className="text-[15px] font-bold">{t("app.name")}</div>
-            <p className="mt-0.5 text-[12px]" style={{ color: "var(--muted)" }}>{t("settings.about.tagline")}</p>
-            <p className="mt-2 text-[12px]" style={{ color: "var(--muted)" }}>
+            <div className="text-[0.9375rem] font-bold">{t("app.name")}</div>
+            <p className="mt-0.5 text-[0.75rem]" style={{ color: "var(--muted)" }}>{t("settings.about.tagline")}</p>
+            <p className="mt-2 text-[0.75rem]" style={{ color: "var(--muted)" }}>
               {t("settings.about.version")} {APP_VERSION}
             </p>
             {/* The app's own link, read live from the browser (domain-agnostic). */}
@@ -646,7 +651,7 @@ export function SettingsScreen({
 function Section({ icon, title, children }: { icon: React.ReactNode; title: string; children: React.ReactNode }) {
   return (
     <section className="mt-3">
-      <div className="flex items-center gap-2 px-4 pb-1.5 text-[12px] font-semibold uppercase tracking-wide" style={{ color: "var(--accent)" }}>
+      <div className="flex items-center gap-2 px-4 pb-1.5 text-[0.75rem] font-semibold uppercase tracking-wide" style={{ color: "var(--accent)" }}>
         {icon}
         {title}
       </div>
@@ -674,10 +679,10 @@ function InfoRow({
     <div className="px-4 py-3" style={last ? undefined : { borderBottom: "1px solid var(--border)" }}>
       <div className="flex items-center gap-3">
         <span style={{ color: "var(--muted)" }}>{icon}</span>
-        <span className="flex-1 text-[14px]">{label}</span>
-        <span className="text-[13px]" style={{ color: "var(--muted)" }}>{value}</span>
+        <span className="flex-1 text-[0.875rem]">{label}</span>
+        <span className="text-[0.8125rem]" style={{ color: "var(--muted)" }}>{value}</span>
       </div>
-      {hint && <p className="mt-1 ps-7 text-[11px]" style={{ color: "var(--muted)" }}>{hint}</p>}
+      {hint && <p className="mt-1 ps-7 text-[0.6875rem]" style={{ color: "var(--muted)" }}>{hint}</p>}
     </div>
   );
 }
@@ -696,8 +701,8 @@ function ToggleRow({
   return (
     <div className="flex items-center gap-3 px-4 py-3" style={{ borderBottom: "1px solid var(--border)" }}>
       <div className="min-w-0 flex-1">
-        <div className="text-[14px] font-medium">{label}</div>
-        {hint && <div className="mt-0.5 text-[11px]" style={{ color: "var(--muted)" }}>{hint}</div>}
+        <div className="text-[0.875rem] font-medium">{label}</div>
+        {hint && <div className="mt-0.5 text-[0.6875rem]" style={{ color: "var(--muted)" }}>{hint}</div>}
       </div>
       <Toggle on={on} onChange={onChange} />
     </div>

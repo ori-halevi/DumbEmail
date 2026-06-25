@@ -24,8 +24,11 @@ WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
-# Next standalone needs a public/ dir to copy even when empty.
-RUN mkdir -p public && npm run build
+# Next standalone needs a public/ dir to copy even when empty. Invoke the Next CLI
+# through `node` directly (not the node_modules/.bin/next symlink) so the build
+# never trips on a missing exec bit or a noexec build mount ("next: Permission
+# denied") — node runs the CLI's JS as a plain argument.
+RUN mkdir -p public && node node_modules/next/dist/bin/next build
 
 # ── runner: minimal production image ──────────────────────────────────────────
 FROM node:22-bookworm-slim AS runner

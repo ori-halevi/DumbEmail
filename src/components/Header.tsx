@@ -14,6 +14,7 @@ export function Header({
   start,
   actions,
   onTitleClick,
+  forceLtr,
 }: {
   title: React.ReactNode;
   subtitle?: React.ReactNode;
@@ -24,21 +25,24 @@ export function Header({
   // When set, the avatar + title/subtitle block becomes a button (e.g. tap the
   // contact panel to open their profile).
   onTitleClick?: () => void;
+  // Pin this bar to LTR regardless of UI language — the app's own title bar is a
+  // brand row (logo on the left, account on the right) and must never flip to RTL.
+  forceLtr?: boolean;
 }) {
   const router = useRouter();
   const t = useT();
 
-  // Back should land wherever the user actually came from — the Groups tab, a
-  // search result, or the per-contact thread list — not a single hardcoded
-  // parent. So prefer real browser history; `backHref` is only the fallback for
-  // a direct load / opened-in-new-tab where there's no in-app history to pop.
+  // Mirror the device/hardware Back exactly: pop the browser history to the
+  // previous screen. The history is hierarchical — the app only pushes going DOWN
+  // the spine (inbox → topics → chat) — so a pop lands on the parent, the same
+  // place every time, and never jumps to some unrelated screen. Only the
+  // degenerate "nothing to pop" case (a cold deep-link load with no in-app
+  // history) falls back to the declared parent so the chevron is never a dead end.
   function goBack() {
     if (typeof window !== "undefined" && window.history.length > 1) {
       router.back();
-    } else if (backHref) {
-      router.push(backHref);
     } else {
-      router.back();
+      router.push(backHref ?? "/chats");
     }
   }
 
@@ -48,6 +52,7 @@ export function Header({
       <ConnectionBanner />
       <header
         className="flex items-center gap-2 px-2 py-2 text-fg"
+        dir={forceLtr ? "ltr" : undefined}
         style={{ background: "var(--chat-header)", borderBottom: "1px solid var(--border)" }}
       >
         {back && (
@@ -66,9 +71,9 @@ export function Header({
         >
           {start}
           <div className="min-w-0 flex-1">
-            <div className="truncate text-base font-semibold leading-tight">{title}</div>
+            <div className="truncate text-base font-semibold leading-tight" dir="auto">{title}</div>
             {subtitle && (
-              <div className="truncate text-xs" style={{ color: "var(--muted)" }}>
+              <div className="truncate text-xs" style={{ color: "var(--muted)" }} dir="auto">
                 {subtitle}
               </div>
             )}
@@ -78,9 +83,9 @@ export function Header({
         <>
           {start}
           <div className="min-w-0 flex-1">
-            <div className="truncate text-base font-semibold leading-tight">{title}</div>
+            <div className="truncate text-base font-semibold leading-tight" dir="auto">{title}</div>
             {subtitle && (
-              <div className="truncate text-xs" style={{ color: "var(--muted)" }}>
+              <div className="truncate text-xs" style={{ color: "var(--muted)" }} dir="auto">
                 {subtitle}
               </div>
             )}

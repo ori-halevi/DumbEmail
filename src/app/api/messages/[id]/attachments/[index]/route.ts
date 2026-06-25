@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getSessionAccount } from "@/lib/auth/session";
+import { requireActiveAccount } from "@/lib/auth/session";
 import { getAttachment, getMessage } from "@/lib/db/queries";
 
 export const runtime = "nodejs";
@@ -10,8 +10,9 @@ export async function GET(
   req: Request,
   { params }: { params: Promise<{ id: string; index: string }> },
 ) {
-  const account = await getSessionAccount();
-  if (!account) return NextResponse.json({ error: "לא מחובר" }, { status: 401 });
+  const gate = await requireActiveAccount();
+  if (gate.error) return NextResponse.json({ error: gate.error.message }, { status: gate.error.status });
+  const account = gate.account;
 
   const { id, index } = await params;
   // Confirm the message belongs to this account before exposing its parts.

@@ -20,9 +20,11 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { Header } from "@/components/Header";
+import { useScreenBack } from "@/components/util/useBackClose";
 import { usePrefs } from "@/components/prefs/PrefsProvider";
 import type { MessageKey } from "@/lib/i18n";
 import { api, type AdminStatus } from "@/lib/client/api";
+import { formatNumber } from "@/lib/client/format";
 import type { AdminAccountDTO, AdminOverviewDTO } from "@/lib/api/dto";
 
 type TabId = "overview" | "users" | "activity" | "storage" | "maintenance";
@@ -67,6 +69,11 @@ export function AdminScreen({ myEmail }: { myEmail: string }) {
   const [overview, setOverview] = useState<AdminOverviewDTO | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  // Let the native browser Back pop back up to the inbox (this just clears any
+  // stale Back-guard the screen we came from left armed — see useScreenBack).
+  // The lateral tabs aren't a drill-down, so Back leaves the screen, not the tab.
+  useScreenBack();
 
   const when = useCallback(
     (ms: number | null): string =>
@@ -132,14 +139,14 @@ export function AdminScreen({ myEmail }: { myEmail: string }) {
               key={x.id}
               onClick={() => setTab(x.id)}
               aria-pressed={active}
-              className="flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-[13px] font-medium"
+              className="flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-[0.8125rem] font-medium"
               style={{ background: active ? "var(--accent)" : "transparent", color: active ? "#fff" : "var(--muted)" }}
             >
               <x.Icon className="h-4 w-4" />
               {t(x.labelKey)}
               {x.id === "users" && pendingCount > 0 && (
                 <span
-                  className="flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-bold"
+                  className="flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[0.625rem] font-bold"
                   style={{ background: active ? "rgba(255,255,255,0.25)" : "#f59e0b", color: "#fff" }}
                 >
                   {pendingCount > 99 ? "99+" : pendingCount}
@@ -151,7 +158,7 @@ export function AdminScreen({ myEmail }: { myEmail: string }) {
       </div>
 
       <div className="scroll-area flex-1 overflow-y-auto px-3 py-4 sm:px-4">
-        <h1 className="mb-3 flex items-center gap-2 text-[17px] font-bold">
+        <h1 className="mb-3 flex items-center gap-2 text-[1.0625rem] font-bold">
           {ActiveIcon && <ActiveIcon className="h-5 w-5" style={{ color: "var(--accent)" }} />}
           {t(TABS.find((x) => x.id === tab)!.labelKey)}
         </h1>
@@ -200,9 +207,9 @@ function OverviewSection({
     { label: t("admin.ov.pending"), value: String(overview.pending), accent: overview.pending > 0 ? "#b45309" : undefined, icon: Clock },
     { label: t("admin.ov.active"), value: String(overview.active), accent: "#15803d", icon: Check },
     { label: t("admin.ov.suspended"), value: String(overview.suspended), accent: overview.suspended > 0 ? "#b91c1c" : undefined, icon: Ban },
-    { label: t("admin.ov.messages"), value: overview.messages.toLocaleString(), icon: Mail },
-    { label: t("admin.ov.contacts"), value: overview.contacts.toLocaleString(), icon: Users },
-    { label: t("admin.ov.attachments"), value: `${overview.attachments.toLocaleString()} · ${formatBytes(overview.attachmentBytes)}`, icon: Database },
+    { label: t("admin.ov.messages"), value: formatNumber(overview.messages), icon: Mail },
+    { label: t("admin.ov.contacts"), value: formatNumber(overview.contacts), icon: Users },
+    { label: t("admin.ov.attachments"), value: `${formatNumber(overview.attachments)} · ${formatBytes(overview.attachmentBytes)}`, icon: Database },
     { label: t("admin.ov.dbSize"), value: formatBytes(overview.dbBytes), icon: HardDrive },
   ];
   return (
@@ -218,7 +225,7 @@ function OverviewSection({
         {pendingCount > 0 && (
           <button
             onClick={onReviewUsers}
-            className="shrink-0 rounded-lg px-3 py-1.5 text-[13px] font-semibold text-white"
+            className="shrink-0 rounded-lg px-3 py-1.5 text-[0.8125rem] font-semibold text-white"
             style={{ background: "var(--accent)" }}
           >
             {t("admin.ov.reviewUsers")}
@@ -229,11 +236,11 @@ function OverviewSection({
       <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
         {cards.map((c) => (
           <div key={c.label} className="rounded-xl p-3" style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}>
-            <div className="flex items-center gap-1.5 text-[11px] font-medium" style={{ color: "var(--muted)" }}>
+            <div className="flex items-center gap-1.5 text-[0.6875rem] font-medium" style={{ color: "var(--muted)" }}>
               <c.icon className="h-3.5 w-3.5" />
               {c.label}
             </div>
-            <div className="mt-1 text-[20px] font-bold" style={{ color: c.accent ?? "var(--fg)" }}>
+            <div className="mt-1 text-[1.25rem] font-bold" style={{ color: c.accent ?? "var(--fg)" }}>
               {c.value}
             </div>
           </div>
@@ -364,12 +371,12 @@ function ActivitySection({ accounts, when }: { accounts: AdminAccountDTO[]; when
               )}
             </span>
             <div className="min-w-0 flex-1">
-              <div className="truncate text-[14px] font-medium" dir="ltr">{e.email}</div>
-              <div className="text-[12px]" style={{ color: "var(--muted)" }}>
+              <div className="truncate text-[0.875rem] font-medium" dir="ltr">{e.email}</div>
+              <div className="text-[0.75rem]" style={{ color: "var(--muted)" }}>
                 {e.type === "signup" ? t("admin.act.signup") : t("admin.act.lastSync")}
               </div>
             </div>
-            <span className="shrink-0 text-[12px]" style={{ color: "var(--muted)" }}>{when(e.ts)}</span>
+            <span className="shrink-0 text-[0.75rem]" style={{ color: "var(--muted)" }}>{when(e.ts)}</span>
           </li>
         ))}
       </ul>
@@ -388,7 +395,7 @@ function StorageSection({ accounts, dbBytes }: { accounts: AdminAccountDTO[]; db
       <p className="text-sm" style={{ color: "var(--muted)" }}>{t("admin.st.intro")}</p>
       <div className="flex items-center gap-2 rounded-xl px-4 py-3" style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}>
         <HardDrive className="h-5 w-5" style={{ color: "var(--accent)" }} />
-        <span className="flex-1 text-[14px]">{t("admin.st.totalDb")}</span>
+        <span className="flex-1 text-[0.875rem]">{t("admin.st.totalDb")}</span>
         <span className="font-bold">{formatBytes(dbBytes)}</span>
       </div>
 
@@ -396,7 +403,7 @@ function StorageSection({ accounts, dbBytes }: { accounts: AdminAccountDTO[]; db
         <p className="py-6 text-center text-sm" style={{ color: "var(--muted)" }}>{t("admin.st.empty")}</p>
       ) : (
         <div className="overflow-hidden rounded-xl" style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}>
-          <table className="w-full text-[13px]">
+          <table className="w-full text-[0.8125rem]">
             <thead>
               <tr style={{ color: "var(--muted)" }}>
                 <th className="px-3 py-2 text-start font-semibold">{t("admin.st.user")}</th>
@@ -409,8 +416,8 @@ function StorageSection({ accounts, dbBytes }: { accounts: AdminAccountDTO[]; db
               {sorted.map((a) => (
                 <tr key={a.id} style={{ borderTop: "1px solid var(--border)" }}>
                   <td className="max-w-[160px] truncate px-3 py-2" dir="ltr">{a.email}</td>
-                  <td className="px-2 py-2 text-end tabular-nums">{a.messages.toLocaleString()}</td>
-                  <td className="px-2 py-2 text-end tabular-nums">{a.attachments.toLocaleString()}</td>
+                  <td className="px-2 py-2 text-end tabular-nums">{formatNumber(a.messages)}</td>
+                  <td className="px-2 py-2 text-end tabular-nums">{formatNumber(a.attachments)}</td>
                   <td className="px-3 py-2 text-end tabular-nums">{formatBytes(a.attachmentBytes)}</td>
                 </tr>
               ))}
@@ -472,7 +479,7 @@ function MaintenanceSection({ accounts, onChanged }: { accounts: AdminAccountDTO
           <select
             value={clearId}
             onChange={(e) => setClearId(e.target.value)}
-            className="h-9 rounded-lg px-2 text-[13px] outline-none"
+            className="h-9 rounded-lg px-2 text-[0.8125rem] outline-none"
             style={{ background: "var(--chat-bg)", border: "1px solid var(--border)" }}
             dir="ltr"
           >
@@ -515,8 +522,8 @@ function MaintenanceSection({ accounts, onChanged }: { accounts: AdminAccountDTO
 function MaintCard({ title, hint, children }: { title: string; hint: string; children: React.ReactNode }) {
   return (
     <div className="rounded-xl p-3" style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}>
-      <div className="text-[14px] font-semibold">{title}</div>
-      <p className="mb-2.5 mt-0.5 text-[12px]" style={{ color: "var(--muted)" }}>{hint}</p>
+      <div className="text-[0.875rem] font-semibold">{title}</div>
+      <p className="mb-2.5 mt-0.5 text-[0.75rem]" style={{ color: "var(--muted)" }}>{hint}</p>
       {children}
     </div>
   );
@@ -539,7 +546,7 @@ function RunButton({
     <button
       onClick={onClick}
       disabled={busy || disabled}
-      className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-semibold text-white disabled:opacity-50"
+      className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[0.8125rem] font-semibold text-white disabled:opacity-50"
       style={{ background: danger ? "#b91c1c" : "var(--accent)" }}
     >
       {busy && <Loader2 className="h-4 w-4 animate-spin" />}

@@ -58,6 +58,9 @@ export interface ContactDTO {
   lastMessageAt: number | null;
   lastSnippet: string | null;
   messageCount: number;
+  // How many 1:1 conversation topics exist with this contact (threads with
+  // messages) — shown on the contacts list. 0 on single-contact reads.
+  threadCount: number;
   unreadCount: number;
   senderType: "person" | "channel" | "bot";
   pinned: boolean;
@@ -66,6 +69,7 @@ export interface ContactDTO {
   snoozedUntil: number | null;
   canUnsubscribe: boolean;
   hasDirect: boolean; // has a 1:1 (non-group) thread — drives people/groups split
+  inInbox: boolean; // 1:1 conversation is in the Inbox (active) vs archived
 }
 
 export interface GroupThreadDTO {
@@ -79,6 +83,7 @@ export interface GroupThreadDTO {
   participants: AddressDTO[];
   muted: boolean; // local-only: notifications silenced
   archived: boolean; // local-only: hidden from the Groups list
+  inInbox: boolean; // group conversation is in the Inbox (active) vs archived
 }
 
 export interface ThreadDTO {
@@ -98,6 +103,7 @@ export interface ThreadDTO {
   isGroup: boolean;
   muted: boolean; // local-only: notifications silenced
   archived: boolean; // local-only: hidden from the list
+  inInbox: boolean; // conversation is in the Inbox (active) vs archived
 }
 
 export interface AddressDTO {

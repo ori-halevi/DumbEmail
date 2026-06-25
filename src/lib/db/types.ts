@@ -52,6 +52,8 @@ export interface ContactListRow extends ContactRow {
   custom_name: string | null; // user-chosen alias (the 🟡 local layer)
   has_unsubscribe: number; // 1 if any message from this contact carries List-Unsubscribe
   has_direct: number; // 1 if this contact has a non-group (1:1) thread
+  in_inbox: number; // 1 if any of this contact's 1:1 messages is in the Inbox (active)
+  thread_count: number; // how many 1:1 conversation topics this contact has (with messages)
 }
 
 /** A group thread for the Groups tab — its subject is the group's "name". */
@@ -67,6 +69,7 @@ export interface GroupThreadRow {
   // From the LEFT JOIN on thread_state (local-only flags); null when no state row.
   muted?: number | null; // 0/1
   archived?: number | null; // 0/1
+  in_inbox?: number; // 1 if any of the thread's messages is in the Inbox (active)
 }
 
 export interface ThreadRow {
@@ -87,6 +90,7 @@ export interface ThreadRow {
   custom_name?: string | null;
   muted?: number | null; // 0/1
   archived?: number | null; // 0/1
+  in_inbox?: number; // 1 if any of the thread's messages is in the Inbox (active)
 }
 
 /** App-local conversation state (pin/mute/snooze/archive). The 🟡 layer. */
@@ -134,6 +138,7 @@ export interface MessageRow {
   gm_labels: string | null; // Gmail X-GM-LABELS (JSON)
   calendar_json: string | null; // parsed iMIP invite {method,event}
   rsvp_status: string | null; // ACCEPTED|DECLINED|TENTATIVE (our reply)
+  in_inbox: number; // 0/1 — currently in the Inbox (drives Inbox vs Archived)
 }
 
 export interface AttachmentRow {

@@ -28,7 +28,7 @@ export function ConnectGuide({ onClose }: { onClose: () => void }) {
 
   return (
     <BottomSheet onClose={onClose} title={t("guide.title")}>
-      <div className="px-4 pb-4 pt-1 text-[14px] leading-relaxed">
+      <div className="px-4 pb-4 pt-1 text-[0.875rem] leading-relaxed">
         <p style={{ color: "var(--muted)" }}>{t("guide.intro")}</p>
 
         <Step n={1} icon={<ShieldCheck className="h-5 w-5" />} title={t("guide.step1.title")}>
@@ -44,10 +44,10 @@ export function ConnectGuide({ onClose }: { onClose: () => void }) {
           </Labeled>
           <Callout>{t("guide.step2.warn")}</Callout>
           <details className="mt-2">
-            <summary className="cursor-pointer text-[13px] font-medium" style={{ color: "var(--muted)" }}>
+            <summary className="cursor-pointer text-[0.8125rem] font-medium" style={{ color: "var(--muted)" }}>
               {t("guide.step2.troubleTitle")}
             </summary>
-            <p className="mt-1 text-[13px]" style={{ color: "var(--muted)" }}>
+            <p className="mt-1 text-[0.8125rem]" style={{ color: "var(--muted)" }}>
               {t("guide.step2.troubleBody")}
             </p>
             <OpenLink href={SECURITY_URL} label={t("guide.step1.open")} hint={t("guide.openHint")} subtle />
@@ -93,15 +93,15 @@ function Step({
     >
       <div className="mb-1.5 flex items-center gap-2">
         <span
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[13px] font-bold text-white"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[0.8125rem] font-bold text-white"
           style={{ background: "var(--accent)" }}
         >
           {n}
         </span>
         <span style={{ color: "var(--accent)" }}>{icon}</span>
-        <span className="text-[15px] font-bold">{title}</span>
+        <span className="text-[0.9375rem] font-bold">{title}</span>
       </div>
-      <div className="ps-9 text-[13.5px]">{children}</div>
+      <div className="ps-9 text-[0.84375rem]">{children}</div>
     </div>
   );
 }
@@ -109,7 +109,7 @@ function Step({
 function Labeled({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="mt-2.5">
-      <div className="mb-1 text-[12px] font-medium" style={{ color: "var(--muted)" }}>
+      <div className="mb-1 text-[0.75rem] font-medium" style={{ color: "var(--muted)" }}>
         {label}
       </div>
       {children}
@@ -134,7 +134,7 @@ function OpenLink({
       target="_blank"
       rel="noopener noreferrer"
       title={hint}
-      className="mt-2 inline-flex items-center gap-2 rounded-lg px-3 py-2 text-[13px] font-semibold active:opacity-80"
+      className="mt-2 inline-flex items-center gap-2 rounded-lg px-3 py-2 text-[0.8125rem] font-semibold active:opacity-80"
       style={
         subtle
           ? { background: "var(--chat-panel)", border: "1px solid var(--border)" }
@@ -162,7 +162,7 @@ function CopyChip({ text }: { text: string }) {
   return (
     <div className="flex items-stretch gap-2">
       <code
-        className="min-w-0 flex-1 select-all truncate rounded-lg px-3 py-2 text-[13px]"
+        className="min-w-0 flex-1 select-all truncate rounded-lg px-3 py-2 text-[0.8125rem]"
         dir="ltr"
         style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
       >
@@ -171,7 +171,7 @@ function CopyChip({ text }: { text: string }) {
       <button
         type="button"
         onClick={copy}
-        className="flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-2 text-[13px] font-semibold active:opacity-80"
+        className="flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-2 text-[0.8125rem] font-semibold active:opacity-80"
         style={{
           background: done ? "#16a34a" : "var(--chat-panel)",
           color: done ? "#fff" : undefined,
@@ -188,7 +188,7 @@ function CopyChip({ text }: { text: string }) {
 function Callout({ children }: { children: React.ReactNode }) {
   return (
     <div
-      className="mt-2.5 flex items-start gap-2 rounded-lg p-2.5 text-[13px] font-medium"
+      className="mt-2.5 flex items-start gap-2 rounded-lg p-2.5 text-[0.8125rem] font-medium"
       style={{ background: "#fef3c7", color: "#92400e" }}
     >
       <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />

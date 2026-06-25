@@ -9,6 +9,12 @@ export function isVerified(authResults: string | null): boolean {
   return /dmarc=pass/.test(s) || /dkim=pass/.test(s);
 }
 
+// These scanners run on untrusted, unbounded body_text for EVERY message. The
+// signals they look for (codes, tracking numbers, receipt totals) sit near the
+// top, so cap the input — keeps them cheap and bounded on a multi-MB body.
+const MAX_SCAN = 50_000;
+const clip = (t: string) => (t.length > MAX_SCAN ? t.slice(0, MAX_SCAN) : t);
+
 // Words that signal "this number is a login/verification code", in EN + HE.
 const OTP_KEYWORDS =
   /(otp|one[-\s]?time|verification|verify|passcode|security code|access code|\bcode\b|קוד|אימות|סיסמ|חד[-\s]?פעמ)/i;
@@ -20,6 +26,7 @@ const OTP_KEYWORDS =
  */
 export function extractOtp(text: string | null): string | null {
   if (!text || !OTP_KEYWORDS.test(text)) return null;
+  text = clip(text);
   const re = /(?<!\d)(\d[\d\s-]{2,9}\d)(?!\d)/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(text)) !== null) {
@@ -87,6 +94,7 @@ const CARRIER_URL: Record<string, (n: string) => string> = {
  */
 export function extractTracking(text: string | null): Tracking | null {
   if (!text || !SHIP_KEYWORDS.test(text)) return null;
+  text = clip(text);
   const ups = /\b(1Z[0-9A-Z]{16})\b/i.exec(text);
   if (ups) {
     const n = ups[1].toUpperCase();
@@ -119,6 +127,7 @@ const MONEY =
 /** Pull a payment total out of a receipt → a small amount card (incoming only). */
 export function extractReceiptTotal(text: string | null): string | null {
   if (!text) return null;
+  text = clip(text);
   const re = new RegExp(TOTAL_KEYWORDS.source, "gi");
   let m: RegExpExecArray | null;
   while ((m = re.exec(text)) !== null) {

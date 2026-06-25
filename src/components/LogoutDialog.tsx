@@ -75,7 +75,7 @@ export function LogoutDialog({
     <BottomSheet onClose={dismiss} title={step === "choose" ? t("logout.title") : undefined}>
       {step === "choose" && (
         <>
-          <p className="px-4 pb-2 pt-1 text-[13px]" style={{ color: "var(--muted)" }}>
+          <p className="px-4 pb-2 pt-1 text-[0.8125rem]" style={{ color: "var(--muted)" }}>
             {t("logout.chooseDesc")}
           </p>
           <ul className="py-1">
@@ -103,26 +103,26 @@ export function LogoutDialog({
       {step === "confirm" && (
         <div className="px-4 pb-1 pt-1">
           <div
-            className="mb-3 flex items-center gap-2 text-[16px] font-bold"
+            className="mb-3 flex items-center gap-2 text-[1rem] font-bold"
             style={{ color: "#ef4444" }}
           >
             <ShieldAlert className="h-5 w-5 shrink-0" />
             {t("logout.confirmTitle")}
           </div>
-          <p className="text-[14px] leading-relaxed" style={{ color: "var(--muted)" }}>
+          <p className="text-[0.875rem] leading-relaxed" style={{ color: "var(--muted)" }}>
             {t("logout.confirmBody", { email })}
           </p>
           <div className="mt-4 flex flex-col gap-2">
             <button
               onClick={forget}
-              className="w-full rounded-xl py-3 text-[15px] font-bold text-white"
+              className="w-full rounded-xl py-3 text-[0.9375rem] font-bold text-white"
               style={{ background: "#ef4444" }}
             >
               {t("logout.confirmCta")}
             </button>
             <button
               onClick={() => setStep("choose")}
-              className="w-full rounded-xl py-3 text-[15px] font-medium"
+              className="w-full rounded-xl py-3 text-[0.9375rem] font-medium"
               style={{ border: "1px solid var(--border)" }}
             >
               {t("common.cancel")}
@@ -134,20 +134,20 @@ export function LogoutDialog({
       {step === "working" && (
         <div className="flex flex-col items-center gap-3 px-6 py-12 text-center">
           <Loader2 className="h-8 w-8 animate-spin" style={{ color: "#ef4444" }} />
-          <p className="text-[15px] font-medium">{t("logout.working")}</p>
+          <p className="text-[0.9375rem] font-medium">{t("logout.working")}</p>
         </div>
       )}
 
       {step === "done" && (
         <div className="flex flex-col items-center gap-3 px-6 py-8 text-center">
           <CheckCircle2 className="h-12 w-12" style={{ color: "var(--accent)" }} />
-          <p className="text-[18px] font-bold">{t("logout.doneTitle")}</p>
-          <p className="text-[14px] leading-relaxed" style={{ color: "var(--muted)" }}>
+          <p className="text-[1.125rem] font-bold">{t("logout.doneTitle")}</p>
+          <p className="text-[0.875rem] leading-relaxed" style={{ color: "var(--muted)" }}>
             {stillIn ? t("logout.doneBodyKept", { email }) : t("logout.doneBodyOut")}
           </p>
           <button
             onClick={() => leave(stillIn)}
-            className="mt-2 w-full rounded-xl py-3 text-[15px] font-bold"
+            className="mt-2 w-full rounded-xl py-3 text-[0.9375rem] font-bold"
             style={{ background: "var(--accent)", color: "var(--accent-text)" }}
           >
             {t("logout.doneCta")}
@@ -158,18 +158,18 @@ export function LogoutDialog({
       {step === "error" && (
         <div className="flex flex-col items-center gap-3 px-6 py-8 text-center">
           <ShieldAlert className="h-10 w-10" style={{ color: "#ef4444" }} />
-          <p className="text-[15px] font-medium">{t("logout.error")}</p>
+          <p className="text-[0.9375rem] font-medium">{t("logout.error")}</p>
           <div className="mt-2 flex w-full flex-col gap-2">
             <button
               onClick={forget}
-              className="w-full rounded-xl py-3 text-[15px] font-bold text-white"
+              className="w-full rounded-xl py-3 text-[0.9375rem] font-bold text-white"
               style={{ background: "#ef4444" }}
             >
               {t("common.retry")}
             </button>
             <button
               onClick={onClose}
-              className="w-full rounded-xl py-3 text-[15px] font-medium"
+              className="w-full rounded-xl py-3 text-[0.9375rem] font-medium"
               style={{ border: "1px solid var(--border)" }}
             >
               {t("common.cancel")}

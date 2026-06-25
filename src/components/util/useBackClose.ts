@@ -3,91 +3,138 @@
 import { useEffect, useState } from "react";
 import { useCallbackRef } from "@/components/util/useCallbackRef";
 
-// Route the device/browser Back button to whatever overlay is open, so Back
-// closes it (or steps back one level inside it) — the native-app feel — instead
-// of navigating away from the page or leaving the site. The handler you pass
-// should mirror the overlay's own Back/Close affordance.
+// Make the device/browser Back button feel native.
 //
-// How it works: while any overlay is open (or the root exit-guard is armed) we
-// keep ONE throwaway history entry (the "sentinel"), tagged in history.state.
-// Each Back press consumes it, runs the top-most overlay's handler, then re-arms
-// a fresh sentinel if anything is still open. Overlays nest correctly (Back peels
-// them off one at a time).
+// The app's SCREEN hierarchy already lives in the browser history: we only ever
+// push going DOWN the spine (inbox → a contact's topics → a chat → …), so the
+// natural browser Back — a plain history pop — walks straight back UP it, to the
+// same place every time. We deliberately DON'T intercept Back for route changes;
+// letting the browser pop its own (already hierarchical) stack is exactly what
+// stops Back landing somewhere random or walking off the app.
 //
-// Closing via the UI (X / tap-outside / Esc / a route change) just drops the
-// handler from the stack and deliberately never touches history — so a close
-// that ALSO navigates (e.g. a profile-menu row that routes elsewhere) is never
-// disturbed by a stray history.back(). The leftover sentinel carries the current
-// URL, so the only cost is that one Back press right after a UI-close may land on
-// the same screen before continuing — never a wrong screen, never an early exit.
+// We only step in for things that AREN'T route changes and so have no history
+// entry of their own to pop:
+//   • open overlays (sheets / menus / popovers / dialogs)  → useBackClose
+//   • transient in-screen modes (search box, multi-select) → useBackClose
+//   • the root inbox's "press Back again to exit" confirm   → useExitConfirm
+// Each parks ONE throwaway history entry (a tagged "sentinel") so a Back is
+// caught and the overlay/mode closes instead of the page navigating. Once it's
+// gone, the next Back is a normal native pop up the spine again.
+//
+// The subtlety this module exists to get right: the popstate listener is module-
+// global, so once a screen arms a sentinel (e.g. the root) its listener stays
+// attached after you navigate down — and would then wrongly fire on the plain
+// route Backs of the screens below, sending you somewhere unexpected or off the
+// app. So every route screen calls resetForScreen() on mount to drop any stale
+// listener/guard the screen it came from left armed; native Back then flows
+// cleanly. (This was the real cause of "Back from a sub-screen exits the app".)
 
-type Handler = () => void;
-// Returns true to "stay" (re-arm and keep intercepting), false to allow the exit.
-type ExitGuard = () => boolean;
+// An overlay's Back handler. Return "keep" to mean "I handled Back by stepping
+// back one internal level and I'm STILL open" (e.g. a sheet's sub-view → its main
+// view) — anything else (void) means "I closed". That return lets onPop drop a
+// closed overlay synchronously instead of guessing from async React state, which
+// is what avoids leaving a stale "dead" sentinel behind.
+type Handler = () => void | "keep";
+
+// What the root's bottom-of-stack guard decides when a Back reaches it with
+// nothing else open:
+//  - "stay": swallow this Back and keep guarding (the first exit-press → hint)
+//  - "exit": let the app actually leave (the confirmed second press)
+type BottomAction = "stay" | "exit";
+type BottomGuard = () => BottomAction;
 
 // A marker we stamp into history.state so we can recognise our own sentinel entry
-// after a route navigation buried it and a Back landed us back on it — letting us
-// re-adopt it instead of stacking up redundant same-URL entries.
+// (e.g. when a Back lands us back onto one) and reuse it instead of stacking up
+// redundant same-URL entries.
 const TAG = "__dumbBack";
 
-// Module-level so every overlay in the app shares one ordered stack + one
-// sentinel, with a single bottom-most exit guard for the root screen.
+// Module-level so every overlay shares one ordered stack and the single root
+// guard, with one popstate listener between them.
 const stack: Handler[] = [];
-let exitGuard: ExitGuard | null = null;
-let sentinel = false;
+let bottomGuard: BottomGuard | null = null;
+// Whether our popstate listener is currently attached. It is attached only while
+// something of ours (an overlay, a transient mode, or the root guard) has a
+// sentinel parked on top waiting to absorb the next Back — never during plain
+// spine navigation, so native Back is left untouched there.
+let listening = false;
 
 function onSentinelEntry(): boolean {
   return typeof window !== "undefined" && !!window.history.state?.[TAG];
 }
 
-function onPop() {
-  sentinel = false;
-  window.removeEventListener("popstate", onPop);
-
-  // Landed back ONTO a sentinel entry (returning to a screen that owns one via a
-  // route Back) — not an exit gesture. Re-adopt it so the next Back is still
-  // caught, without pushing a duplicate.
-  if (onSentinelEntry()) {
-    arm();
-    return;
+function attach() {
+  if (!listening) {
+    window.addEventListener("popstate", onPop);
+    listening = true;
   }
+}
 
-  // A real Back that went past the sentinel: peel the top overlay, or — if
-  // nothing is open — consult the root exit guard.
-  const top = stack[stack.length - 1];
-  if (top) {
-    top(); // close the top overlay, or step back one level inside it
-    // Anything still open (or a step-back that kept this overlay mounted) →
-    // re-arm. A just-closed overlay unregisters a tick later; the worst case is a
-    // single harmless same-URL sentinel left behind.
-    if (stack.length > 0) arm();
-    else if (exitGuard) arm(); // fall through to guarding the root
-  } else if (exitGuard) {
-    if (exitGuard()) arm(); // first press: show the hint and keep guarding
-    else performExit(); // confirmed: actually leave
+function detach() {
+  if (listening) {
+    window.removeEventListener("popstate", onPop);
+    listening = false;
   }
 }
 
 function arm() {
-  // `sentinel` tracks only whether our popstate listener is attached.
-  if (!sentinel) {
-    sentinel = true;
-    window.addEventListener("popstate", onPop);
+  attach();
+  // Park a sentinel on top to absorb the next Back — unless we're already on one.
+  if (!onSentinelEntry()) {
+    window.history.pushState({ ...(window.history.state ?? {}), [TAG]: true }, "");
   }
-  // Whether to push is decided by the ACTUAL current entry, not the flag: a route
-  // navigation can bury an earlier sentinel, so a sub-screen overlay still needs
-  // its own sentinel at the top (otherwise Back would leave the screen instead of
-  // closing the overlay). If we're already sitting on a sentinel, reuse it.
-  if (onSentinelEntry()) return;
-  window.history.pushState({ ...(window.history.state ?? {}), [TAG]: true }, "");
 }
 
-function performExit() {
-  // We're sitting on the app's entry; one more Back leaves the site (or closes
-  // the installed PWA). The listener is already off and we didn't re-arm, so this
-  // final Back isn't intercepted. (On a desktop first-entry tab there's nothing
-  // before us, so this is simply a no-op — harmless.)
-  window.history.back();
+function onPop() {
+  // Our listener fired, so one of our sentinels was on top and just got consumed.
+  detach();
+
+  // Landed back ONTO another of our sentinels (nested overlays, or returning to a
+  // guarded screen) — keep guarding it; nothing to dismiss yet.
+  if (onSentinelEntry()) {
+    attach();
+    return;
+  }
+
+  const top = stack[stack.length - 1];
+  if (top) {
+    if (top() === "keep") {
+      // Stepped back one internal level and still open → keep guarding it.
+      arm();
+    } else {
+      // The overlay closed. Drop it from the stack NOW (synchronously) — its own
+      // unmount will try to splice again, harmlessly — so we know immediately
+      // whether anything's left to guard, WITHOUT leaving a stale sentinel parked
+      // on top. (Leaving one, then trying to walk past it with a history.back()
+      // from inside this very popstate handler, is what used to over-navigate and
+      // eject you from the app on the way out of a deep screen.)
+      const i = stack.lastIndexOf(top);
+      if (i !== -1) stack.splice(i, 1);
+      if (stack.length > 0 || bottomGuard) arm();
+      else detach(); // nothing left → no sentinel; Back is native up the spine.
+    }
+    return;
+  }
+
+  if (bottomGuard) {
+    const action = bottomGuard();
+    if (action === "stay") arm(); // first press: show the hint, keep guarding
+    else {
+      // "exit": the confirmed second press at the root — actually leave. We're
+      // detached and didn't re-arm, so this pops the app's entry and the site/PWA
+      // closes.
+      detach();
+      window.history.back();
+    }
+    return;
+  }
+
+  // A leftover sentinel from an overlay that was closed via its ✕ (a UI close
+  // deliberately doesn't pop history). We're already detached, so just let this
+  // Back stand — it consumed the stale entry and the user's NEXT Back is a clean
+  // native pop up the spine. We deliberately do NOT history.back() from in here:
+  // navigating from inside a popstate handler is unreliable and was the thing
+  // ejecting people from the app.
+  detach();
 }
 
 function register(handler: Handler): () => void {
@@ -99,12 +146,23 @@ function register(handler: Handler): () => void {
   };
 }
 
-function registerExitGuard(guard: ExitGuard): () => void {
-  exitGuard = guard;
-  arm(); // keep a sentinel under the root so the first exit Back is caught
+function registerBottomGuard(guard: BottomGuard): () => void {
+  bottomGuard = guard;
+  arm();
   return () => {
-    if (exitGuard === guard) exitGuard = null;
+    if (bottomGuard === guard) bottomGuard = null;
   };
+}
+
+// Drop any sentinel/guard the PREVIOUS screen left armed, so this screen starts
+// clean and its plain route Backs aren't intercepted by a stale listener. Called
+// by every route screen on mount (useScreenBack for sub-screens below the root,
+// useExitConfirm at the root). This is what keeps native Back working up the
+// spine — without it the root's listener would still be attached on a sub-screen
+// and a Back there would mis-fire (and could leave the app).
+function resetForScreen() {
+  detach();
+  bottomGuard = null;
 }
 
 // `open` defaults to true for the common case where the overlay component is
@@ -118,13 +176,25 @@ export function useBackClose(handler: Handler, open = true) {
   }, [open, stable]);
 }
 
-// Root-screen "press Back again to exit" guard. While mounted, the first Back at
+// Every route screen BELOW the root inbox calls this on mount. It intentionally
+// does NOT intercept Back — sub-screens rely on the native history pop to walk
+// back up the spine, which is deterministic and never leaves the app mid-spine.
+// Its whole job is to clear the stale listener/guard left by the screen we came
+// from (see resetForScreen / the module header).
+export function useScreenBack() {
+  useEffect(() => {
+    resetForScreen();
+  }, []);
+}
+
+// Root inbox "press Back again to exit" guard. While mounted, the first Back at
 // the app root (nothing else open) is swallowed and `prompting` flips true (show
 // a hint); a second Back within `windowMs` lets the app actually exit. Returns
 // whether the hint should currently be shown.
 export function useExitConfirm(windowMs = 2000): boolean {
   const [prompting, setPrompting] = useState(false);
   useEffect(() => {
+    resetForScreen(); // clear whatever the screen we came from left armed
     let pending = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const reset = () => {
@@ -135,17 +205,17 @@ export function useExitConfirm(windowMs = 2000): boolean {
         timer = null;
       }
     };
-    const guard: ExitGuard = () => {
+    const guard: BottomGuard = () => {
       if (pending) {
         reset();
-        return false; // second press → allow exit
+        return "exit"; // second press → allow exit
       }
       pending = true;
       setPrompting(true);
       timer = setTimeout(reset, windowMs);
-      return true; // first press → stay, show the hint
+      return "stay"; // first press → stay, show the hint
     };
-    const unregister = registerExitGuard(guard);
+    const unregister = registerBottomGuard(guard);
     return () => {
       unregister();
       if (timer) clearTimeout(timer);

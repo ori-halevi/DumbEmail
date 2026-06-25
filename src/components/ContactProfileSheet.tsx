@@ -151,19 +151,19 @@ export function ContactProfileSheet({
           </div>
           {/* Keep the real name visible (small, muted) whenever an alias hides it. */}
           {alias && (
-            <div className="-mt-1 text-[12px]" style={{ color: "var(--muted)" }} dir="auto">
+            <div className="-mt-1 text-[0.75rem]" style={{ color: "var(--muted)" }} dir="auto">
               {t("rename.original")}: {contact.name}
             </div>
           )}
           <a
             href={`mailto:${contact.email}`}
-            className="text-[13px]"
+            className="text-[0.8125rem]"
             style={{ color: "var(--accent)" }}
             dir="ltr"
           >
             {contact.email}
           </a>
-          <div className="mt-1 text-[12px]" style={{ color: "var(--muted)" }}>
+          <div className="mt-1 text-[0.75rem]" style={{ color: "var(--muted)" }}>
             {t("common.messages", { count: contact.messageCount })}
             {contact.lastMessageAt ? ` · ${formatListStamp(contact.lastMessageAt)}` : ""}
           </div>
@@ -180,7 +180,7 @@ export function ContactProfileSheet({
               <button
                 key={tb.key}
                 onClick={() => setTab(tb.key)}
-                className="flex flex-1 items-center justify-center gap-1.5 py-2.5 text-[13px] font-medium"
+                className="flex flex-1 items-center justify-center gap-1.5 py-2.5 text-[0.8125rem] font-medium"
                 style={{
                   color: active ? "var(--accent)" : "var(--muted)",
                   borderBottom: `2px solid ${active ? "var(--accent)" : "transparent"}`,
@@ -189,7 +189,7 @@ export function ContactProfileSheet({
                 {tb.label}
                 {tb.count != null && tb.count > 0 && (
                   <span
-                    className="rounded-full px-1.5 text-[11px]"
+                    className="rounded-full px-1.5 text-[0.6875rem]"
                     style={{ background: "var(--chat-bg)", color: "var(--muted)" }}
                   >
                     {tb.count}
@@ -224,10 +224,10 @@ export function ContactProfileSheet({
                         <Users className="h-4 w-4" style={{ color: "var(--accent)" }} />
                       </div>
                       <div className="min-w-0 flex-1">
-                        <div className="truncate text-[14px] font-medium" dir="auto">
+                        <div className="truncate text-[0.875rem] font-medium" dir="auto">
                           {g.subject?.trim() || t("common.noSubject")}
                         </div>
-                        <div className="text-[11px]" style={{ color: "var(--muted)" }}>
+                        <div className="text-[0.6875rem]" style={{ color: "var(--muted)" }}>
                           👥 {g.participants.length + 1}
                           {g.lastMessageAt ? ` · ${formatListStamp(g.lastMessageAt)}` : ""}
                         </div>
@@ -276,14 +276,14 @@ export function ContactProfileSheet({
                         <Link2 className="h-4 w-4" style={{ color: "var(--accent)" }} />
                       </div>
                       <div className="min-w-0 flex-1" dir="ltr">
-                        <div className="truncate text-[13px] font-medium" style={{ color: "var(--accent)" }}>
+                        <div className="truncate text-[0.8125rem] font-medium" style={{ color: "var(--accent)" }}>
                           {hostOf(l.url)}
                         </div>
-                        <div className="truncate text-[11px]" style={{ color: "var(--muted)" }}>
+                        <div className="truncate text-[0.6875rem]" style={{ color: "var(--muted)" }}>
                           {l.url}
                         </div>
                       </div>
-                      <span className="shrink-0 text-[11px]" style={{ color: "var(--muted)" }}>
+                      <span className="shrink-0 text-[0.6875rem]" style={{ color: "var(--muted)" }}>
                         {formatListStamp(l.date)}
                       </span>
                     </a>
@@ -357,10 +357,10 @@ export function MediaGrid({
               >
                 <FileIcon className="h-5 w-5 shrink-0" style={{ color: "var(--accent)" }} />
                 <div className="min-w-0 flex-1">
-                  <div className="truncate text-[13px] font-medium" dir="auto">
+                  <div className="truncate text-[0.8125rem] font-medium" dir="auto">
                     {m.filename || fileAlt}
                   </div>
-                  <div className="text-[11px]" style={{ color: "var(--muted)" }}>
+                  <div className="text-[0.6875rem]" style={{ color: "var(--muted)" }}>
                     {formatSize(m.size)} · {formatListStamp(m.date)}
                   </div>
                 </div>
@@ -423,7 +423,7 @@ export function LoadMore<T>({
   return (
     <button
       onClick={onMore}
-      className="mx-auto mt-3 block rounded-full px-4 py-1.5 text-[13px] font-medium"
+      className="mx-auto mt-3 block rounded-full px-4 py-1.5 text-[0.8125rem] font-medium"
       style={{ border: "1px solid var(--border)", color: "var(--accent)" }}
     >
       {label}

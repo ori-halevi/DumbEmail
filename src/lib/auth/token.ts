@@ -42,7 +42,11 @@ function isEntry(v: unknown): v is SessionEntry {
 
 export async function verifySession(token: string): Promise<SessionData | null> {
   try {
-    const { payload } = await jwtVerify(token, secret());
+    // Pin the algorithm to HS256 (what signSession uses). jose already rejects an
+    // alg/key-type mismatch with our symmetric key, but an explicit allowlist is
+    // defense-in-depth: it can never be tricked into accepting `none` or an
+    // attacker-chosen asymmetric alg.
+    const { payload } = await jwtVerify(token, secret(), { algorithms: ["HS256"] });
 
     // New multi-account shape.
     if (Array.isArray(payload.accounts)) {

@@ -2,6 +2,8 @@
 // the message shows up in the chat without waiting for the next IMAP sync.
 import crypto from "node:crypto";
 import nodemailer from "nodemailer";
+import MailComposer from "nodemailer/lib/mail-composer";
+import type Mail from "nodemailer/lib/mailer";
 import type { AccountRow, AttachmentMeta, MessageRow } from "../db/types";
 import { getSmtpAuth } from "../imap/auth";
 import { env } from "../env";
@@ -9,7 +11,11 @@ import { detectSmtpServer } from "./providers";
 import { makeSnippet, normalizeEmail } from "../utils";
 import { textToHtml } from "../mail/quote";
 import { sanitizeEmailHtml } from "../mail/html";
-import { connectForAccount } from "../imap/client";
+import {
+  connectForAccount,
+  appendToSentMailbox,
+  smtpAutoFilesSent,
+} from "../imap/client";
 import { withAccountLock } from "../imap/lock";
 import {
   getAttachment,
@@ -21,6 +27,7 @@ import {
   insertAttachment,
   insertSentMessage,
   listSendAsAddresses,
+  markContactAsPerson,
   recomputeContact,
   recomputeThread,
   recomputeThreadParticipants,
@@ -50,6 +57,9 @@ export interface SendInput {
   toOverride?: { address: string; name: string | null }[];
   // Quote the parent message into the body, to catch up newly looped-in people.
   includeHistory?: boolean;
+  // Blind-copy recipients — never revealed to the other recipients, stored in
+  // bcc_json on our own Sent copy only.
+  bcc?: { address: string; name: string | null }[];
   // Send "as" this address (validated against the account's allowed send-as set).
   fromAddress?: string;
   attachments?: OutgoingAttachment[];
@@ -88,7 +98,9 @@ function computeRecipients(args: {
   const cc: Recipient[] = [];
   const push = (list: Recipient[], address?: string | null, name?: string | null) => {
     const a = normalizeEmail(address);
-    if (!a || seen.has(a)) return; // skip blanks, ourselves, and duplicates
+    // Validate too: addresses parsed from the parent's To/Cc headers can be junk
+    // (no @, garbage) and would otherwise fail the send late or go to a bad box.
+    if (!a || seen.has(a) || !EMAIL_RE.test(a)) return; // blanks, dupes, self, junk
     seen.add(a);
     list.push({ address: a, name: name?.trim() || null });
   };
@@ -131,10 +143,162 @@ function buildTransport(account: AccountRow) {
     auth: smtpAuth.accessToken
       ? { type: "OAuth2", user: smtpAuth.user, accessToken: smtpAuth.accessToken }
       : { user: smtpAuth.user, pass: smtpAuth.pass ?? "" },
+    // Bound each phase so a dead/slow SMTP host (e.g. a wrong guessed host for an
+    // unmapped domain) fails fast instead of hanging the request for minutes.
+    connectionTimeout: 20_000,
+    greetingTimeout: 15_000,
+    socketTimeout: 60_000,
     // Validate the server certificate (off only via ALLOW_INSECURE_TLS).
     tls: { rejectUnauthorized: !env.allowInsecureTls },
     requireTLS: !server.secure,
   });
+}
+
+/** Compile a nodemailer mail-options object into its raw RFC822 bytes, so we can
+ *  APPEND the exact same message to the real Sent mailbox. */
+function buildRaw(mail: Mail.Options): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    new MailComposer(mail).compile().build((err, msg) =>
+      err ? reject(err) : resolve(msg),
+    );
+  });
+}
+
+/**
+ * Deliver a message over SMTP, then mirror a copy into the account's REAL Sent
+ * mailbox over IMAP (the fidelity LAW — sent mail must exist in the actual
+ * account, not only in our local cache). Skips the IMAP append for providers
+ * whose SMTP already auto-files sent mail (Gmail) to avoid a duplicate.
+ *
+ * Throws ONLY when delivery wholly failed (no recipient accepted) so the caller
+ * surfaces a real error and never mirrors a ghost "sent" message. A successful
+ * delivery with a failed Sent-append is logged, not thrown (the mail is already
+ * out; the local mirror still shows it and the next sync reconciles).
+ */
+async function deliver(
+  account: AccountRow,
+  transport: nodemailer.Transporter,
+  mail: Mail.Options,
+  sentDate: Date,
+): Promise<void> {
+  const info = await transport.sendMail(mail);
+  const accepted = (info.accepted ?? []) as unknown[];
+  const rejected = (info.rejected ?? []) as unknown[];
+  if (accepted.length === 0 && rejected.length > 0) {
+    throw new Error(`כל הנמענים נדחו: ${rejected.join(", ")}`);
+  }
+  if (rejected.length > 0) {
+    console.error(
+      "[send] some recipients were rejected (delivered to the rest):",
+      rejected,
+    );
+  }
+  if (!smtpAutoFilesSent(account)) {
+    try {
+      const raw = await buildRaw(mail);
+      await withAccountLock(account.id, () =>
+        appendToSentMailbox(account, raw, sentDate),
+      );
+    } catch (err) {
+      console.error(
+        "[send] Sent-folder append failed (message WAS delivered):",
+        err,
+      );
+    }
+  }
+}
+
+type SentInsert = Parameters<typeof insertSentMessage>[0];
+
+/** Build an in-memory MessageRow matching what insertSentMessage would store, so
+ *  a mirror that failed AFTER a successful SMTP send still has something to show
+ *  (it gets replaced by the server's own copy on the next sync). */
+function synthSentRow(m: SentInsert): MessageRow {
+  return {
+    id: `local-${crypto.randomUUID()}`,
+    account_id: m.accountId,
+    thread_id: m.threadId,
+    contact_id: m.contactId,
+    mailbox: "Sent",
+    imap_uid: 0,
+    message_id: m.messageId,
+    in_reply_to: m.inReplyTo,
+    refs: m.refs,
+    from_email: m.fromEmail,
+    from_name: m.fromName,
+    to_json: m.toJson,
+    cc_json: m.ccJson,
+    subject: m.subject,
+    date: m.date,
+    direction: "out",
+    snippet: m.snippet,
+    body_text: m.bodyText,
+    body_html: m.bodyHtml,
+    has_body: 1,
+    seen: 1,
+    flagged: 0,
+    has_attachments: m.hasAttachments ? 1 : 0,
+    attachments_json: m.attachmentsJson,
+    bcc_json: m.bccJson,
+    send_state: "sent",
+    list_unsubscribe: null,
+    list_id: null,
+    auth_results: null,
+    gm_thrid: null,
+    gm_labels: null,
+    calendar_json: null,
+    rsvp_status: null,
+    // A just-sent message keeps its conversation active/visible in the Inbox list.
+    in_inbox: 1,
+  };
+}
+
+/**
+ * Mirror a just-sent message into the cache. CRITICAL: the SMTP send has already
+ * SUCCEEDED by the time this runs, so a cache-write failure must NEVER throw —
+ * surfacing it as "send failed" would make the user re-send and double-deliver a
+ * real email. We persist best-effort; on any DB failure we log and fall back to a
+ * synthesized row, and the server's own copy reconciles on the next sync.
+ */
+function mirrorSentMessage(
+  insert: SentInsert,
+  accountId: string,
+  attachments: OutgoingAttachment[],
+  recomputeIds: { threadId: string; contactId: string },
+): MessageRow {
+  // Insert the message, its attachment blobs, and the aggregate recomputes as ONE
+  // atomic unit, so a crash mid-write can't leave a message row whose
+  // attachments_json promises files that aren't actually stored (broken download
+  // chips) or with stale thread/contact counts.
+  try {
+    return transaction(() => {
+      const row = insertSentMessage(insert);
+      for (let i = 0; i < attachments.length; i++) {
+        const a = attachments[i];
+        insertAttachment({
+          accountId,
+          messageId: row.id,
+          idx: i,
+          filename: a.filename,
+          contentType: a.contentType,
+          size: a.content.length,
+          inline: false,
+          contentId: null,
+          data: a.content,
+        });
+      }
+      recomputeThread(recomputeIds.threadId);
+      recomputeThreadParticipants(recomputeIds.threadId);
+      recomputeContact(recomputeIds.contactId);
+      return row;
+    });
+  } catch (err) {
+    // The SMTP send already SUCCEEDED, so a cache-write failure must never throw —
+    // surfacing it as "send failed" would make the user re-send and double-deliver.
+    // Fall back to a synthesized row; the server's own copy reconciles on next sync.
+    console.error("[send] mirror failed (message WAS delivered):", err);
+    return synthSentRow(insert);
+  }
 }
 
 /** Quote the parent message into an outgoing reply, so a looped-in person who
@@ -142,7 +306,9 @@ function buildTransport(account: AccountRow) {
  *  The "כתב/ה:" attribution + blockquote let our own display collapse it later. */
 function buildHistoryQuote(parent: MessageRow): { text: string; html: string } {
   const who = parent.from_name?.trim() || parent.from_email || "";
-  const when = new Date(parent.date).toLocaleString();
+  // Match the Hebrew attribution text — the server's default locale would emit a
+  // bare English date ("Wed Jan 15 2025…") next to Hebrew words.
+  const when = new Date(parent.date).toLocaleString("he-IL");
   const attribution = `בתאריך ${when}, ${who} כתב/ה:`;
   const body = (parent.body_text?.trim() || parent.snippet || "").trim();
   const quotedText = body
@@ -205,14 +371,25 @@ export async function sendReply(account: AccountRow, input: SendInput): Promise<
     msgs[msgs.length - 1] ||
     null;
 
-  // Subject: keep the thread's subject, prefixed with Re: for a reply.
+  // Subject: keep the thread's subject, prefixed with Re: for a reply. Recognize
+  // existing reply prefixes in the languages we strip elsewhere (EN/DE/SV/HE) so
+  // we don't stack "Re: תגובה: …" or "Re: AW: …".
   let subject = (thread.subject ?? parent?.subject ?? "").trim();
-  if (subject && !/^\s*re\s*:/i.test(subject)) subject = `Re: ${subject}`;
+  if (subject && !/^\s*(re|aw|sv|תגובה)\s*(\[\d+\])?\s*:/i.test(subject))
+    subject = `Re: ${subject}`;
 
   // Threading headers so providers (and our resync) keep it in this conversation.
-  const refs: string[] = [];
-  if (parent?.refs) refs.push(...parent.refs.split(/\s+/).filter(Boolean));
-  if (parent?.message_id) refs.push(parent.message_id);
+  // References must carry the FULL ancestor chain (RFC 5322 §3.6.4), not just the
+  // immediate parent — otherwise a parent that stored a short/empty References can
+  // make the reply split into a new conversation in the RECIPIENT's Gmail/Outlook.
+  // Build it from every known message-id in the thread (oldest first) unioned with
+  // the parent's own References chain, deduped, capped (root + most-recent ~19).
+  const refSet = new Set<string>();
+  for (const r of (parent?.refs ?? "").split(/\s+/)) if (r) refSet.add(r);
+  for (const m of msgs) if (m.message_id) refSet.add(m.message_id);
+  if (parent?.message_id) refSet.add(parent.message_id);
+  let refs = [...refSet];
+  if (refs.length > 20) refs = [refs[0], ...refs.slice(refs.length - 19)];
   const inReplyTo = parent?.message_id ?? null;
 
   const domain = account.email.split("@")[1] || "dumbemail.local";
@@ -224,6 +401,10 @@ export async function sendReply(account: AccountRow, input: SendInput): Promise<
   // a subset / loop someone in / drop someone) when provided, else the computed
   // reply-all set. Always excludes ourselves and de-dupes.
   const self = normalizeEmail(account.email);
+  // Saved Messages (chat with yourself): the thread's counterparty is your own
+  // address. Everything below would strip self and leave no recipient, so we
+  // short-circuit to a single self-recipient and never carry cc/bcc.
+  const isSelfChat = normalizeEmail(contact.email) === self;
   const overrideTo: Recipient[] = [];
   const seenTo = new Set<string>([self]);
   for (const r of input.toOverride ?? []) {
@@ -238,8 +419,15 @@ export async function sendReply(account: AccountRow, input: SendInput): Promise<
     contact: { name: contact.name, email: contact.email },
     selfEmail: account.email,
   });
-  const to = overrideTo.length ? overrideTo : computed.to;
-  const cc = overrideTo.length ? [] : computed.cc;
+  const to: Recipient[] = isSelfChat
+    ? [{ address: self, name: account.display_name?.trim() || null }]
+    : overrideTo.length
+      ? overrideTo
+      : computed.to;
+  const cc: Recipient[] = isSelfChat ? [] : overrideTo.length ? [] : computed.cc;
+  // Blind-copy recipients: clean, drop ourselves and anyone already in To/Cc.
+  const bccSeen = new Set<string>([self, ...to.map((r) => r.address), ...cc.map((r) => r.address)]);
+  const bcc = isSelfChat ? [] : cleanRecipients(input.bcc ?? [], bccSeen);
   const asField = (r: Recipient) => (r.name ? { name: r.name, address: r.address } : r.address);
 
   // The HTML part: a sanitized version of the composed rich text (with its RTL
@@ -258,12 +446,14 @@ export async function sendReply(account: AccountRow, input: SendInput): Promise<
   const fromAddr = resolveFrom(account, input.fromAddress);
 
   const attachments = input.attachments ?? [];
-  await transport.sendMail({
+  const now = Date.now();
+  const mail: Mail.Options = {
     from: account.display_name
       ? { name: account.display_name, address: fromAddr }
       : fromAddr,
     to: to.map(asField),
     cc: cc.length ? cc.map(asField) : undefined,
+    bcc: bcc.length ? bcc.map(asField) : undefined,
     subject: subject || undefined,
     text: finalText,
     html: finalHtml,
@@ -277,7 +467,10 @@ export async function sendReply(account: AccountRow, input: SendInput): Promise<
     messageId,
     inReplyTo: inReplyTo ?? undefined,
     references: refs.length ? refs.join(" ") : undefined,
-  });
+    date: new Date(now),
+  };
+  // Deliver over SMTP + append a copy to the real Sent mailbox (non-Gmail).
+  await deliver(account, transport, mail, new Date(now));
 
   // Mirror the message (and its attachments) into the cache for instant display.
   const attMetas: AttachmentMeta[] = attachments.map((a, i) => ({
@@ -289,48 +482,38 @@ export async function sendReply(account: AccountRow, input: SendInput): Promise<
     contentId: null,
   }));
 
-  const now = Date.now();
-  const row = insertSentMessage({
-    accountId: account.id,
-    threadId: input.threadId,
-    contactId,
-    messageId,
-    inReplyTo,
-    refs: refs.length ? refs.join(" ") : null,
-    fromEmail: fromAddr,
-    fromName: account.display_name,
-    toJson: JSON.stringify(to),
-    ccJson: cc.length ? JSON.stringify(cc) : null,
-    bccJson: null, // no BCC on a reply yet — wired for the P2 recipient model
-    subject: subject || null,
-    date: now,
-    bodyText: finalText,
-    bodyHtml: finalHtml,
-    snippet: makeSnippet(input.body),
-    attachmentsJson: attMetas.length ? JSON.stringify(attMetas) : null,
-    hasAttachments: attMetas.length > 0,
-  });
-
-  for (let i = 0; i < attachments.length; i++) {
-    const a = attachments[i];
-    insertAttachment({
+  const row = mirrorSentMessage(
+    {
       accountId: account.id,
-      messageId: row.id,
-      idx: i,
-      filename: a.filename,
-      contentType: a.contentType,
-      size: a.content.length,
-      inline: false,
-      contentId: null,
-      data: a.content,
-    });
+      threadId: input.threadId,
+      contactId,
+      messageId,
+      inReplyTo,
+      refs: refs.length ? refs.join(" ") : null,
+      fromEmail: fromAddr,
+      fromName: account.display_name,
+      toJson: JSON.stringify(to),
+      ccJson: cc.length ? JSON.stringify(cc) : null,
+      bccJson: bcc.length ? JSON.stringify(bcc) : null,
+      subject: subject || null,
+      date: now,
+      bodyText: finalText,
+      bodyHtml: finalHtml,
+      snippet: makeSnippet(input.body),
+      attachmentsJson: attMetas.length ? JSON.stringify(attMetas) : null,
+      hasAttachments: attMetas.length > 0,
+    },
+    account.id,
+    attachments,
+    { threadId: input.threadId, contactId },
+  );
+  // Replying IS a real back-and-forth — pull this contact into Chats even if an
+  // earlier list-style message had latched them as a channel/bot.
+  try {
+    markContactAsPerson(contactId, input.threadId);
+  } catch {
+    /* non-fatal cosmetic classification */
   }
-
-  transaction(() => {
-    recomputeThread(input.threadId);
-    recomputeThreadParticipants(input.threadId);
-    recomputeContact(contactId);
-  });
   return row;
 }
 
@@ -341,6 +524,7 @@ export interface ComposeInput {
   // (a real To-set, so everyone sees each other — honest email "group chat").
   to: { address: string; name: string | null }[];
   cc?: { address: string; name: string | null }[];
+  bcc?: { address: string; name: string | null }[];
   subject: string; // the conversation "topic" (may be empty)
   body: string; // plain-text projection (always present)
   bodyHtml?: string | null; // composed rich text, if any
@@ -383,6 +567,18 @@ export async function composeNew(
   const seen = new Set<string>([self]);
   const to = cleanRecipients(input.to, seen);
   const cc = cleanRecipients(input.cc ?? [], seen);
+  const bcc = cleanRecipients(input.bcc ?? [], seen);
+  // Saved Messages: a deliberate note to yourself is the one case where the
+  // account's own address is a valid — and the only — recipient. Detected when
+  // nothing survived the self/junk filter yet the user explicitly addressed self.
+  const selfChat =
+    to.length === 0 &&
+    cc.length === 0 &&
+    bcc.length === 0 &&
+    [...input.to, ...(input.cc ?? []), ...(input.bcc ?? [])].some(
+      (r) => normalizeEmail(r.address) === self,
+    );
+  if (selfChat) to.push({ address: self, name: account.display_name?.trim() || null });
   if (to.length === 0) throw new Error("בחר לפחות נמען אחד תקין");
 
   // This new message is the thread's root: key on its own Message-ID.
@@ -392,10 +588,10 @@ export async function composeNew(
   const subject = input.subject.trim() || null;
 
   // The conversation's owner-contact is its first recipient (a group thread has
-  // no single counterparty; recomputeThreadParticipants marks it is_group).
+  // no single counterparty; recomputeThreadParticipants marks it is_group). We
+  // create the contact/thread only AFTER the send succeeds (below), so a failed
+  // send never leaves an orphaned, empty conversation behind.
   const owner = to[0];
-  const contactId = upsertContact(account.id, owner.address, owner.name);
-  const threadId = upsertThread(account.id, contactId, threadKey, subject);
 
   const transport = buildTransport(account);
   const asField = (r: Recipient) => (r.name ? { name: r.name, address: r.address } : r.address);
@@ -409,12 +605,14 @@ export async function composeNew(
   const fromAddr = resolveFrom(account, input.fromAddress);
   const attachments = input.attachments ?? [];
 
-  await transport.sendMail({
+  const now = Date.now();
+  const mail: Mail.Options = {
     from: account.display_name
       ? { name: account.display_name, address: fromAddr }
       : fromAddr,
     to: to.map(asField),
     cc: cc.length ? cc.map(asField) : undefined,
+    bcc: bcc.length ? bcc.map(asField) : undefined,
     subject: subject || undefined,
     text: input.body,
     html: bodyHtml,
@@ -426,7 +624,16 @@ export async function composeNew(
         }))
       : undefined,
     messageId,
-  });
+    date: new Date(now),
+  };
+  // Deliver over SMTP + append a copy to the real Sent mailbox (non-Gmail).
+  await deliver(account, transport, mail, new Date(now));
+
+  // Send succeeded — now it's safe to materialize the conversation and mirror.
+  // A self-note (owner === you) opens a topic under your Saved Messages contact,
+  // exactly like any other new conversation.
+  const contactId = upsertContact(account.id, owner.address, owner.name);
+  const threadId = upsertThread(account.id, contactId, threadKey, subject);
 
   // Mirror the message (and its attachments) into the cache for instant display.
   const attMetas: AttachmentMeta[] = attachments.map((a, i) => ({
@@ -438,48 +645,37 @@ export async function composeNew(
     contentId: null,
   }));
 
-  const now = Date.now();
-  const row = insertSentMessage({
-    accountId: account.id,
-    threadId,
-    contactId,
-    messageId,
-    inReplyTo: null,
-    refs: null,
-    fromEmail: fromAddr,
-    fromName: account.display_name,
-    toJson: JSON.stringify(to),
-    ccJson: cc.length ? JSON.stringify(cc) : null,
-    bccJson: null,
-    subject,
-    date: now,
-    bodyText: input.body,
-    bodyHtml,
-    snippet: makeSnippet(input.body),
-    attachmentsJson: attMetas.length ? JSON.stringify(attMetas) : null,
-    hasAttachments: attMetas.length > 0,
-  });
-
-  for (let i = 0; i < attachments.length; i++) {
-    const a = attachments[i];
-    insertAttachment({
+  const row = mirrorSentMessage(
+    {
       accountId: account.id,
-      messageId: row.id,
-      idx: i,
-      filename: a.filename,
-      contentType: a.contentType,
-      size: a.content.length,
-      inline: false,
-      contentId: null,
-      data: a.content,
-    });
+      threadId,
+      contactId,
+      messageId,
+      inReplyTo: null,
+      refs: null,
+      fromEmail: fromAddr,
+      fromName: account.display_name,
+      toJson: JSON.stringify(to),
+      ccJson: cc.length ? JSON.stringify(cc) : null,
+      bccJson: bcc.length ? JSON.stringify(bcc) : null,
+      subject,
+      date: now,
+      bodyText: input.body,
+      bodyHtml,
+      snippet: makeSnippet(input.body),
+      attachmentsJson: attMetas.length ? JSON.stringify(attMetas) : null,
+      hasAttachments: attMetas.length > 0,
+    },
+    account.id,
+    attachments,
+    { threadId, contactId },
+  );
+  // The user opened this conversation — it belongs in Chats, never Channels/Bots.
+  try {
+    markContactAsPerson(contactId, threadId);
+  } catch {
+    /* non-fatal cosmetic classification */
   }
-
-  transaction(() => {
-    recomputeThread(threadId);
-    recomputeThreadParticipants(threadId);
-    recomputeContact(contactId);
-  });
   return { row, threadId, contactId };
 }
 
@@ -513,10 +709,14 @@ function escapeForwardHtml(s: string): string {
 // "forwarded message" attribution block; without it, just the content.
 function forwardBlock(m: MessageRow, withHeader: boolean): { text: string; html: string } {
   const text = (m.body_text?.trim() || m.snippet || "").trim();
-  const html = m.body_html?.trim() ? m.body_html : textToHtml(text);
+  // The original body is attacker-controlled (it's a received email). Sanitize it
+  // before re-emitting under our identity — every other outgoing path sanitizes,
+  // this one used to pass the raw stored HTML straight through.
+  const html = m.body_html?.trim() ? sanitizeEmailHtml(m.body_html) : textToHtml(text);
   if (!withHeader) return { text, html };
   const from = `${m.from_name?.trim() || ""} <${m.from_email ?? ""}>`.trim();
-  const when = new Date(m.date).toLocaleString();
+  // Hebrew forward header → format the date to match (not the server locale).
+  const when = new Date(m.date).toLocaleString("he-IL");
   const toList = parseAddrArray(m.to_json)
     .map((a) => a.address)
     .filter(Boolean)
@@ -616,7 +816,11 @@ export async function forwardMessages(
   if (msgs.length === 0) throw new Error("לא נמצאו הודעות להעברה");
 
   const base = (msgs[0].subject ?? "").trim();
-  const subject = base ? (/^\s*fwd?\s*:/i.test(base) ? base : `Fwd: ${base}`) : "Fwd:";
+  const subject = base
+    ? /^\s*(fwd?|העברה)\s*(\[\d+\])?\s*:/i.test(base)
+      ? base
+      : `Fwd: ${base}`
+    : "Fwd:";
 
   let body: string;
   let bodyHtml: string | null;

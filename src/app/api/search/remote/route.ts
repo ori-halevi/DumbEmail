@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireActiveAccount } from "@/lib/auth/session";
+import { accountRateLimit } from "@/lib/security/route-limit";
 import { searchAndImport } from "@/lib/imap/sync";
 
 export const runtime = "nodejs";
@@ -12,6 +13,8 @@ export async function POST(req: Request) {
   if (gate.error)
     return NextResponse.json({ error: gate.error.message }, { status: gate.error.status });
   const { account } = gate;
+  const limited = accountRateLimit(account.id, "rsearch", { limit: 20, windowMs: 60_000 });
+  if (limited) return limited;
 
   let body: { q?: string; max?: number };
   try {

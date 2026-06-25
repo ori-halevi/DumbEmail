@@ -1,25 +1,26 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireActiveAccount } from "@/lib/auth/session";
+import { accountRateLimit } from "@/lib/security/route-limit";
 import { forwardMessages } from "@/lib/smtp/send";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
 const recipient = z.object({
-  address: z.string().min(1),
-  name: z.string().nullable().optional(),
+  address: z.string().min(1).max(320),
+  name: z.string().max(200).nullable().optional(),
 });
 
 const schema = z
   .object({
-    messageIds: z.array(z.string().min(1)).min(1, "בחר הודעה להעברה"),
+    messageIds: z.array(z.string().min(1)).min(1, "בחר הודעה להעברה").max(50),
     // One target: an existing thread, an existing contact, or raw recipients.
     threadId: z.string().optional(),
     contactId: z.string().optional(),
-    to: z.array(recipient).optional(),
+    to: z.array(recipient).max(100).optional(),
     mode: z.enum(["inline", "plain", "eml"]),
-    fromAddress: z.string().optional(),
+    fromAddress: z.string().max(320).optional(),
   })
   .refine((d) => d.threadId || d.contactId || (d.to && d.to.length > 0), {
     message: "בחר יעד להעברה",
@@ -32,6 +33,8 @@ export async function POST(req: Request) {
   if (gate.error)
     return NextResponse.json({ error: gate.error.message }, { status: gate.error.status });
   const { account } = gate;
+  const limited = accountRateLimit(account.id, "forward", { limit: 20, windowMs: 60_000 });
+  if (limited) return limited;
 
   let raw: unknown;
   try {

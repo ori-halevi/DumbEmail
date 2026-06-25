@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireActiveAccount } from "@/lib/auth/session";
+import { accountRateLimit } from "@/lib/security/route-limit";
 import { composeNew } from "@/lib/smtp/send";
 import { messageDTO } from "@/lib/api/serialize";
 
@@ -8,17 +9,17 @@ export const runtime = "nodejs";
 export const maxDuration = 60;
 
 const recipient = z.object({
-  address: z.string().min(1),
-  name: z.string().nullable().optional(),
+  address: z.string().min(1).max(320),
+  name: z.string().max(200).nullable().optional(),
 });
 
 const schema = z.object({
-  to: z.array(recipient).min(1, "בחר לפחות נמען אחד"),
-  cc: z.array(recipient).optional(),
-  subject: z.string().optional(),
-  body: z.string().min(1, "ההודעה ריקה"),
-  bodyHtml: z.string().nullable().optional(),
-  fromAddress: z.string().optional(),
+  to: z.array(recipient).min(1, "בחר לפחות נמען אחד").max(100),
+  cc: z.array(recipient).max(100).optional(),
+  subject: z.string().max(1000).optional(),
+  body: z.string().min(1, "ההודעה ריקה").max(100_000, "ההודעה ארוכה מדי"),
+  bodyHtml: z.string().max(1_000_000).nullable().optional(),
+  fromAddress: z.string().max(320).optional(),
 });
 
 // Open a new conversation: create a contact + thread and send the first email.
@@ -29,6 +30,8 @@ export async function POST(req: Request) {
   if (gate.error)
     return NextResponse.json({ error: gate.error.message }, { status: gate.error.status });
   const { account } = gate;
+  const limited = accountRateLimit(account.id, "compose", { limit: 20, windowMs: 60_000 });
+  if (limited) return limited;
 
   let raw: unknown;
   try {

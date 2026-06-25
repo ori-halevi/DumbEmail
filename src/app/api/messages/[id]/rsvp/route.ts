@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { getSessionAccount } from "@/lib/auth/session";
+import { requireActiveAccount } from "@/lib/auth/session";
 import { getMessage, setMessageRsvp } from "@/lib/db/queries";
 import { buildReplyIcs, icsStamp, type ParsedIcs } from "@/lib/mail/ical";
 import { sendCalendarReply } from "@/lib/smtp/send";
@@ -22,8 +22,9 @@ export async function POST(
   req: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const account = await getSessionAccount();
-  if (!account) return NextResponse.json({ error: "לא מחובר" }, { status: 401 });
+  const gate = await requireActiveAccount();
+  if (gate.error) return NextResponse.json({ error: gate.error.message }, { status: gate.error.status });
+  const account = gate.account;
   const { id } = await params;
 
   const parsed = schema.safeParse(await req.json().catch(() => null));

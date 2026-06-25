@@ -112,6 +112,19 @@ button,
   -webkit-touch-callout: none;
 }
 
+/* Kill the grey flash mobile browsers paint over a tapped/long-pressed control —
+   our gestures (select a row, long-press a bubble) own that interaction. Purely
+   cosmetic; text selection elsewhere is untouched. */
+html {
+  -webkit-tap-highlight-color: transparent;
+  /* Scale the whole app up a touch. Everything is sized in rem (Tailwind's
+     default), so nudging the root font-size grows fonts, spacing, controls and
+     avatars together in one proportion. svh-based heights (.app-screen) stay
+     pinned to the window, so only the content inside scales — not the viewport.
+     16px → 19px ≈ +19%. */
+  font-size: 118.75%;
+}
+
 /* Use small-viewport units so mobile browser chrome doesn't clip the layout. */
 .app-screen {
   height: 100svh;
@@ -333,6 +346,34 @@ button,
   animation: bubble-in 0.22s ease-out both;
 }
 
+/* The app-name "logo" in the main header doubles as the sync button. While a sync
+   is running it gets a gentle light sweep across the letters — a soft accent
+   shimmer clipped to the text, so it reads as "working" without a spinner. */
+@keyframes logo-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+.logo-sync {
+  background-image: linear-gradient(
+    100deg,
+    var(--fg) 0%,
+    var(--fg) 38%,
+    var(--accent) 50%,
+    var(--fg) 62%,
+    var(--fg) 100%
+  );
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+  animation: logo-shimmer 1.25s linear infinite;
+}
+
 /* Respect users who'd rather not have motion. */
 @media (prefers-reduced-motion: reduce) {
   .skeleton-line {
@@ -340,5 +381,20 @@ button,
   }
   .bubble-enter {
     animation: none;
+  }
+  /* Keep the working hint without the sweep — a steady soft pulse instead. */
+  .logo-sync {
+    animation: logo-pulse 1.4s ease-in-out infinite;
+    background-image: none;
+    -webkit-text-fill-color: currentColor;
+    color: inherit;
+  }
+}
+@keyframes logo-pulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
   }
 }

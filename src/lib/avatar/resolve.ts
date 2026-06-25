@@ -12,6 +12,7 @@
 import dns from "node:dns/promises";
 import crypto from "node:crypto";
 import { env } from "../env";
+import { safeFetch } from "../security/ssrf";
 
 export type AvatarSource = "bimi" | "gravatar" | "libravatar" | "brandfetch" | "favicon";
 
@@ -65,9 +66,10 @@ async function fetchImage(
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
   try {
-    const res = await fetch(url, {
+    // safeFetch blocks private targets + re-validates redirects. Matters most for
+    // BIMI's `l=` URL, which comes from the target domain's own DNS TXT record.
+    const res = await safeFetch(url, {
       signal: ctrl.signal,
-      redirect: "follow",
       headers: { Accept: accept, "User-Agent": UA },
     });
     if (!res.ok) {

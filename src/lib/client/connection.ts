@@ -30,9 +30,27 @@ export function reportOffline(): void {
   }
 }
 
+// The browser's `online` event is unreliable (it fires for any interface, not
+// actual reachability) and some screens don't poll — so a banner can get stuck
+// "offline" after the connection recovers. When we *think* we're offline, probe
+// a cheap endpoint on focus / tab-visible: any response means we're back.
+async function recheck(): Promise<void> {
+  if (online) return;
+  try {
+    await fetch("/api/health", { cache: "no-store", signal: AbortSignal.timeout(8000) });
+    reportOnline(); // reached the server (any HTTP response) → connection works
+  } catch {
+    /* still unreachable — leave the banner up */
+  }
+}
+
 if (typeof window !== "undefined") {
   window.addEventListener("online", reportOnline);
   window.addEventListener("offline", reportOffline);
+  window.addEventListener("focus", recheck);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") void recheck();
+  });
 }
 
 /** Subscribe to connectivity. SSR and first paint assume online (no banner flash). */

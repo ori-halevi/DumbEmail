@@ -23,6 +23,13 @@ export function buildClient(creds: ImapCreds): ImapFlow {
       ? { user: creds.email, accessToken: creds.accessToken }
       : { user: creds.email, pass: creds.password ?? "" },
     logger: false,
+    // Bound every phase so a wedged server can't pin the per-account lock
+    // indefinitely (which would stall all of that account's sync/send/open work).
+    // socketTimeout is INACTIVITY, so it stays comfortably above a slow large
+    // fetch while still capping a truly dead connection.
+    connectionTimeout: 20_000,
+    greetingTimeout: 16_000,
+    socketTimeout: 120_000,
     // Validate the server certificate by default. Public providers all have
     // valid certs; skipping validation would expose the app password to MITM.
     // Opt out only for internal/self-signed servers via ALLOW_INSECURE_TLS.
@@ -58,6 +65,10 @@ export async function verifyCredentials(creds: ImapCreds): Promise<string | null
       return "לא ניתן להגיע לשרת ה-IMAP. בדוק את כתובת השרת או החיבור לאינטרנט.";
     }
     return `החיבור לשרת ה-IMAP נכשל: ${msg}`;
+  } finally {
+    // Ensure the socket is gone even on the error path (a half-open connect would
+    // otherwise linger until GC) — repeated bad-credential attempts must not leak.
+    client.close();
   }
 }
 
@@ -100,4 +111,41 @@ export async function pickSyncMailboxes(client: ImapFlow, host: string): Promise
   add(bySpecialUse("\\Sent") ?? list.find((m) => /sent/i.test(m.path))?.path);
   add(bySpecialUse("\\Archive") ?? list.find((m) => /^archive$|all mail/i.test(m.path))?.path);
   return mailboxes;
+}
+
+/**
+ * Gmail's SMTP server automatically stores a copy of every submitted message in
+ * "All Mail"/Sent, so appending one ourselves would create a duplicate there.
+ * Every other provider (generic IMAP hosts, most self-hosted, and several major
+ * webmails) does NOT reliably auto-file SMTP submissions, so for those we append
+ * the copy ourselves — otherwise sent mail is invisible in the real mailbox.
+ */
+export function smtpAutoFilesSent(account: AccountRow): boolean {
+  return isGmail(account.imap_host);
+}
+
+/**
+ * Append a just-sent message (raw RFC822) to the account's real Sent mailbox so
+ * it exists in the actual account — visible on the user's phone, webmail and any
+ * other client — not only in our local mirror. The fidelity LAW: the real mailbox
+ * is ground truth. Marked \Seen (the user sent it). Best-effort by contract: the
+ * message is ALREADY delivered when this runs, so the caller swallows failures —
+ * surfacing one as "send failed" would make the user re-send and double-deliver.
+ */
+export async function appendToSentMailbox(
+  account: AccountRow,
+  raw: Buffer,
+  date: Date,
+): Promise<void> {
+  const client = await connectForAccount(account);
+  try {
+    const list = await client.list();
+    const sent =
+      list.find((m) => m.specialUse === "\\Sent")?.path ??
+      list.find((m) => /sent/i.test(m.path))?.path;
+    if (!sent) return; // no Sent mailbox — nothing to do
+    await client.append(sent, raw, ["\\Seen"], date);
+  } finally {
+    await client.logout().catch(() => {});
+  }
 }

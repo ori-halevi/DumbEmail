@@ -75,6 +75,13 @@ export function listAccounts(): AccountRow[] {
     .all() as AccountRow[];
 }
 
+/** How many accounts exist at all — used to detect the very first login so a
+ *  no-admin deploy can bootstrap instead of dead-locking on the approval gate. */
+export function countAccounts(): number {
+  const row = db.prepare(`SELECT COUNT(*) AS n FROM accounts`).get() as { n: number };
+  return row.n;
+}
+
 export function getAccountByEmail(email: string): AccountRow | undefined {
   return db
     .prepare(`SELECT * FROM accounts WHERE email = ?`)
@@ -88,14 +95,26 @@ export function getAccountById(id: string): AccountRow | undefined {
 }
 
 /** Count of unread incoming messages for an account — the badge shown next to
- *  each account in the multi-account switcher. */
-export function getUnreadCount(id: string): number {
+ *  each account in the multi-account switcher. Mirrors what the user can actually
+ *  see as actionable: excludes muted, archived and currently-snoozed conversations
+ *  (at either the contact or thread level), so a wall of muted newsletters can't
+ *  inflate the badge to disagree with the per-chat list. */
+export function getUnreadCount(id: string, now: number = Date.now()): number {
   const row = db
     .prepare(
-      `SELECT COUNT(*) AS n FROM messages
-        WHERE account_id = ? AND seen = 0 AND direction = 'in'`,
+      `SELECT COUNT(*) AS n FROM messages m
+         JOIN threads t       ON t.id = m.thread_id
+         LEFT JOIN thread_state ts
+           ON ts.account_id = m.account_id AND ts.thread_id = m.thread_id
+         LEFT JOIN contact_state cs
+           ON cs.account_id = m.account_id AND cs.contact_id = m.contact_id
+        WHERE m.account_id = ? AND m.seen = 0 AND m.direction = 'in'
+          AND COALESCE(ts.muted, 0) = 0 AND COALESCE(ts.archived, 0) = 0
+          AND COALESCE(cs.muted, 0) = 0 AND COALESCE(cs.archived, 0) = 0
+          AND COALESCE(ts.snoozed_until, 0) <= ?
+          AND COALESCE(cs.snoozed_until, 0) <= ?`,
     )
-    .get(id) as { n: number } | undefined;
+    .get(id, now, now) as { n: number } | undefined;
   return row?.n ?? 0;
 }
 
@@ -112,6 +131,18 @@ export function markAccountSynced(id: string): void {
 
 export function setAccountStatus(id: string, status: string): void {
   db.prepare(`UPDATE accounts SET status = ? WHERE id = ?`).run(status, id);
+}
+
+/**
+ * Flag a transient sync failure WITHOUT touching admin-gated states. Only an
+ * 'active' account drops to 'error' (cleared again by markAccountSynced on the
+ * next good sync). If an admin suspended/re-pended the account mid-sync, that
+ * decision wins — a failing sync must never resurrect a suspended account.
+ */
+export function markAccountSyncError(id: string): void {
+  db.prepare(
+    `UPDATE accounts SET status = 'error' WHERE id = ? AND status = 'active'`,
+  ).run(id);
 }
 
 /** Update the account's display name (the name shown on mail the user sends). */
@@ -188,7 +219,14 @@ export function listContacts(accountId: string, search?: string): ContactListRow
                      AND m.list_unsubscribe IS NOT NULL) AS has_unsubscribe,
            EXISTS(SELECT 1 FROM threads t
                    WHERE t.account_id = c.account_id AND t.contact_id = c.id
-                     AND t.is_group = 0) AS has_direct
+                     AND t.is_group = 0) AS has_direct,
+           EXISTS(SELECT 1 FROM messages m
+                    JOIN threads t ON t.id = m.thread_id
+                   WHERE m.account_id = c.account_id AND m.contact_id = c.id
+                     AND t.is_group = 0 AND m.in_inbox = 1) AS in_inbox,
+           (SELECT COUNT(*) FROM threads t
+                   WHERE t.account_id = c.account_id AND t.contact_id = c.id
+                     AND t.is_group = 0 AND t.message_count > 0) AS thread_count
       FROM contacts c
       LEFT JOIN contact_state cs
         ON cs.account_id = c.account_id AND cs.contact_id = c.id
@@ -196,9 +234,13 @@ export function listContacts(accountId: string, search?: string): ContactListRow
   const order = ` ORDER BY (c.last_message_at IS NULL), c.last_message_at DESC`;
   if (search && search.trim()) {
     const q = `%${search.trim().toLowerCase()}%`;
+    // Match the real name, the address, OR the user's custom alias — so a renamed
+    // contact is found by either, and the original is never lost to search.
     return db
-      .prepare(`${base} AND (lower(c.name) LIKE ? OR c.email LIKE ?)${order}`)
-      .all(accountId, q, q) as ContactListRow[];
+      .prepare(
+        `${base} AND (lower(c.name) LIKE ? OR c.email LIKE ? OR lower(cs.custom_name) LIKE ?)${order}`,
+      )
+      .all(accountId, q, q, q) as ContactListRow[];
   }
   return db.prepare(`${base}${order}`).all(accountId) as ContactListRow[];
 }
@@ -406,6 +448,23 @@ export function upsertThread(
   return row.id;
 }
 
+/**
+ * "Saved Messages" — the chat with yourself — is simply the contact whose address
+ * is your own. Its notes thread naturally like any contact's (one topic per
+ * subject), so this just ensures that contact exists and returns its id; the
+ * client opens its topic list. Created on first use even when still empty.
+ */
+export function getOrCreateSelfContact(
+  accountId: string,
+  email: string,
+  name: string | null,
+): { contactId: string } {
+  const contactId = upsertContact(accountId, email, name);
+  // It's a conversation the user opened — keep it in Chats, never Channels/Bots.
+  markContactAsPerson(contactId);
+  return { contactId };
+}
+
 // A contact's own conversations are its *direct* (1:1) threads only. A thread
 // that grew into a group (is_group = 1) lives in the Groups tab, not under the
 // contact who happens to be its owner — its contact_id never moves, so without
@@ -413,8 +472,11 @@ export function upsertThread(
 export function listThreadsByContact(accountId: string, contactId: string): ThreadRow[] {
   return db
     .prepare(
+      // message_count > 0 hides "ghost" threads left empty after a server-side
+      // expunge pruned their last message (recompute zeroes the row but can't
+      // know to drop it) — an empty conversation should never appear in the list.
       `SELECT * FROM threads
-        WHERE account_id = ? AND contact_id = ? AND is_group = 0
+        WHERE account_id = ? AND contact_id = ? AND is_group = 0 AND message_count > 0
         ORDER BY (last_message_at IS NULL), last_message_at DESC`,
     )
     .all(accountId, contactId) as ThreadRow[];
@@ -428,12 +490,34 @@ export function getThreadByKey(accountId: string, threadKey: string): ThreadRow 
     .get(accountId, threadKey) as ThreadRow | undefined;
 }
 
+/**
+ * Find the thread we've already filed a Gmail message under, by its X-GM-THRID.
+ * Gmail's own thread id is authoritative, so a later message carrying the same
+ * THRID joins that exact conversation even when its References/subject would key
+ * it elsewhere — matching what Gmail itself shows. Returns the first such thread.
+ */
+export function getThreadByGmThrid(
+  accountId: string,
+  gmThrid: string,
+): ThreadRow | undefined {
+  return db
+    .prepare(
+      `SELECT t.* FROM threads t
+         JOIN messages m ON m.thread_id = t.id
+        WHERE m.account_id = ? AND m.gm_thrid = ?
+        LIMIT 1`,
+    )
+    .get(accountId, gmThrid) as ThreadRow | undefined;
+}
+
 export function getThread(accountId: string, threadId: string): ThreadRow | undefined {
   // LEFT JOIN the local state so the chat header carries the group's custom name
   // (alias) alongside the real subject.
   return db
     .prepare(
-      `SELECT t.*, ts.custom_name, ts.muted, ts.archived
+      `SELECT t.*, ts.custom_name, ts.muted, ts.archived,
+              EXISTS(SELECT 1 FROM messages m
+                      WHERE m.thread_id = t.id AND m.in_inbox = 1) AS in_inbox
          FROM threads t
          LEFT JOIN thread_state ts
            ON ts.account_id = t.account_id AND ts.thread_id = t.id
@@ -447,11 +531,13 @@ export function listGroupThreads(accountId: string): GroupThreadRow[] {
   return db
     .prepare(
       `SELECT t.id, t.contact_id, t.subject, t.snippet, t.last_message_at,
-              t.unread_count, t.participants_json, ts.custom_name, ts.muted, ts.archived
+              t.unread_count, t.participants_json, ts.custom_name, ts.muted, ts.archived,
+              EXISTS(SELECT 1 FROM messages m
+                      WHERE m.thread_id = t.id AND m.in_inbox = 1) AS in_inbox
          FROM threads t
          LEFT JOIN thread_state ts
            ON ts.account_id = t.account_id AND ts.thread_id = t.id
-        WHERE t.account_id = ? AND t.is_group = 1
+        WHERE t.account_id = ? AND t.is_group = 1 AND t.message_count > 0
         ORDER BY (t.last_message_at IS NULL), t.last_message_at DESC`,
     )
     .all(accountId) as GroupThreadRow[];
@@ -645,18 +731,45 @@ export interface InsertMessageInput {
   authResults: string | null;
   gmThrid: string | null;
   gmLabels: string | null;
+  // Whether this message is currently in the Inbox (Gmail: has the \Inbox label;
+  // others: lives in the INBOX mailbox). Drives the Inbox-vs-Archived split.
+  inInbox: boolean;
+}
+
+/** True if this Message-ID was "deleted for me" — so sync must not re-import it. */
+function isMessageTombstoned(accountId: string, messageId: string): boolean {
+  return !!db
+    .prepare(`SELECT 1 FROM deleted_messages WHERE account_id = ? AND message_id = ?`)
+    .get(accountId, messageId);
+}
+
+/** Record "deleted for me" tombstones so a later re-sync can't bring the messages
+ *  back. No-ops on null/blank ids (a message with no RFC Message-ID can't recur). */
+export function tombstoneMessageIds(
+  accountId: string,
+  messageIds: (string | null | undefined)[],
+): void {
+  const stmt = db.prepare(
+    `INSERT OR IGNORE INTO deleted_messages (account_id, message_id, deleted_at)
+       VALUES (?, ?, ?)`,
+  );
+  const now = Date.now();
+  for (const id of messageIds) if (id) stmt.run(accountId, id, now);
 }
 
 /** Insert a message envelope if not already present. Returns true if inserted. */
 export function insertMessageEnvelope(m: InsertMessageInput): boolean {
+  // A message the user deleted "for me" must never reappear on a later sync that
+  // re-encounters it on the server (e.g. a UIDVALIDITY rollover or a restore).
+  if (m.messageId && isMessageTombstoned(m.accountId, m.messageId)) return false;
   const res = db
     .prepare(
       `INSERT OR IGNORE INTO messages
         (id, account_id, thread_id, contact_id, mailbox, imap_uid, message_id,
          in_reply_to, refs, from_email, from_name, to_json, cc_json, subject,
          date, direction, snippet, has_body, seen, flagged, has_attachments, attachments_json,
-         list_unsubscribe, list_id, auth_results, gm_thrid, gm_labels)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         list_unsubscribe, list_id, auth_results, gm_thrid, gm_labels, in_inbox)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       uuid(),
@@ -685,8 +798,26 @@ export function insertMessageEnvelope(m: InsertMessageInput): boolean {
       m.authResults,
       m.gmThrid,
       m.gmLabels,
+      m.inInbox ? 1 : 0,
     );
-  return res.changes > 0;
+  if (res.changes > 0) return true;
+  // Already cached. If the server now reports this same RFC message in a DIFFERENT
+  // mailbox, it was MOVED (e.g. archived/un-archived in another client) — adopt its
+  // new mailbox/UID/Inbox state, since INSERT OR IGNORE left the stale row behind.
+  // Scoped to received mail (our sent messages keep a conversation active until
+  // it's explicitly archived) and to real cross-mailbox moves; for Gmail (single
+  // All-Mail sync) the mailbox never differs, so this only ever fires off-Gmail.
+  if (m.messageId && m.imapUid > 0 && m.direction === "in") {
+    const existing = db
+      .prepare(`SELECT id, mailbox FROM messages WHERE account_id = ? AND message_id = ?`)
+      .get(m.accountId, m.messageId) as { id: string; mailbox: string } | undefined;
+    if (existing && existing.mailbox !== m.mailbox) {
+      db.prepare(
+        `UPDATE messages SET mailbox = ?, imap_uid = ?, in_inbox = ? WHERE id = ?`,
+      ).run(m.mailbox, m.imapUid, m.inInbox ? 1 : 0, existing.id);
+    }
+  }
+  return false;
 }
 
 /**
@@ -712,6 +843,22 @@ export function setContactSenderType(contactId: string, type: string): void {
     ).run(contactId);
   } else {
     db.prepare(`UPDATE contacts SET sender_type = ? WHERE id = ?`).run(type, contactId);
+  }
+}
+
+/**
+ * Force a contact (and the conversation we just replied in) to 'person',
+ * overriding any earlier channel/bot tag. The automatic classification is
+ * deliberately one-way (a stray human-looking reply shouldn't un-tag a
+ * newsletter), but a message the USER actively sends is the strongest possible
+ * signal of a real back-and-forth — so a person mistakenly latched into
+ * Channels/Bots (e.g. a colleague who first mailed via a list) becomes
+ * reachable again in the main Chats tab. This is the only sanctioned downgrade.
+ */
+export function markContactAsPerson(contactId: string, threadId?: string): void {
+  db.prepare(`UPDATE contacts SET sender_type = 'person' WHERE id = ?`).run(contactId);
+  if (threadId) {
+    db.prepare(`UPDATE threads SET sender_type = 'person' WHERE id = ?`).run(threadId);
   }
 }
 
@@ -1156,14 +1303,210 @@ export function recomputeThreadParticipants(threadId: string): void {
 }
 
 export function recomputeContact(contactId: string): void {
+  // Scope the contact's 1:1 aggregates to its NON-group threads only. A thread
+  // keeps its original owner-contact even after reply-all turns it into a group
+  // (is_group=1), but the UI shows that contact only their direct threads
+  // (listThreadsByContact filters is_group=0). Counting group traffic here would
+  // leave the 1:1 chat row with an inflated, unclearable unread badge and a
+  // snippet/last-time bled through from a group conversation.
   db.prepare(
     `UPDATE contacts SET
-       message_count   = (SELECT COUNT(*) FROM messages WHERE contact_id = contacts.id),
-       unread_count    = (SELECT COUNT(*) FROM messages WHERE contact_id = contacts.id AND seen = 0),
-       last_message_at = (SELECT MAX(date) FROM messages WHERE contact_id = contacts.id),
-       last_snippet    = (SELECT COALESCE(NULLIF(snippet, ''), subject) FROM messages WHERE contact_id = contacts.id ORDER BY date DESC LIMIT 1)
+       message_count   = (SELECT COUNT(*) FROM messages m JOIN threads t ON t.id = m.thread_id
+                            WHERE m.contact_id = contacts.id AND t.is_group = 0),
+       unread_count    = (SELECT COUNT(*) FROM messages m JOIN threads t ON t.id = m.thread_id
+                            WHERE m.contact_id = contacts.id AND t.is_group = 0 AND m.seen = 0),
+       last_message_at = (SELECT MAX(m.date) FROM messages m JOIN threads t ON t.id = m.thread_id
+                            WHERE m.contact_id = contacts.id AND t.is_group = 0),
+       last_snippet    = (SELECT COALESCE(NULLIF(m.snippet, ''), m.subject) FROM messages m
+                            JOIN threads t ON t.id = m.thread_id
+                            WHERE m.contact_id = contacts.id AND t.is_group = 0
+                            ORDER BY m.date DESC LIMIT 1)
      WHERE id = ?`,
   ).run(contactId);
+}
+
+// ── Deleting topics / groups / contacts (the 🟡 local "delete for me" layer) ──
+//
+// "Delete" here is honest about email: it clears the conversation from THIS
+// mailbox (the server copies are moved to Trash by the sync layer) and can never
+// touch the other side's copy. The cache rows are physically dropped — and every
+// message's RFC Message-ID is tombstoned first — so a later re-sync can't bring
+// the conversation back. A brand-new message (a fresh Message-ID) still arrives
+// normally, so a deleted chat naturally "resurrects" the moment someone writes.
+
+/** Light stubs (id + IMAP coordinates) of a thread's messages — the input the
+ *  delete path needs to move each server copy to Trash before dropping the rows. */
+export interface DeletableMessage {
+  id: string;
+  mailbox: string;
+  imap_uid: number;
+  message_id: string | null;
+}
+
+export function getThreadMessageStubs(accountId: string, threadId: string): DeletableMessage[] {
+  return db
+    .prepare(
+      `SELECT id, mailbox, imap_uid, message_id
+         FROM messages WHERE account_id = ? AND thread_id = ?`,
+    )
+    .all(accountId, threadId) as DeletableMessage[];
+}
+
+/** Light per-mailbox stubs (one row per real server message) for the full-mailbox
+ *  expunge sweep: every cached UID, with the thread/contact to re-aggregate when a
+ *  ghost is pruned. Excludes uid 0 (local sent mirrors that have no server copy). */
+export interface MailboxStub {
+  id: string;
+  imap_uid: number;
+  thread_id: string;
+  contact_id: string;
+}
+
+export function getMailboxMessageStubs(accountId: string, mailbox: string): MailboxStub[] {
+  return db
+    .prepare(
+      `SELECT id, imap_uid, thread_id, contact_id
+         FROM messages
+        WHERE account_id = ? AND mailbox = ? AND imap_uid > 0`,
+    )
+    .all(accountId, mailbox) as MailboxStub[];
+}
+
+/** Stubs of a contact's *direct* (1:1) messages — the topics that belong to the
+ *  contact alone, excluding any group conversation they merely take part in. */
+export function getContactDirectMessageStubs(
+  accountId: string,
+  contactId: string,
+): DeletableMessage[] {
+  return db
+    .prepare(
+      `SELECT m.id, m.mailbox, m.imap_uid, m.message_id
+         FROM messages m
+         JOIN threads t ON t.id = m.thread_id
+        WHERE m.account_id = ? AND m.contact_id = ? AND t.is_group = 0`,
+    )
+    .all(accountId, contactId) as DeletableMessage[];
+}
+
+/** A message stub carrying everything the archive (Inbox in/out) move needs:
+ *  where it lives on the server, its direction, and its current Inbox state. */
+export interface InboxStub {
+  id: string;
+  mailbox: string;
+  imap_uid: number;
+  message_id: string | null;
+  direction: string;
+  in_inbox: number;
+}
+
+export function getThreadInboxStubs(accountId: string, threadId: string): InboxStub[] {
+  return db
+    .prepare(
+      `SELECT id, mailbox, imap_uid, message_id, direction, in_inbox
+         FROM messages WHERE account_id = ? AND thread_id = ?`,
+    )
+    .all(accountId, threadId) as InboxStub[];
+}
+
+export function getContactInboxStubs(accountId: string, contactId: string): InboxStub[] {
+  return db
+    .prepare(
+      `SELECT m.id, m.mailbox, m.imap_uid, m.message_id, m.direction, m.in_inbox
+         FROM messages m
+         JOIN threads t ON t.id = m.thread_id
+        WHERE m.account_id = ? AND m.contact_id = ? AND t.is_group = 0`,
+    )
+    .all(accountId, contactId) as InboxStub[];
+}
+
+/** Flip a message's Inbox membership locally, optionally relocating it (a folder
+ *  MOVE changes its mailbox + UID; a Gmail label change leaves both alone). */
+export function setMessageInbox(
+  messageId: string,
+  inInbox: boolean,
+  loc?: { mailbox: string; imapUid: number },
+): void {
+  if (loc) {
+    db.prepare(
+      `UPDATE messages SET in_inbox = ?, mailbox = ?, imap_uid = ? WHERE id = ?`,
+    ).run(inInbox ? 1 : 0, loc.mailbox, loc.imapUid, messageId);
+  } else {
+    db.prepare(`UPDATE messages SET in_inbox = ? WHERE id = ?`).run(
+      inInbox ? 1 : 0,
+      messageId,
+    );
+  }
+}
+
+/** Drop a contact + its local state once it owns no threads — so no empty chat
+ *  lingers in the list after its last topic is gone. A contact still present in a
+ *  group keeps a thread, so it survives (the group isn't the user's to delete). */
+export function deleteContactIfEmpty(accountId: string, contactId: string): void {
+  const { n } = db
+    .prepare(`SELECT COUNT(*) AS n FROM threads WHERE account_id = ? AND contact_id = ?`)
+    .get(accountId, contactId) as { n: number };
+  if (n === 0) {
+    db.prepare(`DELETE FROM contact_state WHERE account_id = ? AND contact_id = ?`).run(
+      accountId,
+      contactId,
+    );
+    db.prepare(`DELETE FROM contacts WHERE account_id = ? AND id = ?`).run(accountId, contactId);
+  }
+}
+
+/** Purge one thread (a topic or a whole group) from the cache: tombstone its
+ *  messages so a re-sync can't resurrect them, drop the rows + thread + local
+ *  state, then recompute the owning contact (and drop it if left empty). */
+export function deleteThreadCache(accountId: string, threadId: string): void {
+  const thread = db
+    .prepare(`SELECT contact_id FROM threads WHERE account_id = ? AND id = ?`)
+    .get(accountId, threadId) as { contact_id: string } | undefined;
+  if (!thread) return;
+  const stubs = getThreadMessageStubs(accountId, threadId);
+  transaction(() => {
+    tombstoneMessageIds(accountId, stubs.map((s) => s.message_id));
+    // Messages + attachments + draft cascade off the thread row; thread_state is
+    // dropped explicitly (no FK cascade path back from threads to it here).
+    db.prepare(`DELETE FROM messages WHERE account_id = ? AND thread_id = ?`).run(
+      accountId,
+      threadId,
+    );
+    db.prepare(`DELETE FROM thread_state WHERE account_id = ? AND thread_id = ?`).run(
+      accountId,
+      threadId,
+    );
+    db.prepare(`DELETE FROM threads WHERE account_id = ? AND id = ?`).run(accountId, threadId);
+    recomputeContact(thread.contact_id);
+    deleteContactIfEmpty(accountId, thread.contact_id);
+  });
+}
+
+/** Delete a whole contact: every 1:1 topic with them (messages tombstoned so a
+ *  re-sync can't bring them back) plus the contact row & state. Group chats the
+ *  contact merely takes part in are left intact — they belong to everyone. */
+export function deleteContactCache(accountId: string, contactId: string): void {
+  const stubs = getContactDirectMessageStubs(accountId, contactId);
+  const threads = db
+    .prepare(
+      `SELECT id FROM threads WHERE account_id = ? AND contact_id = ? AND is_group = 0`,
+    )
+    .all(accountId, contactId) as { id: string }[];
+  transaction(() => {
+    tombstoneMessageIds(accountId, stubs.map((s) => s.message_id));
+    for (const t of threads) {
+      db.prepare(`DELETE FROM messages WHERE account_id = ? AND thread_id = ?`).run(
+        accountId,
+        t.id,
+      );
+      db.prepare(`DELETE FROM thread_state WHERE account_id = ? AND thread_id = ?`).run(
+        accountId,
+        t.id,
+      );
+      db.prepare(`DELETE FROM threads WHERE account_id = ? AND id = ?`).run(accountId, t.id);
+    }
+    recomputeContact(contactId);
+    deleteContactIfEmpty(accountId, contactId);
+  });
 }
 
 // ── Sync state ────────────────────────────────────────────────────────────

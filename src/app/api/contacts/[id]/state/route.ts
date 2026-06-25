@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { getSessionAccount } from "@/lib/auth/session";
+import { requireActiveAccount } from "@/lib/auth/session";
 import {
   getContact,
   setContactArchived,
@@ -9,8 +9,10 @@ import {
   setContactPinned,
   setContactSnoozed,
 } from "@/lib/db/queries";
+import { setContactInbox } from "@/lib/imap/sync";
 
 export const runtime = "nodejs";
+export const maxDuration = 60;
 
 // Patch a contact's local chat state. Any subset of fields may be sent.
 const schema = z.object({
@@ -27,8 +29,9 @@ export async function POST(
   req: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const account = await getSessionAccount();
-  if (!account) return NextResponse.json({ error: "לא מחובר" }, { status: 401 });
+  const gate = await requireActiveAccount();
+  if (gate.error) return NextResponse.json({ error: gate.error.message }, { status: gate.error.status });
+  const account = gate.account;
   const { id } = await params;
   if (!getContact(account.id, id)) {
     return NextResponse.json({ error: "איש קשר לא נמצא" }, { status: 404 });
@@ -45,7 +48,12 @@ export async function POST(
   const p = parsed.data;
   if (p.pinned !== undefined) setContactPinned(account.id, id, p.pinned);
   if (p.muted !== undefined) setContactMuted(account.id, id, p.muted);
-  if (p.archived !== undefined) setContactArchived(account.id, id, p.archived);
+  if (p.archived !== undefined) {
+    // Real archive: move the 1:1 conversation out of (or back into) the Inbox on
+    // the server. The local flag stays as a hint; in_inbox is the source of truth.
+    setContactArchived(account.id, id, p.archived);
+    await setContactInbox(account, id, !p.archived);
+  }
   if (p.snoozedUntil !== undefined) setContactSnoozed(account.id, id, p.snoozedUntil);
   if (p.customName !== undefined) setContactCustomName(account.id, id, p.customName);
   return NextResponse.json({ ok: true });

@@ -4,26 +4,28 @@ import { useCallbackRef } from "@/components/util/useCallbackRef";
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { RefreshCw, Search, Loader2, Mail, History, AlertCircle, MessageSquare, MessageSquarePlus, Megaphone, Bot, MoreVertical, Pin, BellOff, Archive, ArchiveRestore, Clock, X, MailX, Bookmark, Users, Pencil, UserPlus, Send, ChevronRight } from "lucide-react";
+import { Search, Loader2, Mail, History, AlertCircle, MessageSquare, MessagesSquare, MessageSquarePlus, Megaphone, Bot, MoreVertical, Pin, BellOff, Archive, ArchiveRestore, Clock, X, MailX, Bookmark, Star, Users, Pencil, UserPlus, Send, ChevronRight, Trash2 } from "lucide-react";
 import { api } from "@/lib/client/api";
 import type { ContactDTO, GroupThreadDTO, SearchResultDTO } from "@/lib/api/dto";
 import { Avatar } from "@/components/Avatar";
 import { Header } from "@/components/Header";
-import { LanguageButton } from "@/components/LanguageButton";
 import { ProfileSheet } from "@/components/ProfileSheet";
 import { RenameSheet } from "@/components/RenameSheet";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { SyncBurst, type Burst } from "@/components/SyncBurst";
 import { ContactTooltip } from "@/components/ContactTooltip";
 import { useOnEscape } from "@/components/util/useOnEscape";
+import { useLongPress } from "@/components/util/useLongPress";
 import { useBackClose, useExitConfirm } from "@/components/util/useBackClose";
 import { useKeyboardViewport } from "@/components/util/useKeyboardViewport";
+import { usePullToReveal } from "@/components/util/usePullToReveal";
 import { usePrefs, useT } from "@/components/prefs/PrefsProvider";
 import { signatureToAppend, styledBodyHtml, dirFor } from "@/lib/prefs/prefs";
 import type { TFunction } from "@/lib/i18n";
 import { formatListStamp } from "@/lib/client/format";
-import { getInbox, saveInbox } from "@/lib/client/snapshot";
+import { dropContact, dropThread, getInbox, saveInbox } from "@/lib/client/snapshot";
 import { warmInbox } from "@/lib/client/warm";
-import { avatarColor, displayNameFor } from "@/lib/utils";
+import { avatarColor, contactMatchesQuery, displayNameFor, groupMatchesQuery } from "@/lib/utils";
 
 // The inbox split into messenger-style buckets. People/channels/bots are
 // contacts; groups (2+ participants) get their own tab, listed by topic. Labels
@@ -55,6 +57,21 @@ export function ContactsScreen({
   const [groups, setGroups] = useState<GroupThreadDTO[]>([]);
   const [search, setSearch] = useState("");
   const [tab, setTab] = useState<TabKey>("all");
+  // "Saved Messages" is the chat with yourself — the contact whose address is your
+  // own. We surface it as a dedicated pinned row (below Archive) and keep it out of
+  // the normal list, so it never appears twice.
+  const selfLc = accountEmail.trim().toLowerCase();
+  const [openingSaved, setOpeningSaved] = useState(false);
+  async function openSavedMessages() {
+    if (openingSaved) return;
+    setOpeningSaved(true);
+    try {
+      const { contactId } = await api.savedMessages();
+      router.push(`/chats/${contactId}`);
+    } catch {
+      setOpeningSaved(false);
+    }
+  }
 
   // Switching tab also records it, so returning to this screen (e.g. Back from a
   // group chat) restores the same bucket — React state alone is lost on remount.
@@ -69,7 +86,16 @@ export function ContactsScreen({
   const [menuContact, setMenuContact] = useState<ContactDTO | null>(null);
   // The contact whose custom name (alias) is being edited (null = sheet closed).
   const [renameContact, setRenameContact] = useState<ContactDTO | null>(null);
-  const [showSaved, setShowSaved] = useState(false);
+  // The group whose actions sheet is open, and the one whose alias is being
+  // edited — the group-row counterparts to the contact state above.
+  const [menuGroup, setMenuGroup] = useState<GroupThreadDTO | null>(null);
+  const [renameGroup, setRenameGroup] = useState<GroupThreadDTO | null>(null);
+  // The contact / group pending a delete-confirmation (null = no dialog), plus a
+  // busy flag while the server purge is in flight.
+  const [deleteContactTarget, setDeleteContactTarget] = useState<ContactDTO | null>(null);
+  const [deleteGroupTarget, setDeleteGroupTarget] = useState<GroupThreadDTO | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [showStarred, setShowStarred] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
   // New-conversation flow: a FAB → a tiny menu → the compose overlay. "direct"
   // opens a 1:1 (with a new or existing contact); "group" starts a group chat.
@@ -78,10 +104,18 @@ export function ContactsScreen({
   const [directSeed, setDirectSeed] = useState<string | null>(null);
   const [msgResults, setMsgResults] = useState<SearchResultDTO[]>([]);
   const [searchingMsgs, setSearchingMsgs] = useState(false);
+  // A failed message search must NOT look like "no results" — track it apart from
+  // an empty result set so we can offer a retry instead of a misleading empty note.
+  const [msgSearchError, setMsgSearchError] = useState(false);
+  const [msgRetry, setMsgRetry] = useState(0);
   const [remoteSearching, setRemoteSearching] = useState(false);
   const [remoteNote, setRemoteNote] = useState<string | null>(null);
   const [remoteMore, setRemoteMore] = useState(false);
+  const [confirmSearchAll, setConfirmSearchAll] = useState(false);
   const [booting, setBooting] = useState(true);
+  // The initial list load failed AND there was nothing cached to show — so the
+  // empty space is a failure, not a genuinely empty mailbox. Offer a retry.
+  const [bootError, setBootError] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
@@ -185,6 +219,19 @@ export function ContactsScreen({
     saveInbox(accountEmail, contacts, groups);
   });
 
+  // Retry the initial list load after a boot failure (no cache + offline/error).
+  const retryBoot = useCallbackRef(async () => {
+    setBootError(false);
+    setBooting(true);
+    try {
+      await reload();
+    } catch {
+      setBootError(true);
+    } finally {
+      setBooting(false);
+    }
+  });
+
   // Kick off the sync flourish over the list. A real downpour of envelopes when
   // mail actually arrived (scaled to how much); a quiet light-sweep when a manual
   // refresh found nothing. Background polls with nothing new stay silent, and the
@@ -273,13 +320,17 @@ export function ContactsScreen({
         if (alive) {
           setContacts(contacts);
           setGroups(groups);
+          setBootError(false);
           saveInbox(accountEmail, contacts, groups);
           // Preload the first thread of each top chat in the background so they
           // open instantly and survive a connection drop.
           void warmInbox(accountEmail, contacts, groups);
         }
       } catch {
-        /* ignore — the snapshot stays on screen; sync will populate when back online */
+        // With a snapshot on screen, keep it (sync will reconcile). With nothing
+        // cached, an empty list would masquerade as "no contacts" — flag the
+        // failure so the user gets a retry instead.
+        if (alive && !snap) setBootError(true);
       } finally {
         if (alive) setBooting(false);
       }
@@ -300,21 +351,26 @@ export function ContactsScreen({
     if (q.length < 2) {
       setMsgResults([]);
       setSearchingMsgs(false);
+      setMsgSearchError(false);
       return;
     }
     setSearchingMsgs(true);
+    setMsgSearchError(false);
     const handle = setTimeout(async () => {
       try {
         const { results } = await api.searchMessages(q);
         setMsgResults(results);
+        setMsgSearchError(false);
       } catch {
-        setMsgResults([]);
+        // Don't blank the list to a misleading "no results" — flag the failure so
+        // the UI shows a retry affordance instead.
+        setMsgSearchError(true);
       } finally {
         setSearchingMsgs(false);
       }
     }, 300);
     return () => clearTimeout(handle);
-  }, [search]);
+  }, [search, msgRetry]);
 
   // Search the whole mailbox on the server (IMAP), importing matches that were
   // never synced — then refresh contacts and the local results so the new hits
@@ -371,21 +427,72 @@ export function ContactsScreen({
     }
   }
 
-  // Hide archived + still-snoozed from the tabs; a search reveals everything so
-  // an archived/snoozed chat can always be found again (and un-archived).
+  // The main list mirrors the real Inbox: show only conversations in the Inbox
+  // (inInbox) and not still-snoozed; everything else lives under Archived. A
+  // search reveals everything so an archived/snoozed chat is always findable.
   // Contact tabs show only contacts you talk to 1:1 (hasDirect); a contact who
   // exists only inside a group surfaces under the Groups tab, not here.
   const visibleBase = useMemo(() => {
     const now = Date.now();
     return contacts.filter(
       (c) =>
-        c.hasDirect && !c.archived && !(c.snoozedUntil != null && c.snoozedUntil > now),
+        c.hasDirect &&
+        c.inInbox &&
+        !(c.snoozedUntil != null && c.snoozedUntil > now) &&
+        c.email.toLowerCase() !== selfLc,
     );
-  }, [contacts]);
+  }, [contacts, selfLc]);
 
-  // Groups you haven't archived — the default Groups-tab population (a search
-  // still reveals archived ones below, so they're always findable again).
-  const liveGroups = useMemo(() => groups.filter((g) => !g.archived), [groups]);
+  // The self-contact (if any messages-to-self exist yet) — drives the pinned
+  // Saved Messages row's snippet/time. Null until the first note is saved.
+  const selfContact = useMemo(
+    () => contacts.find((c) => c.email.toLowerCase() === selfLc) ?? null,
+    [contacts, selfLc],
+  );
+
+  // The Inbox groups — the default Groups-tab population (a search still reveals
+  // archived ones below, so they're always findable again).
+  const liveGroups = useMemo(() => groups.filter((g) => g.inInbox), [groups]);
+
+  // Archived = out of the Inbox (the new "ארכיון" area). 1:1 contacts + groups.
+  const archivedContacts = useMemo(
+    () => contacts.filter((c) => c.hasDirect && !c.inInbox && c.email.toLowerCase() !== selfLc),
+    [contacts, selfLc],
+  );
+  const archivedGroups = useMemo(() => groups.filter((g) => !g.inInbox), [groups]);
+  const archivedCount = archivedContacts.length + archivedGroups.length;
+  const [showArchived, setShowArchived] = useState(false);
+
+  // The Archived entry is hidden above the top of the list and revealed ONLY by a
+  // deliberate overscroll pull (touch) / trackpad overscroll (wheel) — a plain
+  // scroll-to-top never shows it.
+  const ARCHIVE_H = 64;
+  const {
+    reveal: archiveReveal,
+    snapping: archiveSnapping,
+    collapse: collapseArchive,
+  } = usePullToReveal({
+    scrollRef: listRef,
+    height: ARCHIVE_H,
+    enabled: !booting && !search.trim() && archivedCount > 0,
+  });
+  // Re-collapse on every navigation-ish change (switching tabs, opening/closing
+  // the Archived overlay) so a revealed entry never lingers — a tab switch hides
+  // it again unless you pull it down in that tab too.
+  useEffect(() => {
+    collapseArchive();
+  }, [tab, showArchived, collapseArchive]);
+  // …and whenever the app/tab regains focus (returning from a chat or another app
+  // shouldn't leave it hanging open).
+  useEffect(() => {
+    const onShow = () => collapseArchive();
+    window.addEventListener("focus", onShow);
+    document.addEventListener("visibilitychange", onShow);
+    return () => {
+      window.removeEventListener("focus", onShow);
+      document.removeEventListener("visibilitychange", onShow);
+    };
+  }, [collapseArchive]);
 
   const counts = useMemo(() => {
     const c = { all: visibleBase.length, person: 0, group: liveGroups.length, channel: 0, bot: 0 };
@@ -402,33 +509,39 @@ export function ContactsScreen({
     // No search → hide archived; searching → span all groups so an archived one
     // can always be found (and re-opened to un-archive). Match name or alias.
     if (!q) return liveGroups;
-    return groups.filter(
-      (g) =>
-        (g.subject ?? "").toLowerCase().includes(q) ||
-        (g.customName ?? "").toLowerCase().includes(q),
-    );
+    return groups.filter((g) => groupMatchesQuery(g, q));
   }, [groups, liveGroups, search]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    let list = q ? contacts : visibleBase;
+    // The self-contact lives only in its dedicated pinned Saved Messages row, so
+    // keep it out of both the normal list and search results.
+    let list = (q ? contacts : visibleBase).filter((c) => c.email.toLowerCase() !== selfLc);
     // While searching, span every bucket — the message results below are already
     // mailbox-wide, so tab-scoping the contact matches would only hide hits.
     if (!q && tab !== "all") list = list.filter((c) => c.senderType === tab);
     if (q) {
-      list = list.filter(
-        (c) => c.name.toLowerCase().includes(q) || c.email.toLowerCase().includes(q),
-      );
+      list = list.filter((c) => contactMatchesQuery(c, q));
     }
     // Pinned first; a stable sort keeps recency order within each group.
     return [...list].sort((a, b) => Number(b.pinned) - Number(a.pinned));
-  }, [contacts, visibleBase, search, tab]);
+  }, [contacts, visibleBase, search, tab, selfLc]);
 
   // As soon as the search box looks like an email that isn't already a contact,
   // offer to open a chat with that address (assuming @gmail.com on a bare "@").
   const searchEmail = emailCandidate(search);
   const searchEmailKnown =
     searchEmail !== null && contacts.some((c) => c.email.toLowerCase() === searchEmail);
+
+  // address → custom alias, so message-search results that reference a renamed
+  // contact show the same name as the rest of the app.
+  const aliasByEmail = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const c of contacts) if (c.customName) m.set(c.email.toLowerCase(), c.customName);
+    return m;
+  }, [contacts]);
+  const aliasFor = (email: string | null | undefined): string | null =>
+    email ? aliasByEmail.get(email.toLowerCase()) ?? null : null;
 
   async function applyState(
     contactId: string,
@@ -450,6 +563,9 @@ export function ContactsScreen({
               pinned: patch.pinned ?? c.pinned,
               muted: patch.muted ?? c.muted,
               archived: patch.archived ?? c.archived,
+              // Archive moves it out of the Inbox (and back) — flip inInbox too so
+              // the row jumps to/from the Archived area at once (reload reconciles).
+              inInbox: patch.archived !== undefined ? !patch.archived : c.inInbox,
               snoozedUntil:
                 patch.snoozedUntil !== undefined ? patch.snoozedUntil : c.snoozedUntil,
               customName:
@@ -464,7 +580,91 @@ export function ContactsScreen({
     } catch (e) {
       setStatusError(true);
       setStatus(e instanceof Error ? e.message : t("chats.actionFailed"));
+      // Reconcile the optimistic change back to the server truth — but a failing
+      // reload (e.g. still offline) must not throw an unhandled rejection and
+      // leave the wrong value stuck; the next sync will reconcile.
+      try {
+        await reload();
+      } catch {
+        /* keep the error note; a later sync reconciles */
+      }
+    }
+  }
+
+  // The group counterpart to applyState: groups carry only mute / archive / alias
+  // (the 🟡 local layer via threadState) — no pin or snooze. Same optimistic-then-
+  // reconcile shape.
+  async function applyGroupState(
+    threadId: string,
+    patch: { muted?: boolean; archived?: boolean; customName?: string | null },
+  ) {
+    setMenuGroup(null);
+    setGroups((prev) =>
+      prev.map((g) =>
+        g.threadId === threadId
+          ? {
+              ...g,
+              muted: patch.muted ?? g.muted,
+              archived: patch.archived ?? g.archived,
+              // Mirror the real Inbox move so the group jumps to/from Archived now.
+              inInbox: patch.archived !== undefined ? !patch.archived : g.inInbox,
+              customName:
+                patch.customName !== undefined ? patch.customName : g.customName,
+            }
+          : g,
+      ),
+    );
+    try {
+      await api.threadState(threadId, patch);
       await reload();
+    } catch (e) {
+      setStatusError(true);
+      setStatus(e instanceof Error ? e.message : t("chats.actionFailed"));
+      // Reconcile the optimistic change back to the server truth — but a failing
+      // reload (e.g. still offline) must not throw an unhandled rejection and
+      // leave the wrong value stuck; the next sync will reconcile.
+      try {
+        await reload();
+      } catch {
+        /* keep the error note; a later sync reconciles */
+      }
+    }
+  }
+
+  // Delete a whole contact (every 1:1 topic with them) — optimistically drop it
+  // from the list, then purge on the server. A failure restores it via reload.
+  async function doDeleteContact(contact: ContactDTO) {
+    setDeleteBusy(true);
+    try {
+      await api.deleteContact(contact.id);
+      dropContact(accountEmail, contact.id);
+      setContacts((prev) => prev.filter((c) => c.id !== contact.id));
+      setDeleteContactTarget(null);
+    } catch (e) {
+      setStatusError(true);
+      setStatus(e instanceof Error ? e.message : t("delete.failed"));
+      setDeleteContactTarget(null);
+      await reload();
+    } finally {
+      setDeleteBusy(false);
+    }
+  }
+
+  // Delete a whole group (it's a single thread) — same optimistic-then-purge.
+  async function doDeleteGroup(group: GroupThreadDTO) {
+    setDeleteBusy(true);
+    try {
+      await api.deleteThread(group.threadId);
+      dropThread(accountEmail, group.threadId);
+      setGroups((prev) => prev.filter((g) => g.threadId !== group.threadId));
+      setDeleteGroupTarget(null);
+    } catch (e) {
+      setStatusError(true);
+      setStatus(e instanceof Error ? e.message : t("delete.failed"));
+      setDeleteGroupTarget(null);
+      await reload();
+    } finally {
+      setDeleteBusy(false);
     }
   }
 
@@ -489,18 +689,22 @@ export function ContactsScreen({
   return (
     <div className="app-screen relative mx-auto flex max-w-2xl flex-col" style={{ background: "var(--chat-panel)" }}>
       <Header
-        title={t("app.name")}
+        forceLtr
+        onTitleClick={() => {
+          if (!syncing) runSync(t("chats.syncing"), { manual: true });
+        }}
+        title={
+          <span
+            dir="ltr"
+            className={`text-[1.125rem] font-bold tracking-tight${syncing ? " logo-sync" : ""}`}
+            aria-label={t("chats.sync")}
+            title={t("chats.sync")}
+          >
+            {t("app.name")}
+          </span>
+        }
         actions={
           <>
-            <LanguageButton />
-            <button
-              onClick={() => runSync(t("chats.syncing"), { manual: true })}
-              disabled={syncing}
-              className="flex h-9 w-9 items-center justify-center rounded-full active:bg-black/10"
-              aria-label={t("chats.sync")}
-            >
-              <RefreshCw className={`h-5 w-5 ${syncing ? "animate-spin" : ""}`} />
-            </button>
             <button
               onClick={() => setShowProfile(true)}
               className="ms-1 flex min-w-0 shrink items-center gap-2 rounded-full active:opacity-80"
@@ -508,11 +712,11 @@ export function ContactsScreen({
               title={t("profile.title")}
             >
               <span className="flex min-w-0 max-w-[42vw] flex-col leading-tight">
-                <span className="truncate text-[13px] font-semibold">
+                <span className="truncate text-[0.8125rem] font-semibold">
                   {displayNameFor(displayName, accountEmail)}
                 </span>
                 <span
-                  className="truncate text-[11px]"
+                  className="truncate text-[0.625rem]"
                   style={{ color: "var(--muted)" }}
                   dir="ltr"
                 >
@@ -568,7 +772,7 @@ export function ContactsScreen({
               key={tabDef.key}
               onClick={() => selectTab(tabDef.key)}
               aria-pressed={active}
-              className="flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-[13px] font-medium"
+              className="flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-[0.8125rem] font-medium"
               style={{
                 background: active ? "var(--accent)" : "transparent",
                 color: active ? "#fff" : "var(--muted)",
@@ -576,7 +780,7 @@ export function ContactsScreen({
             >
               {t(tabDef.labelKey)}
               {count > 0 && (
-                <span className="text-[11px]" style={{ opacity: 0.85 }}>
+                <span className="text-[0.6875rem]" style={{ opacity: 0.85 }}>
                   {count}
                 </span>
               )}
@@ -641,11 +845,90 @@ export function ContactsScreen({
                   <MessageSquarePlus className="h-5 w-5" />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <div className="text-[14px] font-medium">
+                  <div className="text-[0.875rem] font-medium">
                     {t("chats.startChatWith", { email: searchEmail })}
                   </div>
-                  <div className="truncate text-[12px]" style={{ color: "var(--muted)" }} dir="ltr">
+                  <div className="truncate text-[0.75rem]" style={{ color: "var(--muted)" }} dir="ltr">
                     {searchEmail}
+                  </div>
+                </div>
+              </button>
+            )}
+
+            {/* Archived area entry — WhatsApp-style: hidden above the top, revealed
+                only by an overscroll pull (see usePullToReveal). The clipping box's
+                height IS the live pull distance, so it slides in as you pull. */}
+            {!search.trim() && archivedCount > 0 && (
+              <div
+                style={{
+                  height: archiveReveal,
+                  overflow: "hidden",
+                  flexShrink: 0,
+                  transition: archiveSnapping ? "height 0.22s ease" : "none",
+                }}
+              >
+                <button
+                  onClick={() => setShowArchived(true)}
+                  className="flex w-full items-center gap-3 px-3 text-start active:bg-black/5"
+                  style={{
+                    height: ARCHIVE_H,
+                    background: "var(--chat-panel)",
+                    borderBottom: "1px solid var(--border)",
+                  }}
+                >
+                  <div
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full"
+                    style={{ background: "var(--chat-bg)", color: "var(--muted)" }}
+                  >
+                    <Archive className="h-5 w-5" />
+                  </div>
+                  <span className="min-w-0 flex-1 truncate text-[0.9375rem] font-semibold">
+                    {t("archive.title")}
+                  </span>
+                  <span className="shrink-0 text-[0.75rem]" style={{ color: "var(--muted)" }}>
+                    {archivedCount}
+                  </span>
+                </button>
+              </div>
+            )}
+
+            {/* Saved Messages — the chat with yourself. Always pinned here, just
+                below the Archive area (which reveals above it on pull). */}
+            {!search.trim() && tab !== "group" && (
+              <button
+                onClick={openSavedMessages}
+                disabled={openingSaved}
+                className="flex w-full items-center gap-3 px-3 text-start active:bg-black/5 disabled:opacity-60"
+                style={{
+                  background: "var(--chat-panel)",
+                  borderBottom: "1px solid var(--border)",
+                }}
+              >
+                <div
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full"
+                  style={{ background: "var(--accent)", color: "#fff" }}
+                >
+                  <Bookmark className="h-5 w-5" />
+                </div>
+                <div className="min-w-0 flex-1 py-2.5 pe-3">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="flex min-w-0 items-baseline gap-1.5">
+                      <span className="min-w-0 truncate text-[0.9375rem] font-semibold" dir="auto">
+                        {t("savedMessages.title")}
+                      </span>
+                      <Pin
+                        className="h-3 w-3 shrink-0 self-center"
+                        style={{ fill: "currentColor", color: "var(--muted)" }}
+                      />
+                    </span>
+                    {selfContact?.lastMessageAt != null && (
+                      <span className="shrink-0 text-[0.6875rem]" style={{ color: "var(--muted)" }}>
+                        {formatListStamp(selfContact.lastMessageAt)}
+                      </span>
+                    )}
+                  </div>
+                  <div className="truncate text-[0.8125rem]" style={{ color: "var(--muted)" }} dir="auto">
+                    {selfContact?.lastSnippet || t("savedMessages.subtitle")}
                   </div>
                 </div>
               </button>
@@ -655,7 +938,7 @@ export function ContactsScreen({
               ? filteredGroups.length > 0 && (
                   <ul>
                     {filteredGroups.map((g) => (
-                      <GroupThreadRow key={g.threadId} group={g} />
+                      <GroupThreadRow key={g.threadId} group={g} onMenu={() => setMenuGroup(g)} />
                     ))}
                   </ul>
                 )
@@ -672,6 +955,19 @@ export function ContactsScreen({
                   </>
                 )}
 
+            {/* While searching off the Groups tab, also surface matching groups
+                (by subject OR alias) so a renamed group is findable from any tab. */}
+            {tab !== "group" && search.trim().length >= 1 && filteredGroups.length > 0 && (
+              <>
+                <SectionHeader>{t("chats.section.groups")}</SectionHeader>
+                <ul>
+                  {filteredGroups.map((g) => (
+                    <GroupThreadRow key={g.threadId} group={g} onMenu={() => setMenuGroup(g)} />
+                  ))}
+                </ul>
+              </>
+            )}
+
             {/* Message search results (mailbox-wide) */}
             {search.trim().length >= 2 && (
               <div>
@@ -680,6 +976,17 @@ export function ContactsScreen({
                   <div className="flex justify-center py-4" style={{ color: "var(--muted)" }}>
                     <Loader2 className="h-5 w-5 animate-spin" />
                   </div>
+                ) : msgSearchError ? (
+                  <div className="flex flex-col items-center gap-2 px-4 py-3 text-sm" style={{ color: "var(--muted)" }}>
+                    <span>{t("common.loadFailed")}</span>
+                    <button
+                      onClick={() => setMsgRetry((k) => k + 1)}
+                      className="rounded-lg px-3 py-1.5 text-sm font-medium"
+                      style={{ border: "1px solid var(--border)", color: "var(--accent)" }}
+                    >
+                      {t("common.retry")}
+                    </button>
+                  </div>
                 ) : msgResults.length === 0 ? (
                   <p className="px-4 py-3 text-sm" style={{ color: "var(--muted)" }}>
                     {t("chats.noMessagesMatch")}
@@ -687,7 +994,7 @@ export function ContactsScreen({
                 ) : (
                   <ul>
                     {msgResults.map((r) => (
-                      <MessageResultRow key={r.messageId} result={r} />
+                      <MessageResultRow key={r.messageId} result={r} alias={aliasFor(r.fromEmail)} />
                     ))}
                   </ul>
                 )}
@@ -708,16 +1015,14 @@ export function ContactsScreen({
                     {t("chats.searchServer")}
                   </button>
                   {remoteNote && (
-                    <p className="mt-2 text-center text-[12px]" style={{ color: "var(--muted)" }}>
+                    <p className="mt-2 text-center text-[0.75rem]" style={{ color: "var(--muted)" }}>
                       {remoteNote}
                     </p>
                   )}
                   {remoteMore && !remoteSearching && (
                     <button
-                      onClick={() => {
-                        if (window.confirm(t("chats.searchServerAllWarn"))) void searchServer(true);
-                      }}
-                      className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl py-2 text-[12px] font-medium"
+                      onClick={() => setConfirmSearchAll(true)}
+                      className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl py-2 text-[0.75rem] font-medium"
                       style={{ border: "1px dashed var(--border)", color: "var(--muted)" }}
                     >
                       <AlertCircle className="h-3.5 w-3.5" />
@@ -748,25 +1053,49 @@ export function ContactsScreen({
               </div>
             )}
 
-            {/* Empty states */}
-            {(tab === "group" ? filteredGroups.length === 0 : filtered.length === 0) &&
-              !search && (
-                <CenterMsg
-                  grow
-                  icon={tab === "group" ? <Users className="h-10 w-10" /> : <Mail className="h-10 w-10" />}
-                  text={
-                    syncing
-                      ? t("chats.syncing")
-                      : tab === "group"
-                        ? t("chats.empty.groups")
-                        : tab === "channel"
-                          ? t("chats.empty.channels")
-                          : tab === "bot"
-                            ? t("chats.empty.bots")
-                            : t("chats.empty.contacts")
-                  }
-                />
-              )}
+            {/* Boot load failed with nothing cached — a retry, not a fake "empty". */}
+            {bootError && contacts.length === 0 && groups.length === 0 && !search ? (
+              <CenterMsg
+                grow
+                icon={<AlertCircle className="h-10 w-10" />}
+                text={
+                  typeof navigator !== "undefined" && !navigator.onLine
+                    ? t("offline.notSaved")
+                    : t("common.loadFailed")
+                }
+                action={
+                  <button
+                    onClick={() => void retryBoot()}
+                    className="mt-1 rounded-lg px-4 py-2 text-sm font-medium"
+                    style={{ border: "1px solid var(--border)", color: "var(--accent)" }}
+                  >
+                    {t("common.retry")}
+                  </button>
+                }
+              />
+            ) : (
+              <>
+                {/* Empty states */}
+                {(tab === "group" ? filteredGroups.length === 0 : filtered.length === 0) &&
+                  !search && (
+                    <CenterMsg
+                      grow
+                      icon={tab === "group" ? <Users className="h-10 w-10" /> : <Mail className="h-10 w-10" />}
+                      text={
+                        syncing
+                          ? t("chats.syncing")
+                          : tab === "group"
+                            ? t("chats.empty.groups")
+                            : tab === "channel"
+                              ? t("chats.empty.channels")
+                              : tab === "bot"
+                                ? t("chats.empty.bots")
+                                : t("chats.empty.contacts")
+                      }
+                    />
+                  )}
+              </>
+            )}
             {filtered.length === 0 && !!search && search.trim().length < 2 && (
               <p className="px-4 py-3 text-sm" style={{ color: "var(--muted)" }}>
                 {t("chats.noContactsMatch")}
@@ -789,6 +1118,23 @@ export function ContactsScreen({
             setRenameContact(menuContact);
             setMenuContact(null);
           }}
+          onDelete={() => {
+            setDeleteContactTarget(menuContact);
+            setMenuContact(null);
+          }}
+        />
+      )}
+
+      {deleteContactTarget && (
+        <ConfirmDialog
+          title={t("delete.contactTitle")}
+          body={t("delete.contactBody", {
+            name: deleteContactTarget.customName || deleteContactTarget.name || deleteContactTarget.email,
+          })}
+          confirmLabel={t("delete.cta")}
+          busy={deleteBusy}
+          onConfirm={() => void doDeleteContact(deleteContactTarget)}
+          onCancel={() => setDeleteContactTarget(null)}
         />
       )}
 
@@ -802,7 +1148,57 @@ export function ContactsScreen({
         />
       )}
 
-      {showSaved && <SavedOverlay onClose={() => setShowSaved(false)} />}
+      {menuGroup && (
+        <GroupActionSheet
+          group={menuGroup}
+          onClose={() => setMenuGroup(null)}
+          onApply={(patch) => applyGroupState(menuGroup.threadId, patch)}
+          onRename={() => {
+            setRenameGroup(menuGroup);
+            setMenuGroup(null);
+          }}
+          onDelete={() => {
+            setDeleteGroupTarget(menuGroup);
+            setMenuGroup(null);
+          }}
+        />
+      )}
+
+      {deleteGroupTarget && (
+        <ConfirmDialog
+          title={t("delete.groupTitle")}
+          body={t("delete.groupBody")}
+          confirmLabel={t("delete.cta")}
+          busy={deleteBusy}
+          onConfirm={() => void doDeleteGroup(deleteGroupTarget)}
+          onCancel={() => setDeleteGroupTarget(null)}
+        />
+      )}
+
+      {confirmSearchAll && (
+        <ConfirmDialog
+          title={t("chats.searchServerAll")}
+          body={t("chats.searchServerAllWarn")}
+          confirmLabel={t("chats.searchServer")}
+          onConfirm={() => {
+            setConfirmSearchAll(false);
+            void searchServer(true);
+          }}
+          onCancel={() => setConfirmSearchAll(false)}
+        />
+      )}
+
+      {renameGroup && (
+        <RenameSheet
+          title={t("rename.groupTitle")}
+          original={renameGroup.subject?.trim() || t("chats.groupChat")}
+          current={renameGroup.customName}
+          onSave={(name) => applyGroupState(renameGroup.threadId, { customName: name })}
+          onClose={() => setRenameGroup(null)}
+        />
+      )}
+
+      {showStarred && <StarredOverlay onClose={() => setShowStarred(false)} aliasFor={aliasFor} />}
 
       {showProfile && (
         <ProfileSheet
@@ -810,7 +1206,17 @@ export function ContactsScreen({
           displayName={displayName}
           isAdmin={isAdmin}
           onClose={() => setShowProfile(false)}
-          onOpenSaved={() => setShowSaved(true)}
+          onOpenStarred={() => setShowStarred(true)}
+        />
+      )}
+
+      {showArchived && (
+        <ArchivedOverlay
+          contacts={archivedContacts}
+          groups={archivedGroups}
+          onRestoreContact={(id) => applyState(id, { archived: false })}
+          onRestoreGroup={(threadId) => applyGroupState(threadId, { archived: false })}
+          onClose={() => setShowArchived(false)}
         />
       )}
 
@@ -846,7 +1252,7 @@ export function ContactsScreen({
           aria-live="polite"
         >
           <span
-            className="rounded-full px-4 py-2 text-[13px] font-medium text-white shadow-lg"
+            className="rounded-full px-4 py-2 text-[0.8125rem] font-medium text-white shadow-lg"
             style={{ background: "rgba(0,0,0,0.82)" }}
           >
             {t("chats.pressBackToExit")}
@@ -896,6 +1302,211 @@ function FabMenuItem({
   );
 }
 
+// The Archived area — conversations moved out of the real Inbox (server-truth).
+// A full-screen list; tap a row to open the chat, or "restore" to move it back to
+// the Inbox (a real IMAP move, via the same archive toggle).
+type ArchiveTab = "all" | "person" | "group" | "channel" | "bot";
+
+function ArchivedOverlay({
+  contacts,
+  groups,
+  onRestoreContact,
+  onRestoreGroup,
+  onClose,
+}: {
+  contacts: ContactDTO[];
+  groups: GroupThreadDTO[];
+  onRestoreContact: (contactId: string) => void;
+  onRestoreGroup: (threadId: string) => void;
+  onClose: () => void;
+}) {
+  const t = useT();
+  useOnEscape(onClose);
+  useBackClose(onClose);
+  const [tab, setTab] = useState<ArchiveTab>("all");
+  const empty = contacts.length === 0 && groups.length === 0;
+  // Same buckets as the main list (people / groups / channels / bots), so the
+  // archive reads identically — just split across tabs instead of one flat list.
+  const people = contacts.filter((c) => c.senderType === "person");
+  const channels = contacts.filter((c) => c.senderType === "channel");
+  const bots = contacts.filter((c) => c.senderType === "bot");
+
+  const contactRow = (c: ContactDTO) => (
+    <ArchivedRow
+      key={c.id}
+      href={`/chats/${c.id}`}
+      name={c.customName || c.name}
+      sub={c.email}
+      email={c.email}
+      color={c.avatarColor}
+      onRestore={() => onRestoreContact(c.id)}
+      onClose={onClose}
+      restoreLabel={t("archive.unarchive")}
+    />
+  );
+  const groupRow = (g: GroupThreadDTO) => (
+    <ArchivedRow
+      key={g.threadId}
+      href={`/chats/${g.contactId}/${g.threadId}`}
+      name={g.customName || g.subject?.trim() || t("chats.groupChat")}
+      sub={t("chats.participants", { count: g.participants.length + 1 })}
+      group
+      onRestore={() => onRestoreGroup(g.threadId)}
+      onClose={onClose}
+      restoreLabel={t("archive.unarchive")}
+    />
+  );
+
+  // Tabs only earn their keep once more than one bucket has content (otherwise
+  // "all" IS that bucket). They mirror the main list but desaturated — the
+  // selected pill is grey, not the live-inbox accent, so it reads as "archive".
+  const allTabDefs: { key: ArchiveTab; label: string; count: number }[] = [
+    { key: "all", label: t("chats.tab.all"), count: contacts.length + groups.length },
+    { key: "person", label: t("chats.tab.person"), count: people.length },
+    { key: "group", label: t("chats.tab.group"), count: groups.length },
+    { key: "channel", label: t("chats.tab.channel"), count: channels.length },
+    { key: "bot", label: t("chats.tab.bot"), count: bots.length },
+  ];
+  const tabDefs = allTabDefs.filter((d) => d.key === "all" || d.count > 0);
+  const bucketCount = [people, groups, channels, bots].filter((b) => b.length > 0).length;
+  const showTabs = bucketCount >= 2;
+  const active = tabDefs.some((d) => d.key === tab) ? tab : "all";
+
+  // "all" is a unified, recency-sorted view of everything; the rest filter.
+  const allRows = [
+    ...contacts.map((c) => ({ date: c.lastMessageAt ?? 0, node: contactRow(c) })),
+    ...groups.map((g) => ({ date: g.lastMessageAt ?? 0, node: groupRow(g) })),
+  ]
+    .sort((a, b) => b.date - a.date)
+    .map((x) => x.node);
+  const rows =
+    !showTabs || active === "all"
+      ? allRows
+      : active === "group"
+        ? groups.map(groupRow)
+        : active === "channel"
+          ? channels.map(contactRow)
+          : active === "bot"
+            ? bots.map(contactRow)
+            : people.map(contactRow);
+
+  return (
+    <div className="fixed inset-0 z-50 flex flex-col" style={{ background: "var(--chat-panel)" }}>
+      <div
+        className="flex items-center gap-3 px-3 py-3"
+        style={{ background: "var(--chat-header)", borderBottom: "1px solid var(--border)" }}
+      >
+        <button
+          onClick={onClose}
+          className="flex h-9 w-9 items-center justify-center rounded-full active:bg-black/10"
+          aria-label={t("common.back")}
+        >
+          <ChevronRight className="h-6 w-6" />
+        </button>
+        <span className="font-semibold">{t("archive.title")}</span>
+      </div>
+
+      {!empty && showTabs && (
+        <div
+          className="flex gap-1 overflow-x-auto px-2 py-1.5"
+          style={{ background: "var(--chat-header)", borderBottom: "1px solid var(--border)" }}
+        >
+          {tabDefs.map((d) => {
+            const on = active === d.key;
+            return (
+              <button
+                key={d.key}
+                onClick={() => setTab(d.key)}
+                aria-pressed={on}
+                className="flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-[0.8125rem] font-medium"
+                // Grey selected pill (not the inbox accent) → the "archive" feel.
+                style={{ background: on ? "var(--muted)" : "transparent", color: on ? "#fff" : "var(--muted)" }}
+              >
+                {d.label}
+                <span className="text-[0.6875rem]" style={{ opacity: 0.85 }}>
+                  {d.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="scroll-area flex-1 overflow-y-auto" style={{ background: "var(--chat-bg)" }}>
+        {empty ? (
+          <div
+            className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center"
+            style={{ color: "var(--muted)" }}
+          >
+            <Archive className="h-10 w-10" />
+            <p className="text-sm">{t("archive.empty")}</p>
+          </div>
+        ) : (
+          <ul>{rows}</ul>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ArchivedRow({
+  href,
+  name,
+  sub,
+  email,
+  color,
+  group,
+  onRestore,
+  onClose,
+  restoreLabel,
+}: {
+  href: string;
+  name: string;
+  sub: string;
+  email?: string;
+  color?: string;
+  group?: boolean;
+  onRestore: () => void;
+  onClose: () => void;
+  restoreLabel: string;
+}) {
+  return (
+    <li
+      className="flex items-center gap-3 px-3 py-2.5"
+      style={{ background: "var(--chat-panel)", borderBottom: "1px solid var(--border)" }}
+    >
+      <Link href={href} onClick={onClose} className="flex min-w-0 flex-1 items-center gap-3">
+        {group ? (
+          <div
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white"
+            style={{ background: "var(--accent)" }}
+          >
+            <Users className="h-5 w-5" />
+          </div>
+        ) : (
+          <Avatar name={name} color={color ?? "#4363d8"} email={email} size={44} />
+        )}
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-[0.9375rem] font-semibold" dir="auto">
+            {name}
+          </div>
+          <div className="truncate text-[0.75rem]" style={{ color: "var(--muted)" }} dir={group ? "auto" : "ltr"}>
+            {sub}
+          </div>
+        </div>
+      </Link>
+      <button
+        onClick={onRestore}
+        className="flex shrink-0 items-center gap-1 rounded-full px-3 py-1 text-[0.75rem] font-medium"
+        style={{ color: "var(--accent)", border: "1px solid var(--border)" }}
+      >
+        <ArchiveRestore className="h-3.5 w-3.5" />
+        {restoreLabel}
+      </button>
+    </li>
+  );
+}
+
 function SectionHeader({ children }: { children: React.ReactNode }) {
   return (
     <div
@@ -907,10 +1518,19 @@ function SectionHeader({ children }: { children: React.ReactNode }) {
   );
 }
 
-function MessageResultRow({ result }: { result: SearchResultDTO }) {
+function MessageResultRow({
+  result,
+  alias,
+}: {
+  result: SearchResultDTO;
+  // The custom alias for this message's sender (if it's a renamed contact), so a
+  // search hit shows the same name as everywhere else. The real From name/address
+  // is still revealed via the tooltip.
+  alias?: string | null;
+}) {
   const t = useT();
   const isOut = result.direction === "out";
-  const who = isOut ? t("common.you2") : result.fromName || result.fromEmail || "";
+  const who = isOut ? t("common.you2") : alias || result.fromName || result.fromEmail || "";
   return (
     <li>
       <Link
@@ -926,14 +1546,14 @@ function MessageResultRow({ result }: { result: SearchResultDTO }) {
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex items-baseline justify-between gap-2">
-            <span className="truncate text-[14px] font-semibold" dir="auto">
+            <span className="truncate text-[0.875rem] font-semibold" dir="auto">
               {result.subject?.trim() || t("common.noSubject")}
             </span>
-            <span className="shrink-0 text-[11px]" style={{ color: "var(--muted)" }}>
+            <span className="shrink-0 text-[0.6875rem]" style={{ color: "var(--muted)" }}>
               {formatListStamp(result.date)}
             </span>
           </div>
-          <div className="truncate text-[13px]" style={{ color: "var(--muted)" }} dir="auto">
+          <div className="truncate text-[0.8125rem]" style={{ color: "var(--muted)" }} dir="auto">
             {isOut ? (
               <span className="font-medium">{who}: </span>
             ) : (
@@ -958,14 +1578,24 @@ function ContactRow({ contact, onMenu }: { contact: ContactDTO; onMenu: () => vo
   // The user's alias wins the headline; the real name stays beside it (small,
   // muted, in parentheses) so the default identity is never lost.
   const shown = contact.customName || contact.name;
+  // Long-press (or right-click) anywhere on the row opens the same actions sheet
+  // as the trailing ⋮ button — the Telegram-style gesture, with the explicit
+  // button kept for discoverability.
+  const press = useLongPress(onMenu);
   return (
-    <li className="flex items-stretch" style={{ borderBottom: "1px solid var(--border)" }}>
+    <li
+      className="flex select-none items-stretch [-webkit-touch-callout:none]"
+      style={{ borderBottom: "1px solid var(--border)" }}
+      {...press}
+    >
       <Link
         href={`/chats/${contact.id}`}
-        className="flex min-w-0 flex-1 items-center gap-3 py-2.5 pr-3 active:bg-black/5"
+        className="flex min-w-0 flex-1 items-center gap-3 py-2.5 px-3 active:bg-black/5"
       >
         <Avatar name={shown} color={contact.avatarColor} email={contact.email} />
         <div className="min-w-0 flex-1">
+          {/* Headline: the alias (or real name), the real name kept beside an
+              alias, and the last-message stamp. */}
           <div className="flex items-baseline justify-between gap-2">
             <span className="flex min-w-0 items-baseline gap-1.5">
               {contact.senderType === "channel" && (
@@ -974,39 +1604,49 @@ function ContactRow({ contact, onMenu }: { contact: ContactDTO; onMenu: () => vo
               {contact.senderType === "bot" && (
                 <Bot className="h-3.5 w-3.5 shrink-0 self-center" style={{ color: "var(--muted)" }} />
               )}
-              <span className="min-w-0 truncate text-[15px] font-semibold">{shown}</span>
-              {contact.customName ? (
+              <span className="min-w-0 truncate text-[0.9375rem] font-semibold" dir="auto">{shown}</span>
+              {contact.customName && (
                 <span
-                  className="min-w-0 shrink truncate text-[12px]"
+                  className="min-w-0 shrink truncate text-[0.75rem]"
                   style={{ color: "var(--muted)" }}
                   dir="auto"
                 >
                   ({contact.name})
                 </span>
-              ) : (
-                contact.email &&
-                contact.email !== contact.name && (
-                  <span
-                    className="min-w-0 shrink truncate text-[12px]"
-                    style={{ color: "var(--muted)" }}
-                    dir="ltr"
-                  >
-                    {contact.email}
-                  </span>
-                )
               )}
             </span>
             <span
-              className="flex shrink-0 items-center gap-1 text-[11px]"
+              className="flex shrink-0 items-center gap-1 text-[0.6875rem]"
               style={{ color: "var(--muted)" }}
             >
               {contact.pinned && <Pin className="h-3 w-3" style={{ fill: "currentColor" }} />}
               {formatListStamp(contact.lastMessageAt)}
             </span>
           </div>
+          {/* The address is always shown; the topic count sits opposite it. */}
           <div className="flex items-center justify-between gap-2">
             <span
-              className="flex min-w-0 items-center gap-1 text-[13px]"
+              className="min-w-0 truncate text-[0.75rem]"
+              style={{ color: "var(--muted)" }}
+              dir="ltr"
+            >
+              {contact.email}
+            </span>
+            {contact.threadCount > 0 && (
+              <span
+                className="flex shrink-0 items-center gap-0.5 text-[0.6875rem] tabular-nums"
+                style={{ color: "var(--muted)" }}
+                title={t("chats.topicCount", { count: contact.threadCount })}
+              >
+                <MessagesSquare className="h-3 w-3" />
+                {contact.threadCount}
+              </span>
+            )}
+          </div>
+          {/* Last-message preview + unread badge. */}
+          <div className="flex items-center justify-between gap-2">
+            <span
+              className="flex min-w-0 items-center gap-1 text-[0.8125rem]"
               style={{ color: "var(--muted)" }}
               dir="auto"
             >
@@ -1015,7 +1655,7 @@ function ContactRow({ contact, onMenu }: { contact: ContactDTO; onMenu: () => vo
             </span>
             {contact.unreadCount > 0 && (
               <span
-                className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 text-[11px] font-bold text-white"
+                className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 text-[0.6875rem] font-bold text-white"
                 style={{ background: contact.muted ? "var(--muted)" : "var(--accent)" }}
               >
                 {contact.unreadCount}
@@ -1038,7 +1678,7 @@ function ContactRow({ contact, onMenu }: { contact: ContactDTO; onMenu: () => vo
 
 // A group conversation row in the Groups tab — its subject is the group's name,
 // with a roster of participants, opening straight into the chat.
-function GroupThreadRow({ group }: { group: GroupThreadDTO }) {
+function GroupThreadRow({ group, onMenu }: { group: GroupThreadDTO; onMenu: () => void }) {
   const t = useT();
   const names = group.participants
     .map((p) => displayNameFor(p.name, p.address ?? ""))
@@ -1049,12 +1689,17 @@ function GroupThreadRow({ group }: { group: GroupThreadDTO }) {
   // headline but keeps the subject visible beside it (small, in parentheses).
   const subject = group.subject?.trim() || t("chats.groupChat");
   const shown = group.customName || subject;
+  // Long-press / right-click opens the group's actions sheet, same as the ⋮.
+  const press = useLongPress(onMenu);
   return (
-    <li>
+    <li
+      className="flex select-none items-stretch [-webkit-touch-callout:none]"
+      style={{ borderBottom: "1px solid var(--border)" }}
+      {...press}
+    >
       <Link
         href={`/chats/${group.contactId}/${group.threadId}`}
-        className="flex items-center gap-3 px-3 py-2.5 active:bg-black/5"
-        style={{ borderBottom: "1px solid var(--border)" }}
+        className="flex min-w-0 flex-1 items-center gap-3 py-2.5 px-3 active:bg-black/5"
       >
         <div
           className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white"
@@ -1065,12 +1710,12 @@ function GroupThreadRow({ group }: { group: GroupThreadDTO }) {
         <div className="min-w-0 flex-1">
           <div className="flex items-baseline justify-between gap-2">
             <span className="flex min-w-0 items-baseline gap-1.5">
-              <span className="min-w-0 truncate text-[15px] font-semibold" dir="auto">
+              <span className="min-w-0 truncate text-[0.9375rem] font-semibold" dir="auto">
                 {shown}
               </span>
               {group.customName && (
                 <span
-                  className="min-w-0 shrink truncate text-[12px]"
+                  className="min-w-0 shrink truncate text-[0.75rem]"
                   style={{ color: "var(--muted)" }}
                   dir="auto"
                 >
@@ -1081,22 +1726,22 @@ function GroupThreadRow({ group }: { group: GroupThreadDTO }) {
             <div className="flex shrink-0 items-center gap-2" style={{ color: "var(--muted)" }}>
               {group.muted && <BellOff className="h-3 w-3 shrink-0" />}
               <span
-                className="flex items-center gap-0.5 text-[11px] tabular-nums"
+                className="flex items-center gap-0.5 text-[0.6875rem] tabular-nums"
                 title={t("chats.participants", { count: group.participants.length + 1 })}
               >
                 <Users className="h-3 w-3" />
                 {group.participants.length + 1}
               </span>
-              <span className="text-[11px]">{formatListStamp(group.lastMessageAt)}</span>
+              <span className="text-[0.6875rem]">{formatListStamp(group.lastMessageAt)}</span>
             </div>
           </div>
           <div className="flex items-center justify-between gap-2">
-            <span className="truncate text-[13px]" style={{ color: "var(--muted)" }} dir="auto">
+            <span className="truncate text-[0.8125rem]" style={{ color: "var(--muted)" }} dir="auto">
               {group.snippet || roster || t("chats.participants", { count: group.participants.length + 1 })}
             </span>
             {group.unreadCount > 0 && (
               <span
-                className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 text-[11px] font-bold text-white"
+                className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 text-[0.6875rem] font-bold text-white"
                 style={{ background: group.muted ? "var(--muted)" : "var(--accent)" }}
               >
                 {group.unreadCount}
@@ -1105,6 +1750,14 @@ function GroupThreadRow({ group }: { group: GroupThreadDTO }) {
           </div>
         </div>
       </Link>
+      <button
+        onClick={onMenu}
+        className="flex w-10 shrink-0 items-center justify-center active:bg-black/10"
+        style={{ color: "var(--muted)" }}
+        aria-label={t("chats.chatActions")}
+      >
+        <MoreVertical className="h-5 w-5" />
+      </button>
     </li>
   );
 }
@@ -1135,6 +1788,7 @@ function ActionSheet({
   onApply,
   onUnsubscribe,
   onRename,
+  onDelete,
 }: {
   contact: ContactDTO;
   onClose: () => void;
@@ -1146,13 +1800,20 @@ function ActionSheet({
   }) => void;
   onUnsubscribe: () => void;
   onRename: () => void;
+  onDelete: () => void;
 }) {
   const t = useT();
   useOnEscape(onClose);
   const [mode, setMode] = useState<"main" | "snooze">("main");
   // Back mirrors the sheet's own affordance: from the snooze sub-menu it steps
   // back to the main list (like its "back" row); from the main list it closes.
-  useBackClose(() => (mode === "snooze" ? setMode("main") : onClose()));
+  useBackClose(() => {
+    if (mode === "snooze") {
+      setMode("main"); // step back to the main list, stay open
+      return "keep";
+    }
+    onClose();
+  });
   const snoozed = contact.snoozedUntil != null && contact.snoozedUntil > Date.now();
   return (
     <div className="fixed inset-0 z-50 flex flex-col justify-end" onClick={onClose}>
@@ -1202,14 +1863,16 @@ function ActionSheet({
             )}
             <SheetItem
               icon={
-                contact.archived ? (
-                  <ArchiveRestore className="h-5 w-5" />
-                ) : (
+                contact.inInbox ? (
                   <Archive className="h-5 w-5" />
+                ) : (
+                  <ArchiveRestore className="h-5 w-5" />
                 )
               }
-              label={contact.archived ? t("chats.menu.unarchive") : t("chats.menu.archive")}
-              onClick={() => onApply({ archived: !contact.archived })}
+              label={contact.inInbox ? t("chats.menu.archive") : t("chats.menu.unarchive")}
+              // Archived = out of the Inbox; archiving sends archived:true (a real
+              // IMAP move out), restoring sends archived:false (move back in).
+              onClick={() => onApply({ archived: contact.inInbox })}
             />
             {contact.canUnsubscribe && (
               <SheetItem
@@ -1218,6 +1881,12 @@ function ActionSheet({
                 onClick={onUnsubscribe}
               />
             )}
+            <SheetItem
+              icon={<Trash2 className="h-5 w-5" />}
+              label={t("chats.menu.deleteContact")}
+              onClick={onDelete}
+              danger
+            />
           </ul>
         ) : (
           <ul>
@@ -1241,40 +1910,119 @@ function ActionSheet({
   );
 }
 
+// The actions sheet for a group conversation — the group counterpart to
+// ActionSheet. Groups carry only the local 🟡 layer (mute / archive / alias via
+// threadState), so this is a leaner list: rename, mute, archive. No pin, snooze,
+// or unsubscribe, and nothing here is ever signalled to the group.
+function GroupActionSheet({
+  group,
+  onClose,
+  onApply,
+  onRename,
+  onDelete,
+}: {
+  group: GroupThreadDTO;
+  onClose: () => void;
+  onApply: (patch: { muted?: boolean; archived?: boolean }) => void;
+  onRename: () => void;
+  onDelete: () => void;
+}) {
+  const t = useT();
+  useOnEscape(onClose);
+  useBackClose(onClose);
+  const subject = group.subject?.trim() || t("chats.groupChat");
+  return (
+    <div className="fixed inset-0 z-50 flex flex-col justify-end" onClick={onClose}>
+      <div className="absolute inset-0 bg-black/40" />
+      <div
+        className="relative z-10 mx-auto w-full max-w-2xl rounded-t-2xl pb-2"
+        style={{ background: "var(--chat-panel)" }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div
+          className="flex items-center gap-2 px-4 pb-1 pt-3 text-sm font-semibold"
+          dir="auto"
+        >
+          <Users className="h-4 w-4 shrink-0" style={{ color: "var(--muted)" }} />
+          <span className="truncate">{group.customName || subject}</span>
+        </div>
+        <ul>
+          <SheetItem
+            icon={<Pencil className="h-5 w-5" />}
+            label={t("rename.contactAction")}
+            onClick={onRename}
+          />
+          <SheetItem
+            icon={<BellOff className="h-5 w-5" />}
+            label={group.muted ? t("chats.menu.unmute") : t("chats.menu.mute")}
+            onClick={() => onApply({ muted: !group.muted })}
+          />
+          <SheetItem
+            icon={
+              group.inInbox ? (
+                <Archive className="h-5 w-5" />
+              ) : (
+                <ArchiveRestore className="h-5 w-5" />
+              )
+            }
+            label={group.inInbox ? t("chats.menu.archive") : t("chats.menu.unarchive")}
+            onClick={() => onApply({ archived: group.inInbox })}
+          />
+          <SheetItem
+            icon={<Trash2 className="h-5 w-5" />}
+            label={t("chats.menu.deleteGroup")}
+            onClick={onDelete}
+            danger
+          />
+        </ul>
+      </div>
+    </div>
+  );
+}
+
 function SheetItem({
   icon,
   label,
   onClick,
+  danger = false,
 }: {
   icon: React.ReactNode;
   label: string;
   onClick: () => void;
+  danger?: boolean;
 }) {
   return (
     <li>
       <button
         onClick={onClick}
-        className="flex w-full items-center gap-3 px-4 py-3 text-[15px] active:bg-black/5"
+        className="flex w-full items-center gap-3 px-4 py-3 text-[0.9375rem] active:bg-black/5"
+        style={danger ? { color: "#dc2626" } : undefined}
       >
-        <span style={{ color: "var(--muted)" }}>{icon}</span>
+        <span style={{ color: danger ? "#dc2626" : "var(--muted)" }}>{icon}</span>
         {label}
       </button>
     </li>
   );
 }
 
-// Every starred message in one place — the "saved messages" collection.
-function SavedOverlay({ onClose }: { onClose: () => void }) {
+// Every starred (\Flagged) message in one place — the "starred messages" collection.
+function StarredOverlay({
+  onClose,
+  aliasFor,
+}: {
+  onClose: () => void;
+  aliasFor: (email: string | null | undefined) => string | null;
+}) {
   const t = useT();
-  const [saved, setSaved] = useState<SearchResultDTO[] | null>(null);
+  const [starred, setStarred] = useState<SearchResultDTO[] | null>(null);
   useOnEscape(onClose);
   useBackClose(onClose);
   useEffect(() => {
     let alive = true;
     api
-      .saved()
-      .then((r) => alive && setSaved(r.saved))
-      .catch(() => alive && setSaved([]));
+      .starred()
+      .then((r) => alive && setStarred(r.starred))
+      .catch(() => alive && setStarred([]));
     return () => {
       alive = false;
     };
@@ -1288,20 +2036,20 @@ function SavedOverlay({ onClose }: { onClose: () => void }) {
         <button onClick={onClose} aria-label={t("common.close")}>
           <X className="h-5 w-5" />
         </button>
-        <span className="font-semibold">{t("profile.savedMessages")}</span>
+        <span className="font-semibold">{t("profile.starredMessages")}</span>
       </div>
       <div className="scroll-area flex-1 overflow-y-auto">
-        {saved === null ? (
+        {starred === null ? (
           <CenterMsg icon={<Loader2 className="h-8 w-8 animate-spin" />} text={t("common.loading")} />
-        ) : saved.length === 0 ? (
+        ) : starred.length === 0 ? (
           <CenterMsg
-            icon={<Bookmark className="h-10 w-10" />}
-            text={t("chats.savedEmpty")}
+            icon={<Star className="h-10 w-10" />}
+            text={t("chats.starredEmpty")}
           />
         ) : (
           <ul>
-            {saved.map((r) => (
-              <MessageResultRow key={r.messageId} result={r} />
+            {starred.map((r) => (
+              <MessageResultRow key={r.messageId} result={r} alias={aliasFor(r.fromEmail)} />
             ))}
           </ul>
         )}
@@ -1310,7 +2058,17 @@ function SavedOverlay({ onClose }: { onClose: () => void }) {
   );
 }
 
-function CenterMsg({ icon, text, grow }: { icon: React.ReactNode; text: string; grow?: boolean }) {
+function CenterMsg({
+  icon,
+  text,
+  grow,
+  action,
+}: {
+  icon: React.ReactNode;
+  text: string;
+  grow?: boolean;
+  action?: React.ReactNode;
+}) {
   return (
     <div
       className={`flex ${grow ? "flex-1" : "h-full"} flex-col items-center justify-center gap-3 px-6 text-center`}
@@ -1318,6 +2076,7 @@ function CenterMsg({ icon, text, grow }: { icon: React.ReactNode; text: string; 
     >
       {icon}
       <p className="text-sm">{text}</p>
+      {action}
     </div>
   );
 }
@@ -1364,6 +2123,9 @@ function ComposeOverlay({
   const [body, setBody] = useState("");
   const [showSubject, setShowSubject] = useState(false);
   const [sending, setSending] = useState(false);
+  // Synchronous double-submit guard: the `sending` STATE updates async, so a fast
+  // double-Enter can pass the disabled check twice and open two conversations.
+  const sendingRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   useOnEscape(onClose);
 
@@ -1381,9 +2143,9 @@ function ComposeOverlay({
       setRecipients([]);
       setError(null);
       setShowSubject(false);
-    } else {
-      onClose();
+      return "keep"; // step back to the picker, stay open
     }
+    onClose();
   });
 
   const selfLc = accountEmail.toLowerCase();
@@ -1398,7 +2160,7 @@ function ComposeOverlay({
         (c) =>
           c.email.toLowerCase() !== selfLc &&
           !recipients.some((r) => r.address === c.email.toLowerCase()) &&
-          (c.name.toLowerCase().includes(q) || c.email.toLowerCase().includes(q)),
+          contactMatchesQuery(c, q),
       )
       .slice(0, 6);
   }, [input, contacts, recipients, selfLc]);
@@ -1409,11 +2171,7 @@ function ComposeOverlay({
   const pickList = useMemo(() => {
     const q = input.trim().toLowerCase();
     return contacts
-      .filter(
-        (c) =>
-          c.email.toLowerCase() !== selfLc &&
-          (!q || c.name.toLowerCase().includes(q) || c.email.toLowerCase().includes(q)),
-      )
+      .filter((c) => c.email.toLowerCase() !== selfLc && contactMatchesQuery(c, q))
       .slice(0, 60);
   }, [contacts, input, selfLc]);
   const typedEmail = EMAIL_RE.test(input.trim().toLowerCase()) ? input.trim().toLowerCase() : null;
@@ -1422,7 +2180,12 @@ function ComposeOverlay({
     const a = address.trim().toLowerCase();
     if (!a) return;
     if (a === selfLc) {
-      setError(t("chats.errSelfRecipient"));
+      // Your own address → that's Saved Messages, the chat with yourself. Open it
+      // (creating it on first use) instead of treating you as a recipient.
+      void api
+        .savedMessages()
+        .then(({ contactId }) => router.push(`/chats/${contactId}`))
+        .catch(() => setError(t("chats.errSendFailed")));
       return;
     }
     setError(null);
@@ -1443,15 +2206,13 @@ function ComposeOverlay({
   }
 
   async function submit() {
+    if (sendingRef.current) return; // a send is already in flight
     // Fold any half-typed recipient into the list before sending.
     let recips = recipients;
     const typed = input.trim().toLowerCase();
     if (typed) {
       if (EMAIL_RE.test(typed)) {
-        if (typed === selfLc) {
-          setError(t("chats.errSelfRecipient"));
-          return;
-        }
+        // Self is allowed: a self-only send is filed as Saved Messages by the server.
         if (!recips.some((r) => r.address === typed)) recips = [...recips, { address: typed, name: null }];
       } else if (suggestions.length) {
         const s = suggestions[0];
@@ -1470,6 +2231,7 @@ function ComposeOverlay({
       setError(t("chats.errEmptyBody"));
       return;
     }
+    sendingRef.current = true;
     setSending(true);
     setError(null);
     // Append the active signature to the first message of a new conversation
@@ -1487,6 +2249,7 @@ function ComposeOverlay({
     } catch (e) {
       setError(e instanceof Error ? e.message : t("chats.errSendFailed"));
       setSending(false);
+      sendingRef.current = false; // allow a retry after a failure
     }
   }
 
@@ -1520,10 +2283,10 @@ function ComposeOverlay({
           </button>
           <Avatar name={r.name || r.address} color={avatarColor(r.address)} email={r.address} size={38} />
           <div className="min-w-0 flex-1">
-            <div className="truncate text-[15px] font-semibold" dir="auto">
+            <div className="truncate text-[0.9375rem] font-semibold" dir="auto">
               {r.name || r.address}
             </div>
-            <div className="truncate text-[12px]" style={{ color: "var(--muted)" }} dir="ltr">
+            <div className="truncate text-[0.75rem]" style={{ color: "var(--muted)" }} dir="ltr">
               {r.address}
             </div>
           </div>
@@ -1566,7 +2329,7 @@ function ComposeOverlay({
         ) : (
           <button
             onClick={() => setShowSubject(true)}
-            className="px-3 py-1.5 text-start text-[12px] font-medium"
+            className="px-3 py-1.5 text-start text-[0.75rem] font-medium"
             style={{ color: "var(--accent)" }}
           >
             + {t("chats.addSubject")}
@@ -1631,13 +2394,13 @@ function ComposeOverlay({
         {/* Recipients */}
         <div className="px-3 py-2.5" style={{ borderBottom: "1px solid var(--border)" }}>
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[13px] font-medium" style={{ color: "var(--muted)" }}>
+            <span className="text-[0.8125rem] font-medium" style={{ color: "var(--muted)" }}>
               {t("chats.to")}
             </span>
             {recipients.map((r) => (
               <span
                 key={r.address}
-                className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[13px]"
+                className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[0.8125rem]"
                 style={{ background: "var(--chat-header)" }}
                 dir="ltr"
               >
@@ -1667,13 +2430,13 @@ function ComposeOverlay({
             />
           </div>
           {recipients.length >= 2 && (
-            <div className="mt-1.5 flex items-center gap-1 text-[11px]" style={{ color: "var(--muted)" }}>
+            <div className="mt-1.5 flex items-center gap-1 text-[0.6875rem]" style={{ color: "var(--muted)" }}>
               <Users className="h-3.5 w-3.5 shrink-0" />
               {t("chats.groupRecipientsHint", { count: recipients.length })}
             </div>
           )}
           {isDirect && recipients.length === 0 && (
-            <div className="mt-1.5 text-[11px]" style={{ color: "var(--muted)" }}>
+            <div className="mt-1.5 text-[0.6875rem]" style={{ color: "var(--muted)" }}>
               {t("chats.pickContact")}
             </div>
           )}
@@ -1694,7 +2457,7 @@ function ComposeOverlay({
                 >
                   <Send className="h-4 w-4" style={{ color: "var(--accent)" }} />
                 </div>
-                <span className="truncate text-[13px] font-medium" dir="ltr">
+                <span className="truncate text-[0.8125rem] font-medium" dir="ltr">
                   {t("chats.startChatWith", { email: typedEmail })}
                 </span>
               </button>
@@ -1709,10 +2472,10 @@ function ComposeOverlay({
                   >
                     <Avatar name={c.name} color={c.avatarColor} email={c.email} size={38} />
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-[14px] font-medium" dir="auto">
+                      <div className="truncate text-[0.875rem] font-medium" dir="auto">
                         {c.name}
                       </div>
-                      <div className="truncate text-[12px]" style={{ color: "var(--muted)" }} dir="ltr">
+                      <div className="truncate text-[0.75rem]" style={{ color: "var(--muted)" }} dir="ltr">
                         {c.email}
                       </div>
                     </div>
@@ -1734,10 +2497,10 @@ function ComposeOverlay({
                     >
                       <Avatar name={c.name} color={c.avatarColor} email={c.email} size={36} />
                       <div className="min-w-0 flex-1">
-                        <div className="truncate text-[14px] font-medium" dir="auto">
+                        <div className="truncate text-[0.875rem] font-medium" dir="auto">
                           {c.name}
                         </div>
-                        <div className="truncate text-[12px]" style={{ color: "var(--muted)" }} dir="ltr">
+                        <div className="truncate text-[0.75rem]" style={{ color: "var(--muted)" }} dir="ltr">
                           {c.email}
                         </div>
                       </div>

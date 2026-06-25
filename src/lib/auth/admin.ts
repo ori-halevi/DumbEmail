@@ -17,6 +17,29 @@ export function isAdminEmail(email: string | null | undefined): boolean {
 }
 
 /**
+ * Did the operator configure ANY admin email? When approval is required but this
+ * is false, nobody could ever approve anyone (and /admin is unreachable) — a
+ * fresh deploy that forgot ADMIN_EMAILS would be permanently bricked. The login
+ * route uses this to bootstrap the very first account instead of dead-locking.
+ */
+export function hasConfiguredAdmins(): boolean {
+  return adminEmails().length > 0;
+}
+
+/**
+ * Whether an account may consume server resources (IMAP/SMTP) and see the app.
+ * 'active' is the approved, healthy state; 'error' means it's approved but the
+ * LAST sync hit a transient failure (network blip, provider throttle) — it is
+ * still fully usable, and the next good sync clears it back to 'active'. Only the
+ * admin-gated states are locked out: 'pending' (awaiting approval) and
+ * 'suspended' (blocked). Overloading 'status' for sync health must never gate
+ * authorization — otherwise a momentary IMAP hiccup would brick the account.
+ */
+export function isAccountUsable(status: string): boolean {
+  return status === "active" || status === "error";
+}
+
+/**
  * Should a brand-new account require admin approval before it can use the server?
  * On by default (the public-URL safety net). Set REQUIRE_APPROVAL=0 to let every
  * new login in immediately (single-user / fully-trusted deployments).

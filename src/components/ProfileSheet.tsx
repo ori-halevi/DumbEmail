@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Settings, ShieldCheck, Bookmark, LogOut, Plus } from "lucide-react";
+import { Settings, ShieldCheck, Star, LogOut, Plus, Globe, Check } from "lucide-react";
 import { Avatar } from "@/components/Avatar";
 import { AccountRow } from "@/components/AccountRow";
 import { BottomSheet, SheetRow } from "@/components/ui/BottomSheet";
@@ -11,7 +11,10 @@ import { usePrefs } from "@/components/prefs/PrefsProvider";
 import { api } from "@/lib/client/api";
 import { clearSnapshots } from "@/lib/client/snapshot";
 import type { SessionAccountDTO } from "@/lib/api/dto";
+import type { LangPref } from "@/lib/prefs/prefs";
 import { avatarColor, displayNameFor } from "@/lib/utils";
+
+const LANGS: LangPref[] = ["system", "he", "en"];
 
 // The profile menu — opened by tapping the avatar in the header. A WhatsApp-style
 // account card on top, then the multi-account switcher (all logged-in accounts +
@@ -21,16 +24,16 @@ export function ProfileSheet({
   displayName,
   isAdmin,
   onClose,
-  onOpenSaved,
+  onOpenStarred,
 }: {
   email: string;
   displayName: string | null;
   isAdmin: boolean;
   onClose: () => void;
-  onOpenSaved: () => void;
+  onOpenStarred: () => void;
 }) {
   const router = useRouter();
-  const { t } = usePrefs();
+  const { t, prefs, setLang } = usePrefs();
   const name = displayNameFor(displayName, email);
 
   // All logged-in accounts (for the switcher). Fetched on open so the unread
@@ -38,9 +41,13 @@ export function ProfileSheet({
   const [accounts, setAccounts] = useState<SessionAccountDTO[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
   // Opens the log-out dialog (log out only vs. erase everything / right to be
   // forgotten). Scoped to the active account.
   const [logoutOpen, setLogoutOpen] = useState(false);
+  // Quick language switcher — moved here from the header so the app name there
+  // isn't crowded. Opens a small nested sheet with the three choices.
+  const [langOpen, setLangOpen] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -60,11 +67,16 @@ export function ProfileSheet({
   async function switchTo(id: string) {
     if (busy || id === activeId) return;
     setBusy(true);
+    setErr(null);
     try {
       await api.switchAccount(id);
+      // Drop the previous account's cached snapshots + page shells before the
+      // reboot, so a shared device never flashes the prior user's chats.
+      clearSnapshots();
       // Hard navigation: re-boots the app (and prefs/theme) for the new account.
       window.location.assign("/chats");
     } catch {
+      setErr(t("profile.switchFailed"));
       setBusy(false);
     }
   }
@@ -101,8 +113,8 @@ export function ProfileSheet({
       <div className="flex items-center gap-3 px-4 pb-3 pt-4">
         <Avatar name={name} color={avatarColor(email)} email={email} size={52} />
         <div className="min-w-0">
-          <div className="truncate text-[17px] font-bold">{name}</div>
-          <div className="truncate text-[13px]" style={{ color: "var(--muted)" }} dir="ltr">
+          <div className="truncate text-[1.0625rem] font-bold">{name}</div>
+          <div className="truncate text-[0.8125rem]" style={{ color: "var(--muted)" }} dir="ltr">
             {email}
           </div>
         </div>
@@ -111,7 +123,7 @@ export function ProfileSheet({
       <div style={{ borderTop: "1px solid var(--border)" }} />
 
       {/* Account switcher */}
-      <div className="px-4 pb-1 pt-2 text-[12px] font-semibold uppercase tracking-wide" style={{ color: "var(--muted)" }}>
+      <div className="px-4 pb-1 pt-2 text-[0.75rem] font-semibold uppercase tracking-wide" style={{ color: "var(--muted)" }}>
         {t("profile.accounts")}
       </div>
       <ul className="pb-1">
@@ -134,9 +146,23 @@ export function ProfileSheet({
         </li>
       </ul>
 
+      {err && (
+        <div className="mx-4 mb-2 rounded-lg px-3 py-2 text-sm" style={{ background: "#fee2e2", color: "#b91c1c" }}>
+          {err}
+        </div>
+      )}
+
       <div style={{ borderTop: "1px solid var(--border)" }} />
 
       <ul className="py-1">
+        <li>
+          <SheetRow
+            icon={<Globe className="h-5 w-5" />}
+            label={t("settings.language")}
+            sub={t(`lang.${prefs.lang}`)}
+            onClick={() => setLangOpen(true)}
+          />
+        </li>
         <li>
           <SheetRow
             icon={<Settings className="h-5 w-5" />}
@@ -157,11 +183,11 @@ export function ProfileSheet({
         )}
         <li>
           <SheetRow
-            icon={<Bookmark className="h-5 w-5" />}
-            label={t("profile.savedMessages")}
+            icon={<Star className="h-5 w-5" />}
+            label={t("profile.starredMessages")}
             onClick={() => {
               onClose();
-              onOpenSaved();
+              onOpenStarred();
             }}
           />
         </li>
@@ -190,6 +216,28 @@ export function ProfileSheet({
         )}
       </ul>
     </BottomSheet>
+    {langOpen && (
+      <BottomSheet onClose={() => setLangOpen(false)} title={t("settings.language")}>
+        <ul>
+          {LANGS.map((l) => (
+            <li key={l}>
+              <SheetRow
+                label={t(`lang.${l}`)}
+                trailing={
+                  prefs.lang === l ? (
+                    <Check className="h-5 w-5" style={{ color: "var(--accent)" }} />
+                  ) : undefined
+                }
+                onClick={() => {
+                  setLang(l);
+                  setLangOpen(false);
+                }}
+              />
+            </li>
+          ))}
+        </ul>
+      </BottomSheet>
+    )}
     {logoutOpen && (
       <LogoutDialog email={email} onClose={() => setLogoutOpen(false)} />
     )}

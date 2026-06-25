@@ -49,7 +49,9 @@ export function emailDomainSuggestions(query: string, limit = 5): string[] {
  */
 export function normalizeSubject(subject: string | null | undefined): string {
   let s = (subject ?? "").trim();
-  const prefix = /^\s*(re|fw|fwd|aw|sv|תגובה|העברה|הע)\s*(\[\d+\])?\s*:\s*/i;
+  // Full prefix words only — the bare "הע" was over-broad and truncated ordinary
+  // subjects ("הערב:", "העולם:"), wrongly merging unrelated subject-keyed threads.
+  const prefix = /^\s*(re|fw|fwd|aw|sv|תגובה|העברה)\s*(\[\d+\])?\s*:\s*/i;
   while (prefix.test(s)) s = s.replace(prefix, "");
   return s.replace(/\s+/g, " ").trim().toLowerCase();
 }
@@ -63,6 +65,37 @@ export function makeSnippet(text: string | null | undefined, max = 140): string 
     .replace(/\s+/g, " ")
     .trim();
   return clean.length > max ? clean.slice(0, max - 1) + "…" : clean;
+}
+
+/**
+ * Whether a contact matches a (already-lowercased) search needle. Matches the
+ * user's custom alias, the real/derived display name, AND the address — so a
+ * renamed contact is findable by either name, and the original is never lost to
+ * search. Empty needle matches everything. Used by every contact picker/search
+ * so the alias is integrated consistently across the app.
+ */
+export function contactMatchesQuery(
+  c: { name: string; customName?: string | null; email: string },
+  needle: string,
+): boolean {
+  if (!needle) return true;
+  return (
+    c.name.toLowerCase().includes(needle) ||
+    (c.customName ?? "").toLowerCase().includes(needle) ||
+    c.email.toLowerCase().includes(needle)
+  );
+}
+
+/** Whether a group/conversation matches a needle — by its alias or real subject. */
+export function groupMatchesQuery(
+  g: { subject: string | null; customName?: string | null },
+  needle: string,
+): boolean {
+  if (!needle) return true;
+  return (
+    (g.subject ?? "").toLowerCase().includes(needle) ||
+    (g.customName ?? "").toLowerCase().includes(needle)
+  );
 }
 
 /** Best display name for a contact: prefer a real name, fall back to local part. */

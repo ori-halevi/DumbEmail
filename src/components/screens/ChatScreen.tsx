@@ -22,10 +22,12 @@ import {
   Link2,
   Palette,
   Star,
+  Bookmark,
   ShieldCheck,
   Copy,
   Check,
   EyeOff,
+  Eye,
   UserPlus,
   Lock,
   Calendar,
@@ -49,6 +51,11 @@ import {
   AlertTriangle,
   Share2,
   Pencil,
+  MoreVertical,
+  Bell,
+  BellOff,
+  Archive,
+  ArchiveRestore,
 } from "lucide-react";
 import { api } from "@/lib/client/api";
 import type {
@@ -70,16 +77,23 @@ import { RenameSheet } from "@/components/RenameSheet";
 import { usePrefs } from "@/components/prefs/PrefsProvider";
 import { useCallbackRef } from "@/components/util/useCallbackRef";
 import { useOnEscape } from "@/components/util/useOnEscape";
-import { useBackClose } from "@/components/util/useBackClose";
+import { useBackClose, useScreenBack } from "@/components/util/useBackClose";
 import { useFloating } from "@/components/util/useFloating";
 import { useKeyboardViewport } from "@/components/util/useKeyboardViewport";
-import { avatarColor, displayNameFor, emailDomainSuggestions, normalizeSubject } from "@/lib/utils";
-import { formatTime, formatDaySeparator, sameDay } from "@/lib/client/format";
-import { getMessages, saveMessages } from "@/lib/client/snapshot";
+import { avatarColor, contactMatchesQuery, displayNameFor, emailDomainSuggestions, normalizeSubject } from "@/lib/utils";
+import { formatTime, formatDaySeparator, intlLocale, sameDay } from "@/lib/client/format";
+import { dropThread, getMessages, pruneMessages, saveMessages } from "@/lib/client/snapshot";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { fontFamilyFor, activeSignatureBody, signatureToAppend } from "@/lib/prefs/prefs";
 import { EmailSourceView } from "@/components/EmailSourceView";
 import { BottomSheet, SheetRow } from "@/components/ui/BottomSheet";
 import { toReaderHtml } from "@/lib/mail/reader";
+import { useT, useLocale } from "@/components/prefs/PrefsProvider";
+import type { TFunction } from "@/lib/i18n";
+
+// Mirrors the server's outgoing-attachment cap (api/send) so oversize files are
+// rejected at pick time instead of after a full upload → 413.
+const MAX_ATTACH_BYTES = 20 * 1024 * 1024;
 
 // Composer palette: text colors and (lighter) highlight colors.
 const TEXT_COLORS = ["#dc2626", "#ea580c", "#16a34a", "#2563eb", "#7c3aed", "#0d9488", "#111827"];
@@ -99,6 +113,12 @@ function reactionEmoji(body: string | null): string | null {
 // How far (px) a horizontal swipe must travel before it counts as "reply".
 const SWIPE_TRIGGER = 56;
 
+// Diameter of the small per-message sender avatar shown beside incoming group
+// bubbles. Deliberately tiny — it identifies the speaker without crowding the
+// already-narrow bubble column. Continuation bubbles in a run reserve the same
+// width (a spacer) so they stay left-aligned under the run's first avatar.
+const MSG_AVATAR_SIZE = 28;
+
 // ── Copy-to-clipboard formatting (Telegram-style transcript) ───────────────
 // One message copies as just its text; several copy as
 // "[DD/MM/YYYY HH:MM] Sender: text" blocks separated by a blank line.
@@ -110,14 +130,14 @@ function copyStamp(ms: number): string {
 function bodyForCopy(m: MessageDTO): string {
   return (m.bodyText?.trim() || m.snippet || "").trim();
 }
-function senderForCopy(m: MessageDTO): string {
-  if (m.direction === "out") return m.fromName?.trim() || "אני";
+function senderForCopy(m: MessageDTO, t: TFunction): string {
+  if (m.direction === "out") return m.fromName?.trim() || t("chat.you2");
   return displayNameFor(m.fromName, m.fromEmail ?? "");
 }
-function buildCopyText(msgs: MessageDTO[]): string {
+function buildCopyText(msgs: MessageDTO[], t: TFunction): string {
   if (msgs.length === 1) return bodyForCopy(msgs[0]);
   return msgs
-    .map((m) => `[${copyStamp(m.date)}] ${senderForCopy(m)}: ${bodyForCopy(m)}`)
+    .map((m) => `[${copyStamp(m.date)}] ${senderForCopy(m, t)}: ${bodyForCopy(m)}`)
     .join("\n\n");
 }
 
@@ -140,7 +160,7 @@ export function ChatScreen({
   threadId: string;
   accountEmail: string;
 }) {
-  const { prefs, update } = usePrefs();
+  const { prefs, update, t } = usePrefs();
   const router = useRouter();
   const [thread, setThread] = useState<ThreadDTO | null>(null);
   const [contact, setContact] = useState<ContactDTO | null>(null);
@@ -167,6 +187,18 @@ export function ChatScreen({
   const pendingTempIdRef = useRef<string | null>(null);
   // Payloads of failed sends, kept by their bubble id so "retry" can re-fire them.
   const failedPayloadsRef = useRef<Map<string, SendPayload>>(new Map());
+  // Ids the user just deleted, so a background poll's union-merge (mergeIn) can't
+  // resurrect them: a poll that captured the timeline a moment before the delete
+  // would otherwise re-add the message that's no longer on the server.
+  const deletedIdsRef = useRef<Set<string>>(new Set());
+  // Always the currently-open thread id. Async fetches capture the id they
+  // started on and compare against this before writing state, so a response that
+  // lands after the user switched threads can't bleed into the wrong chat.
+  const threadIdRef = useRef(threadId);
+  threadIdRef.current = threadId;
+  // In-flight reactions (keyed message+emoji), so a rapid double-tap on a reaction
+  // doesn't fire the same emoji twice — each tap is a real outgoing email.
+  const reactingRef = useRef<Set<string>>(new Set());
   const [undoLeft, setUndoLeft] = useState(0);
   const undoTickRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -182,15 +214,25 @@ export function ChatScreen({
   const [identities, setIdentities] = useState<string[]>([]);
   const [fromAddress, setFromAddress] = useState(accountEmail);
   const [error, setError] = useState<string | null>(null);
+  // Bumped to re-run the open-thread load — the full-screen "retry" after a
+  // deep-link/refresh that found nothing (e.g. a stale or deleted thread).
+  const [reloadKey, setReloadKey] = useState(0);
 
   // Telegram-style multi-select: long-press a bubble to enter, tap to add/remove.
   // Defined up here (before useBackClose, which closes it) to avoid a TDZ.
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [confirmDelete, setConfirmDelete] = useState(false);
+  // Confirm + busy state for deleting the WHOLE open conversation (topic/group),
+  // distinct from the per-message confirmDelete above.
+  const [confirmDeleteThread, setConfirmDeleteThread] = useState(false);
+  const [deletingThread, setDeletingThread] = useState(false);
   const [forwardOpen, setForwardOpen] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  // The header overflow (⋮) actions sheet, and the rename sheet it can open.
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [menuRenaming, setMenuRenaming] = useState(false);
   const enterSelect = useCallback((id: string) => {
     setSelectionMode(true);
     setSelectedIds(new Set([id]));
@@ -216,6 +258,14 @@ export function ChatScreen({
   const screenRef = useRef<HTMLDivElement>(null);
   useKeyboardViewport(screenRef);
 
+  // This chat's parent in the spine — used by the header chevron (Header's
+  // backHref) and as the cold-deep-link fallback. A 1:1 topic sits under the
+  // contact's topic list; a group has no topic list of its own, so its parent is
+  // the inbox. (Normal in-app Back just pops native history back to wherever you
+  // came from, which is already this parent.)
+  const isGroup = thread?.isGroup ?? false;
+  const parentHref = isGroup ? "/chats" : `/chats/${contactId}`;
+
   // The device Back button closes the in-chat search bar (like its own ✕) before
   // it would ever leave the chat — mirroring the on-screen affordance.
   useBackClose(() => {
@@ -225,6 +275,12 @@ export function ChatScreen({
 
   // The device Back button also leaves selection mode before exiting the chat.
   useBackClose(exitSelect, selectionMode);
+
+  // Let the native browser Back walk back up the spine (this just clears any
+  // stale Back-guard the screen we came from left armed — see useScreenBack).
+  // Back from a chat pops to wherever it sits under: the contact's topic list,
+  // or the inbox for a group.
+  useScreenBack();
 
   function scrollToBottom(behavior: ScrollBehavior = "auto") {
     requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ behavior, block: "end" }));
@@ -243,6 +299,8 @@ export function ChatScreen({
       const map = new Map<string, MessageDTO>();
       for (const m of prev) map.set(m.id, m);
       for (const m of incoming) map.set(m.id, m);
+      // Honor just-deleted ids — a poll mid-delete must not re-add them.
+      for (const id of deletedIdsRef.current) map.delete(id);
       return [...map.values()].sort((a, b) => a.date - b.date || a.id.localeCompare(b.id));
     });
   }
@@ -376,7 +434,7 @@ export function ChatScreen({
         // only surface a real failure that left us with nothing to show.
         const offline = typeof navigator !== "undefined" && !navigator.onLine;
         if (alive && !shown && !offline) {
-          setError(e instanceof Error ? e.message : "טעינה נכשלה");
+          setError(e instanceof Error ? e.message : t("chat.loadFailed"));
         }
       } finally {
         if (alive) {
@@ -388,30 +446,36 @@ export function ChatScreen({
     return () => {
       alive = false;
     };
-  }, [threadId, accountEmail]);
+    // reloadKey lets the full-screen error offer a real retry.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [threadId, accountEmail, reloadKey]);
 
   // Retry the body/read fetch after an IMAP hiccup.
   async function retryBodies() {
     setBodiesError(false);
     setFetchingBodies(true);
+    const tid = threadId;
     try {
       const full = await api.messages(threadId, true);
+      if (threadIdRef.current !== tid) return; // switched away — drop stale result
       mergeIn(full.messages);
       setBodiesError(!!full.bodiesError);
     } catch {
-      setBodiesError(true);
+      if (threadIdRef.current === tid) setBodiesError(true);
     } finally {
-      setFetchingBodies(false);
+      if (threadIdRef.current === tid) setFetchingBodies(false);
     }
   }
 
   // Sync + reload this thread. Shared by the background poll and the manual
-  // refresh button; `manual` adds a spinner and a short result note.
+  // refresh button; `manual` adds a spinner and a short result note. Returns
+  // whether the sync succeeded, so the poll can back off after failures.
   const pollingRef = useRef(false);
-  const refresh = useCallbackRef(async (manual: boolean) => {
-    if (pollingRef.current) return;
-    if (!manual && document.visibilityState !== "visible") return;
+  const refresh = useCallbackRef(async (manual: boolean): Promise<boolean> => {
+    if (pollingRef.current) return true; // a poll is already in flight — no-op
+    if (!manual && document.visibilityState !== "visible") return true;
     pollingRef.current = true;
+    const tid = threadId; // the thread this refresh is for; bail if it changes
     if (manual) {
       setRefreshing(true);
       setSyncNote(null);
@@ -419,32 +483,56 @@ export function ChatScreen({
     try {
       const { newCount } = await api.sync();
       const stick = isNearBottom();
-      const full = await api.messages(threadId, newCount > 0);
+      const full = await api.messages(tid, newCount > 0);
+      if (threadIdRef.current !== tid) return true; // switched away — drop stale data
       mergeIn(full.messages);
       setThread(full.thread);
       setContact(full.contact);
       if (newCount > 0 && (stick || manual)) scrollToBottom("smooth");
-      if (manual) setSyncNote(newCount > 0 ? `נוספו ${newCount} הודעות` : "אין הודעות חדשות");
+      if (manual)
+        setSyncNote(newCount > 0 ? t("chat.syncAdded", { count: newCount }) : t("chat.syncNone"));
+      return true;
     } catch {
-      if (manual) setSyncNote("הרענון נכשל");
-      /* background tick: transient — next tick retries */
+      if (manual) setSyncNote(t("chat.refreshFailed"));
+      return false; // background tick: next run retries, with backoff
     } finally {
       pollingRef.current = false;
       if (manual) setRefreshing(false);
     }
   });
 
-  // Live updates: poll for new mail while the chat is open and visible.
+  // Live updates: poll for new mail while the chat is open. Skips while the tab is
+  // hidden or the device is offline, and backs off exponentially after consecutive
+  // failures so a dead/unreachable server isn't hammered every 25s.
   useEffect(() => {
-    const handle = setInterval(() => void refresh(false), 25_000);
-    return () => clearInterval(handle);
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    let fails = 0;
+    const BASE = 25_000;
+    const MAX = 5 * 60_000;
+    const tick = async () => {
+      if (cancelled) return;
+      const hidden = document.visibilityState !== "visible";
+      const offline = typeof navigator !== "undefined" && !navigator.onLine;
+      if (!hidden && !offline) {
+        const ok = await refresh(false);
+        fails = ok ? 0 : Math.min(fails + 1, 5);
+      }
+      if (cancelled) return;
+      timer = setTimeout(() => void tick(), Math.min(BASE * 2 ** fails, MAX));
+    };
+    timer = setTimeout(() => void tick(), BASE);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [refresh]);
 
   // Auto-dismiss the manual-refresh note after a few seconds.
   useEffect(() => {
     if (!syncNote) return;
-    const t = setTimeout(() => setSyncNote(null), 3000);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => setSyncNote(null), 3000);
+    return () => clearTimeout(timer);
   }, [syncNote]);
 
   // Escape leaves selection mode (desktop).
@@ -572,6 +660,17 @@ export function ChatScreen({
   // The visible part stays just the emoji, so we still render it as a reaction.
   async function react(m: MessageDTO, emoji: string) {
     if (!m.messageId) return;
+    // Ignore a rapid double-tap of the SAME reaction while it's still sending —
+    // each would otherwise be a separate real outgoing email.
+    const key = `${m.messageId}:${emoji}`;
+    if (reactingRef.current.has(key)) return;
+    reactingRef.current.add(key);
+    const tid = threadId;
+    // Show the reaction immediately (optimistic) — it clusters onto its parent as
+    // a reaction chip — and pull it back cleanly if the send fails, mirroring how
+    // the main send reports a failure instead of leaving a stuck/ghost reaction.
+    const tempId = `react:${crypto.randomUUID()}`;
+    mergeIn([buildOptimistic(tempId, emoji, null, m, 0)]);
     try {
       const { message } = await api.send({
         threadId,
@@ -581,9 +680,14 @@ export function ChatScreen({
         replyToMessageId: m.messageId,
         includeHistory: true,
       });
-      mergeIn([message]);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "התגובה נכשלה");
+      if (threadIdRef.current === tid) settleOptimistic(tempId, message);
+    } catch {
+      if (threadIdRef.current === tid) {
+        setMessages((prev) => prev.filter((x) => x.id !== tempId));
+        setError(t("chat.reactionFailed"));
+      }
+    } finally {
+      reactingRef.current.delete(key);
     }
   }
 
@@ -596,14 +700,14 @@ export function ChatScreen({
   async function copySelected() {
     if (selectedMessages.length === 0) return;
     try {
-      await navigator.clipboard.writeText(buildCopyText(selectedMessages));
+      await navigator.clipboard.writeText(buildCopyText(selectedMessages, t));
       setSyncNote(
         selectedMessages.length > 1
-          ? `${selectedMessages.length} הודעות הועתקו`
-          : "ההודעה הועתקה",
+          ? t("chat.copiedMany", { count: selectedMessages.length })
+          : t("chat.copied"),
       );
     } catch {
-      setError("ההעתקה נכשלה");
+      setError(t("chat.copyFailed"));
     }
     exitSelect();
   }
@@ -631,14 +735,41 @@ export function ChatScreen({
     const ids = [...selectedIds];
     if (ids.length === 0) return;
     setDeleting(true);
+    for (const id of ids) deletedIdsRef.current.add(id);
     setMessages((prev) => prev.filter((m) => !selectedIds.has(m.id)));
+    // Prune the snapshot too, so reopening the chat doesn't flash them back.
+    pruneMessages(accountEmail, threadId, new Set(ids));
     const results = await Promise.allSettled(ids.map((id) => api.deleteMessage(id)));
     setDeleting(false);
     setConfirmDelete(false);
     exitSelect();
     if (results.some((r) => r.status === "rejected")) {
-      setError("חלק מההודעות לא נמחקו");
+      // A failed delete: stop suppressing those ids so a reconverge can show them.
+      results.forEach((r, i) => {
+        if (r.status === "rejected") deletedIdsRef.current.delete(ids[i]);
+      });
+      // Route this through the sticky error state (not the auto-dismissing sync
+      // note) so a partial-delete failure stays visible until acknowledged.
+      setError(t("chat.deletePartialFailed"));
       void refresh(false);
+    }
+  }
+
+  // Delete the entire open conversation (this topic, or this whole group): move
+  // the user's copies to Trash and purge it, then leave for the chat list. The
+  // other side keeps its copy — same honest "delete for me" as a single message.
+  async function deleteThisThread() {
+    setDeletingThread(true);
+    try {
+      await api.deleteThread(threadId);
+      dropThread(accountEmail, threadId);
+      // Back to the main chat list — for a 1:1 this may have been the contact's
+      // last topic (so the contact itself is gone), so /chats is always valid.
+      router.replace("/chats");
+    } catch (e) {
+      setDeletingThread(false);
+      setConfirmDeleteThread(false);
+      setError(e instanceof Error ? e.message : t("delete.failed"));
     }
   }
 
@@ -680,29 +811,80 @@ export function ChatScreen({
     });
   }, [visibleMessages, accountEmail]);
 
-  // BCC heuristic: we received mail that doesn't list us in To/Cc → we're a
-  // hidden recipient, and a reply-all would expose us. Channels/bots are skipped
-  // (mailing lists legitimately don't address you by name).
-  const youAreBcc = useMemo(() => {
-    if (contact?.senderType === "channel" || contact?.senderType === "bot") return false;
+  // BCC legibility: who on this thread can — and can't — see that you're here.
+  //
+  // You were Bcc'd if any message you *received* doesn't list you in To/Cc: you
+  // got a copy, but the visible recipients have no idea. The danger is one-way and
+  // per-person: the moment you reply where someone visible can see it, your address
+  // and your presence are revealed to them, forever. So we track exposure by person:
+  //  · seenMe   = everyone who already knows you're here — the sender of anything you
+  //               received (they addressed you), anyone you've emailed visibly, and
+  //               anyone who was on a message where you were visible too.
+  //  · hiddenFrom = the visible cast minus seenMe — people a reply would expose you to.
+  // Channels/bots are skipped (mailing lists legitimately don't address you by name).
+  const hiddenAudience = useMemo(() => {
+    const empty = { amHidden: false, hiddenFrom: [] as AddressDTO[] };
+    if (contact?.senderType === "channel" || contact?.senderType === "bot") return empty;
     const self = accountEmail.toLowerCase();
-    const incoming = messages.filter((m) => m.direction === "in");
-    if (incoming.length === 0) return false;
-    const last = incoming[incoming.length - 1];
-    if (last.to.length === 0 && last.cc.length === 0) return false;
-    return ![...last.to, ...last.cc].some((a) => (a.address ?? "").toLowerCase() === self);
+    const seenMe = new Set<string>();
+    const visible = new Map<string, AddressDTO>();
+    let bccd = false;
+    const note = (addr: string | null | undefined, name: string | null | undefined) => {
+      const a = (addr ?? "").trim().toLowerCase();
+      if (a && a !== self && !visible.has(a)) visible.set(a, { address: addr ?? "", name: name ?? null });
+    };
+    for (const m of messages) {
+      if (m.sendState) continue; // optimistic, not yet on the wire
+      const recips = [...m.to, ...m.cc];
+      const fromLc = (m.fromEmail ?? "").trim().toLowerCase();
+      for (const a of recips) note(a.address, a.name);
+      if (fromLc) note(m.fromEmail, m.fromName);
+      const iAmVisible = recips.some((a) => (a.address ?? "").trim().toLowerCase() === self);
+      if (m.direction === "out" || fromLc === self) {
+        // You sent it → every visible recipient now knows you're here.
+        for (const a of recips) {
+          const x = (a.address ?? "").trim().toLowerCase();
+          if (x && x !== self) seenMe.add(x);
+        }
+      } else {
+        // Incoming: the sender always knows (they addressed you, even via Bcc).
+        if (fromLc) seenMe.add(fromLc);
+        if (iAmVisible) {
+          for (const a of recips) {
+            const x = (a.address ?? "").trim().toLowerCase();
+            if (x && x !== self) seenMe.add(x); // co-recipients saw you on this one
+          }
+        } else if (recips.length > 0) {
+          bccd = true; // you got it without being on To/Cc → blind copy
+        }
+      }
+    }
+    const hiddenFrom = [...visible.entries()]
+      .filter(([a]) => !seenMe.has(a))
+      .map(([, a]) => a);
+    return { amHidden: bccd && hiddenFrom.length > 0, hiddenFrom };
   }, [messages, contact, accountEmail]);
 
-  // The editable recipient list follows the thread's cast until the user edits
-  // it: reset on thread switch, and re-sync whenever the cast loads/changes while
-  // the user hasn't made manual edits (also resets it after a send).
+  // The safe default audience: when you're hidden, a send must NOT silently reach
+  // the people who can't see you — it defaults to the sender + whoever already knows
+  // you're here. "Join visibly" opts back into the full cast (see joinVisibly).
+  const safeDefault = useMemo(() => {
+    const cast = thread?.participants ?? [];
+    if (!hiddenAudience.amHidden) return cast;
+    const hide = new Set(hiddenAudience.hiddenFrom.map((a) => (a.address ?? "").trim().toLowerCase()));
+    return cast.filter((p) => !hide.has((p.address ?? "").trim().toLowerCase()));
+  }, [thread?.participants, hiddenAudience]);
+
+  // The editable recipient list follows the safe default until the user edits it:
+  // reset on thread switch, and re-sync whenever the cast loads/changes while the
+  // user hasn't made manual edits (also resets it after a send).
   useEffect(() => {
-    setRecipients(thread?.participants ?? []);
+    setRecipients(safeDefault);
     setRecipientsDirty(false);
   }, [threadId]);
   useEffect(() => {
-    if (!recipientsDirty) setRecipients(thread?.participants ?? []);
-  }, [thread?.participants, recipientsDirty]);
+    if (!recipientsDirty) setRecipients(safeDefault);
+  }, [safeDefault, recipientsDirty]);
 
   // Don't lose a held send when leaving/switching the chat — flush it silently.
   useEffect(() => {
@@ -725,7 +907,7 @@ export function ChatScreen({
   }
 
   function addLink() {
-    const url = window.prompt("כתובת קישור (URL):", "https://");
+    const url = window.prompt(t("chat.linkPrompt"), "https://");
     if (url && url.trim()) format("createLink", url.trim());
   }
 
@@ -805,7 +987,13 @@ export function ChatScreen({
     }
     const promise = api.send({ threadId, contactId, ...payload });
     if (silent) {
-      void promise.catch(() => {});
+      // We're unmounting/switching, so there's no bubble to fail in place. Don't
+      // swallow a failed send: stash the text back into this thread's draft so the
+      // message isn't silently lost — the user finds it waiting in the composer.
+      void promise.catch(() => {
+        const draftHtml = payload.bodyHtml ?? payload.body;
+        if (draftHtml) api.saveDraft(threadId, draftHtml).catch(() => {});
+      });
       return;
     }
     setPendingUndo(false);
@@ -844,9 +1032,8 @@ export function ChatScreen({
       setComposerEmpty((editorRef.current.innerText ?? "").trim().length === 0);
       setFiles(restore.files);
       setReplyTo(restore.replyTo);
-      // Put the caret back in the restored text so the keyboard stays open and
-      // you can keep editing the message you just pulled back.
-      editorRef.current.focus();
+      // Restore the draft into the composer, but don't focus it — tapping "undo"
+      // shouldn't pop the on-screen keyboard open. Tap the text to resume editing.
     }
   }
 
@@ -857,7 +1044,7 @@ export function ChatScreen({
     const html = el.innerHTML;
     if (!text && files.length === 0) return;
     if (recipientsDirty && recipients.length === 0) {
-      setError("בחר לפחות נמען אחד");
+      setError(t("chat.pickRecipient"));
       return;
     }
 
@@ -922,7 +1109,22 @@ export function ChatScreen({
 
   function pickFiles(list: FileList | null) {
     const chosen = Array.from(list ?? []);
-    if (chosen.length) setFiles((prev) => [...prev, ...chosen]);
+    if (!chosen.length) return;
+    // Enforce the server's 20MB cap up front, so a huge file isn't "attached",
+    // uploaded in full, and only then rejected with a 413 — wasting mobile data.
+    let running = files.reduce((sum, f) => sum + f.size, 0);
+    const accepted: File[] = [];
+    let rejected = false;
+    for (const f of chosen) {
+      if (running + f.size > MAX_ATTACH_BYTES) {
+        rejected = true;
+        break;
+      }
+      running += f.size;
+      accepted.push(f);
+    }
+    if (accepted.length) setFiles((prev) => [...prev, ...accepted]);
+    if (rejected) setError(t("chats.attachTooLarge", { max: "20MB" }));
   }
 
   // Autosave the composer to a per-thread server draft (debounced).
@@ -939,30 +1141,39 @@ export function ChatScreen({
   // Star/unstar a message — optimistic, reverting on failure.
   async function toggleFlag(m: MessageDTO) {
     const next = !m.flagged;
+    const tid = threadId;
     mergeIn([{ ...m, flagged: next }]);
     try {
       const { message } = await api.setFlag(m.id, next);
-      mergeIn([message]);
+      if (threadIdRef.current === tid) mergeIn([message]);
     } catch {
-      mergeIn([{ ...m, flagged: m.flagged }]);
+      if (threadIdRef.current === tid) mergeIn([{ ...m, flagged: m.flagged }]);
     }
   }
 
   // RSVP to a meeting invite — optimistic, reverting on failure.
   async function respondRsvp(m: MessageDTO, status: "accepted" | "declined" | "tentative") {
     const prev = m.rsvpStatus;
+    const tid = threadId;
     mergeIn([{ ...m, rsvpStatus: status.toUpperCase() }]);
     try {
       const res = await api.rsvp(m.id, status);
-      mergeIn([{ ...m, rsvpStatus: res.status }]);
+      if (threadIdRef.current === tid) mergeIn([{ ...m, rsvpStatus: res.status }]);
     } catch (e) {
+      if (threadIdRef.current !== tid) return;
       mergeIn([{ ...m, rsvpStatus: prev }]);
-      setError(e instanceof Error ? e.message : "שליחת התשובה נכשלה");
+      setError(e instanceof Error ? e.message : t("chat.rsvpFailed"));
     }
   }
 
-  const isGroup = thread?.isGroup ?? false;
   const participants = thread?.participants ?? [];
+  // Saved Messages (chat with yourself): the 1:1 counterparty is your own address.
+  // Render it under the "Saved Messages" identity and drop every "other party" UI
+  // (hidden-audience status, recipient editor) — there is no one else here.
+  const isSelf =
+    !isGroup &&
+    !!contact &&
+    contact.email.trim().toLowerCase() === accountEmail.trim().toLowerCase();
 
   // Recipient-editing state: who's new (looped in → attach history), who was
   // dropped (whisper to a subset), and whether the next send overrides the cast.
@@ -979,6 +1190,18 @@ export function ChatScreen({
   );
   const includeHistory = recipientsDirty && addedNew;
   const isWhisper = recipientsDirty && removedSome && !addedNew && recipients.length > 0;
+
+  // Exposure read against the current recipient bar: of the people who can't see
+  // you (hiddenFrom), how many are about to receive this send and thus learn you're
+  // here? Zero → you stay hidden; >0 → this reveals you to them.
+  const hiddenFromAddrs = useMemo(
+    () => new Set(hiddenAudience.hiddenFrom.map((a) => (a.address ?? "").trim().toLowerCase())),
+    [hiddenAudience],
+  );
+  const exposingCount = recipients.filter((r) =>
+    hiddenFromAddrs.has((r.address ?? "").trim().toLowerCase()),
+  ).length;
+  const willExpose = hiddenAudience.amHidden && exposingCount > 0;
 
   function removeRecipient(addr: string) {
     setRecipients((prev) => prev.filter((r) => (r.address ?? "") !== addr));
@@ -1000,75 +1223,122 @@ export function ChatScreen({
     setAddOpen(false);
   }
   function resetRecipients() {
+    setRecipients(safeDefault);
+    setRecipientsDirty(false);
+  }
+  // Step out of the shadows: add everyone who can't see you back into the audience,
+  // so the next send reveals you to the whole visible cast. One-way by nature.
+  function joinVisibly() {
     setRecipients(participants);
+    setRecipientsDirty(true);
+  }
+  // Stay invisible: drop back to the sender + whoever already knows you're here.
+  function stayHidden() {
+    setRecipients(safeDefault);
     setRecipientsDirty(false);
   }
 
   // A local alias (custom_name) wins the headline; the real subject / contact
   // name stays the ground truth (shown in the subtitle and revealed by the
   // tooltip), and is what any outgoing mail still uses.
-  const groupSubject = thread?.subject?.trim() || "שיחה קבוצתית";
+  const groupSubject = thread?.subject?.trim() || t("chat.groupChat");
+  // Inside a 1:1 topic the headline is the TOPIC's subject; the contact (alias
+  // preferred) drops to the gray subtitle below. Groups keep their group name,
+  // Saved Messages its own identity.
+  const topicSubject = thread?.subject?.trim() || t("common.noSubject");
   const headerTitle = isGroup
     ? thread?.customName?.trim() || groupSubject
-    : contact
-      ? contact.customName || contact.name
-      : "טוען…";
-  // For a 1:1, the title is a friendly name — let it reveal the full address.
-  const headerTitleNode =
-    !isGroup && contact ? (
+    : isSelf
+      ? t("savedMessages.title")
+      : contact
+        ? topicSubject
+        : t("chat.loading");
+  // The topic subject is plain text; the contact identity (with the address-
+  // revealing tooltip) now lives in the subtitle — see headerSubtitleNode.
+  const headerTitleNode = headerTitle;
+  const headerSubtitle = refreshing
+    ? t("chat.checkingNew")
+    : fetchingBodies
+      ? t("chat.loadingContent")
+      : isSelf
+        ? thread?.subject?.trim() || t("savedMessages.subtitle")
+        : // While you're a blind copy, the ambient line is the safety status — it
+        // outranks the contact line so you never forget you're invisible here.
+        hiddenAudience.amHidden
+        ? t("chat.hiddenStatus", { count: hiddenAudience.hiddenFrom.length })
+        : isGroup
+          ? thread?.customName?.trim()
+            ? groupSubject
+            : participantSummary(participants, t)
+          : contact
+            ? contact.customName || contact.name
+            : "";
+  // For a 1:1 topic the subtitle is the contact (alias preferred). Wrap it in the
+  // tooltip that reveals the real name + full address, the way the title used to.
+  const showContactSubtitle =
+    !isGroup && !isSelf && !refreshing && !fetchingBodies && !hiddenAudience.amHidden;
+  const headerSubtitleNode =
+    showContactSubtitle && contact ? (
       <ContactTooltip email={contact.email} name={contact.name} senderType={contact.senderType}>
-        {headerTitle}
+        {contact.customName || contact.name}
       </ContactTooltip>
     ) : (
-      headerTitle
+      headerSubtitle
     );
-  const headerSubtitle = refreshing
-    ? "בודק הודעות חדשות…"
-    : fetchingBodies
-      ? "טוען תוכן…"
-      : isGroup
-        ? thread?.customName?.trim()
-          ? groupSubject
-          : participantSummary(participants)
-        : contact?.customName
-          ? contact.name
-          : thread?.subject?.trim() || contact?.email;
+
+  // Roll the optimistic thread change back to its prior value (state + snapshot)
+  // and tell the user it didn't stick — so a failed write never silently lies,
+  // then gets quietly reverted by a later sync.
+  function revertThread(prev: ThreadDTO | null) {
+    setThread(prev);
+    if (prev) saveMessages(accountEmail, threadId, prev, contact, messages);
+    setError(t("chat.saveFailed"));
+  }
 
   // Persist + optimistically reflect a conversation/group alias (local-only;
   // the email subject is untouched).
   function renameThread(name: string | null) {
-    setThread((prev) => {
-      const next = prev ? { ...prev, customName: name } : prev;
+    const prev = thread;
+    setThread((p) => {
+      const next = p ? { ...p, customName: name } : p;
       if (next) saveMessages(accountEmail, threadId, next, contact, messages);
       return next;
     });
-    api.threadState(threadId, { customName: name }).catch(() => {});
+    api.threadState(threadId, { customName: name }).catch(() => revertThread(prev));
   }
   // Local-only mute (silence notifications) / archive (hide from the list) for the
   // group — optimistic, persisted to the 🟡 thread_state. Nothing is signalled out.
   function muteThread(value: boolean) {
-    setThread((prev) => {
-      const next = prev ? { ...prev, muted: value } : prev;
+    const prev = thread;
+    setThread((p) => {
+      const next = p ? { ...p, muted: value } : p;
       if (next) saveMessages(accountEmail, threadId, next, contact, messages);
       return next;
     });
-    api.threadState(threadId, { muted: value }).catch(() => {});
+    api.threadState(threadId, { muted: value }).catch(() => revertThread(prev));
   }
   function archiveThread(value: boolean) {
-    setThread((prev) => {
-      const next = prev ? { ...prev, archived: value } : prev;
+    const prev = thread;
+    setThread((p) => {
+      // Archive is a real Inbox move, so reflect inInbox too (the source of truth).
+      const next = p ? { ...p, archived: value, inInbox: !value } : p;
       if (next) saveMessages(accountEmail, threadId, next, contact, messages);
       return next;
     });
-    api.threadState(threadId, { archived: value }).catch(() => {});
+    api.threadState(threadId, { archived: value }).catch(() => revertThread(prev));
   }
   // Same, for the 1:1 contact's alias.
   function renameContactAlias(name: string | null) {
     if (!contact) return;
+    const prev = contact;
     const next = { ...contact, customName: name };
     setContact(next);
     if (thread) saveMessages(accountEmail, threadId, thread, next, messages);
-    api.contactState(contact.id, { customName: name }).catch(() => {});
+    api.contactState(contact.id, { customName: name }).catch(() => {
+      setContact(prev);
+      if (thread) saveMessages(accountEmail, threadId, thread, prev, messages);
+      setError(t("chat.saveFailed"));
+    });
   }
 
   return (
@@ -1091,10 +1361,17 @@ export function ChatScreen({
       ) : (
       <Header
         back
-        backHref={`/chats/${contactId}`}
+        backHref={parentHref}
         start={
           isGroup ? (
             <GroupAvatar />
+          ) : isSelf ? (
+            <div
+              className="flex shrink-0 items-center justify-center rounded-full"
+              style={{ width: 38, height: 38, background: "var(--accent)", color: "#fff" }}
+            >
+              <Bookmark className="h-5 w-5" />
+            </div>
           ) : contact ? (
             <Avatar
               name={contact.customName || contact.name}
@@ -1105,41 +1382,30 @@ export function ChatScreen({
           ) : undefined
         }
         title={headerTitleNode}
-        subtitle={headerSubtitle}
-        // Tapping a group's name/avatar opens its profile (participants & details)
-        // — the roster lives here, so the recipient bar above stays lean. Same
-        // affordance as the contact panel in the threads list. (For a 1:1 the
-        // title is a ContactTooltip, so we leave it be rather than nest buttons.)
-        onTitleClick={isGroup ? () => setShowDetails(true) : undefined}
+        subtitle={headerSubtitleNode}
+        // Tapping the header opens the conversation details — a group's full
+        // profile (roster + per-member messaging) or a 1:1's lighter details
+        // sheet. The contact name in the subtitle keeps its own tap (the address
+        // tooltip), which stops propagation so it doesn't also open details.
+        onTitleClick={() => setShowDetails(true)}
         actions={
           <>
-            <button
-              onClick={() => {
-                setSearchOpen((v) => !v);
-                setChatQuery("");
-              }}
-              className="flex h-9 w-9 items-center justify-center rounded-full active:bg-black/10"
-              aria-label="חיפוש בשיחה"
-              title="חיפוש בשיחה"
-            >
-              <Search className="h-5 w-5" />
-            </button>
             <button
               onClick={() => void refresh(true)}
               disabled={refreshing}
               className="flex h-9 w-9 items-center justify-center rounded-full active:bg-black/10 disabled:opacity-60"
-              aria-label="בדיקת הודעות חדשות"
-              title="בדיקת הודעות חדשות"
+              aria-label={t("chat.checkNew")}
+              title={t("chat.checkNew")}
             >
               <RefreshCw className={`h-5 w-5 ${refreshing ? "animate-spin" : ""}`} />
             </button>
             <button
-              onClick={() => setShowDetails(true)}
+              onClick={() => setMenuOpen(true)}
               className="flex h-9 w-9 items-center justify-center rounded-full active:bg-black/10"
-              aria-label="פרטי שיחה"
-              title="פרטי שיחה"
+              aria-label={t("chats.chatActions")}
+              title={t("chats.chatActions")}
             >
-              <Info className="h-5 w-5" />
+              <MoreVertical className="h-5 w-5" />
             </button>
           </>
         }
@@ -1156,7 +1422,7 @@ export function ChatScreen({
             autoFocus
             value={chatQuery}
             onChange={(e) => setChatQuery(e.target.value)}
-            placeholder="חיפוש בשיחה"
+            placeholder={t("chat.search")}
             className="h-8 flex-1 bg-transparent text-sm outline-none"
           />
           <span className="shrink-0 text-xs tabular-nums" style={{ color: "var(--muted)" }}>
@@ -1165,7 +1431,7 @@ export function ChatScreen({
           <button
             onClick={() => gotoMatch(-1)}
             disabled={!matches.length}
-            aria-label="התאמה קודמת"
+            aria-label={t("chat.matchPrev")}
             className="disabled:opacity-40"
           >
             <ChevronUp className="h-4 w-4" />
@@ -1173,7 +1439,7 @@ export function ChatScreen({
           <button
             onClick={() => gotoMatch(1)}
             disabled={!matches.length}
-            aria-label="התאמה הבאה"
+            aria-label={t("chat.matchNext")}
             className="disabled:opacity-40"
           >
             <ChevronDown className="h-4 w-4" />
@@ -1183,7 +1449,7 @@ export function ChatScreen({
               setSearchOpen(false);
               setChatQuery("");
             }}
-            aria-label="סגירת חיפוש"
+            aria-label={t("chat.closeSearch")}
           >
             <X className="h-4 w-4" />
           </button>
@@ -1200,12 +1466,17 @@ export function ChatScreen({
             customName={thread?.customName ?? null}
             participants={participants}
             accountEmail={accountEmail}
+            hiddenFrom={hiddenAudience.amHidden ? hiddenAudience.hiddenFrom : undefined}
             muted={thread?.muted ?? false}
-            archived={thread?.archived ?? false}
+            archived={thread ? !thread.inInbox : false}
             onClose={() => setShowDetails(false)}
             onRename={renameThread}
             onMute={muteThread}
             onArchive={archiveThread}
+            onDelete={() => {
+              setShowDetails(false);
+              setConfirmDeleteThread(true);
+            }}
           />
         ) : (
           <DetailsOverlay
@@ -1216,9 +1487,106 @@ export function ChatScreen({
             accountEmail={accountEmail}
             contact={contact}
             onRename={renameContactAlias}
+            onDelete={() => {
+              setShowDetails(false);
+              setConfirmDeleteThread(true);
+            }}
             onClose={() => setShowDetails(false)}
           />
         ))}
+
+      {/* Header overflow (⋮): details, search, rename, group mute/archive, and the
+          honest "delete for me" of the whole conversation. */}
+      {menuOpen && (
+        <BottomSheet onClose={() => setMenuOpen(false)} title={headerTitle}>
+          <SheetRow
+            icon={<Info className="h-5 w-5" />}
+            label={t("chat.details")}
+            onClick={() => {
+              setMenuOpen(false);
+              setShowDetails(true);
+            }}
+          />
+          <SheetRow
+            icon={<Search className="h-5 w-5" />}
+            label={t("chat.search")}
+            onClick={() => {
+              setMenuOpen(false);
+              setSearchOpen(true);
+              setChatQuery("");
+            }}
+          />
+          {(isGroup || contact) && (
+            <SheetRow
+              icon={<Pencil className="h-5 w-5" />}
+              label={t("rename.contactAction")}
+              onClick={() => {
+                setMenuOpen(false);
+                setMenuRenaming(true);
+              }}
+            />
+          )}
+          {isGroup && (
+            <>
+              <SheetRow
+                icon={thread?.muted ? <Bell className="h-5 w-5" /> : <BellOff className="h-5 w-5" />}
+                label={thread?.muted ? t("chats.menu.unmute") : t("chats.menu.mute")}
+                onClick={() => {
+                  setMenuOpen(false);
+                  muteThread(!thread?.muted);
+                }}
+              />
+              <SheetRow
+                icon={thread?.inInbox ? <Archive className="h-5 w-5" /> : <ArchiveRestore className="h-5 w-5" />}
+                label={thread?.inInbox ? t("chats.menu.archive") : t("chats.menu.unarchive")}
+                onClick={() => {
+                  setMenuOpen(false);
+                  archiveThread(!!thread?.inInbox);
+                }}
+              />
+            </>
+          )}
+          <SheetRow
+            icon={<Trash2 className="h-5 w-5" />}
+            label={isGroup ? t("chats.menu.deleteGroup") : t("chats.menu.deleteTopic")}
+            danger
+            onClick={() => {
+              setMenuOpen(false);
+              setConfirmDeleteThread(true);
+            }}
+          />
+        </BottomSheet>
+      )}
+
+      {menuRenaming &&
+        (isGroup ? (
+          <RenameSheet
+            title={t("rename.groupTitle")}
+            original={groupSubject}
+            current={thread?.customName ?? null}
+            onSave={renameThread}
+            onClose={() => setMenuRenaming(false)}
+          />
+        ) : contact ? (
+          <RenameSheet
+            title={t("rename.contactTitle")}
+            original={contact.name}
+            current={contact.customName}
+            onSave={renameContactAlias}
+            onClose={() => setMenuRenaming(false)}
+          />
+        ) : null)}
+
+      {confirmDeleteThread && (
+        <ConfirmDialog
+          title={isGroup ? t("delete.groupTitle") : t("delete.topicTitle")}
+          body={isGroup ? t("delete.groupBody") : t("delete.topicBody")}
+          confirmLabel={t("delete.cta")}
+          busy={deletingThread}
+          onConfirm={() => void deleteThisThread()}
+          onCancel={() => setConfirmDeleteThread(false)}
+        />
+      )}
 
       {confirmDelete && (
         <DeleteConfirm
@@ -1236,7 +1604,9 @@ export function ChatScreen({
           onDone={(dest) => {
             setForwardOpen(false);
             exitSelect();
-            // Open the target conversation; the device Back returns to this one.
+            // Open the target conversation. Back there steps UP to the target's
+            // own parent (its contact's topics, or the inbox for a group) — the
+            // deterministic spine, not back to this source chat.
             router.push(`/chats/${dest.contactId}/${dest.threadId}`);
           }}
         />
@@ -1266,9 +1636,67 @@ export function ChatScreen({
         ref={scrollRef}
         className="scroll-area flex flex-1 flex-col overflow-y-auto px-3 py-3"
       >
+        {/* Bubbles are already on screen (from cache) but their bodies are still
+            being pulled from IMAP — a per-bubble shimmer + a tiny header line read
+            as "just a short message" to users. A floating pill pinned at the top
+            of the thread is the unmissable, chat-native "this is loading" cue;
+            it auto-hides the moment bodies arrive. */}
+        {fetchingBodies && !loading && visibleMessages.length > 0 && (
+          <div className="pointer-events-none sticky top-1 z-10 flex justify-center">
+            <span
+              role="status"
+              aria-live="polite"
+              className="bubble-enter flex items-center gap-2.5 rounded-full px-5 py-2.5 text-sm font-medium shadow-md"
+              style={{
+                background: "var(--bubble-in)",
+                color: "var(--fg)",
+                border: "1px solid var(--border)",
+                boxShadow: "0 3px 12px rgba(0,0,0,0.2)",
+              }}
+            >
+              <Loader2 className="h-4 w-4 animate-spin" style={{ color: "var(--accent)" }} />
+              {t("chat.loadingMessages")}
+            </span>
+          </div>
+        )}
         {loading ? (
           <div className="flex h-full items-center justify-center" style={{ color: "var(--muted)" }}>
             <Loader2 className="h-8 w-8 animate-spin" />
+          </div>
+        ) : error && visibleMessages.length === 0 ? (
+          // The thread failed to load and there's nothing cached to fall back on
+          // (stale bookmark, deleted topic, a chat synced on another device). Give
+          // a real recovery path instead of a blank screen with a tiny banner.
+          <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center" style={{ color: "var(--muted)" }}>
+            <AlertCircle className="h-10 w-10" />
+            <p className="text-sm" dir="auto">{error}</p>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => {
+                  setError(null);
+                  setReloadKey((k) => k + 1);
+                }}
+                className="rounded-lg px-4 py-2 text-sm font-medium"
+                style={{ border: "1px solid var(--border)", color: "var(--accent)" }}
+              >
+                {t("chat.retry")}
+              </button>
+              <button
+                onClick={() => router.push("/chats")}
+                className="rounded-lg px-4 py-2 text-sm font-medium"
+                style={{ border: "1px solid var(--border)" }}
+              >
+                {t("error.home")}
+              </button>
+            </div>
+          </div>
+        ) : visibleMessages.length === 0 ? (
+          // A real but empty thread (e.g. a just-created topic, or one whose only
+          // messages were reactions) — a calm placeholder, not bare blank space.
+          // Saved Messages gets its own invitation to jot the first note.
+          <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center" style={{ color: "var(--muted)" }}>
+            {isSelf ? <Bookmark className="h-9 w-9 opacity-60" /> : <Send className="h-9 w-9 opacity-60" />}
+            <p className="text-sm">{isSelf ? t("savedMessages.empty") : t("chat.emptyThread")}</p>
           </div>
         ) : (
           <div className="mx-auto mt-auto flex w-full max-w-xl flex-col gap-1.5">
@@ -1285,6 +1713,24 @@ export function ChatScreen({
               const replyParent = m.inReplyTo ? byMessageId.get(m.inReplyTo) : undefined;
               const parent =
                 replyParent && replyParent.id !== prev?.id ? replyParent : undefined;
+              // Should the body-quote get its own prominent card? Only when it
+              // brings in a *different* source than the one we're replying to —
+              // i.e. an external forward (תמי). When it's just the history of the
+              // reply target (same person, or the message right above), it's
+              // already represented by the bubble/reply card, so we leave it
+              // behind the quiet "•••". When in doubt (no author parsed), suppress.
+              const qAuthor = m.quotedPreview?.author?.trim().toLowerCase() || "";
+              const replyAuthor = (
+                replyParent?.fromName ||
+                replyParent?.fromEmail ||
+                ""
+              )
+                .trim()
+                .toLowerCase();
+              const quoteIsReplyHistory =
+                !!replyParent &&
+                (replyParent.id === prev?.id || !qAuthor || qAuthor === replyAuthor);
+              const showQuoteCard = !!m.quotedPreview && !quoteIsReplyHistory;
               // In a group, label an incoming bubble with its sender — but only
               // on the first of a run from that person (WhatsApp-style).
               const showSender =
@@ -1314,14 +1760,19 @@ export function ChatScreen({
                   }
                 >
                   {showDay && <DaySeparator ms={m.date} />}
-                  {subjectChanged && <SystemBubble text={`הנושא שונה: ${m.subject!.trim()}`} />}
+                  {subjectChanged && (
+                    <SystemBubble text={t("chat.subjectChanged", { subject: m.subject!.trim() })} />
+                  )}
                   {joined.map((e) => (
-                    <SystemBubble key={`+${e}-${m.id}`} text={`➕ ${castLabel(e)} צורף/ה לשיחה`} />
+                    <SystemBubble key={`+${e}-${m.id}`} text={t("chat.joined", { name: castLabel(e) })} />
                   ))}
                   <Bubble
                     message={m}
                     parent={parent}
+                    showQuoteCard={showQuoteCard}
+                    onJumpTo={scrollToMatch}
                     accountEmail={accountEmail}
+                    inGroup={isGroup}
                     showSender={showSender}
                     onReply={() => setReplyTo(m)}
                     onToggleFlag={() => toggleFlag(m)}
@@ -1337,6 +1788,7 @@ export function ChatScreen({
                   {excluded.length > 0 && (
                     <ExcludedRecipientsChip
                       out={m.direction === "out"}
+                      message={m}
                       excluded={excluded}
                       received={received}
                       nameOf={nameOf}
@@ -1345,6 +1797,16 @@ export function ChatScreen({
                 </div>
               );
             })}
+            {/* Service card: when you're a blind copy, explain it in-thread and make
+                the choice — stay invisible, or step out and join the conversation. */}
+            {hiddenAudience.amHidden && (
+              <HiddenInThreadCard
+                count={hiddenAudience.hiddenFrom.length}
+                exposing={willExpose}
+                onJoin={joinVisibly}
+                onStayHidden={stayHidden}
+              />
+            )}
             <div ref={bottomRef} />
           </div>
         )}
@@ -1352,14 +1814,16 @@ export function ChatScreen({
 
       {bodiesError && (
         <div className="flex items-center justify-center gap-2 px-3 py-1.5 text-xs" style={{ color: "var(--muted)" }}>
-          <span>לא ניתן לטעון את תוכן ההודעות.</span>
+          <span>{t("chat.bodiesError")}</span>
           <button onClick={retryBodies} className="font-semibold underline" style={{ color: "var(--accent)" }}>
-            נסה שוב
+            {t("chat.retry")}
           </button>
         </div>
       )}
 
-      {error && (
+      {/* The transient toast — only when there are messages on screen; an error
+          with an empty thread is shown full-screen above instead. */}
+      {error && visibleMessages.length > 0 && (
         <div
           className="mx-3 mb-1 mt-1 flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs"
           style={{ background: "#fee2e2", color: "#b91c1c" }}
@@ -1367,7 +1831,7 @@ export function ChatScreen({
           <span className="flex-1 text-center" dir="auto">
             {error}
           </span>
-          <button onClick={() => setError(null)} aria-label="סגירה" className="shrink-0">
+          <button onClick={() => setError(null)} aria-label={t("common.close")} className="shrink-0">
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
@@ -1376,14 +1840,14 @@ export function ChatScreen({
       {/* Recipient editor — whisper to a subset / loop someone in / drop someone.
           A compact "loop in" affordance for an unedited 1:1, the full bar else.
           Kept above the reply/undo bars so "to"/attach is always the topmost panel. */}
-      {!isGroup && !recipientsDirty ? (
+      {isSelf ? null : !isGroup && !recipientsDirty ? (
         <button
           onClick={addRecipient}
-          className="mx-3 mt-2 flex items-center gap-1.5 self-start rounded-full px-2.5 py-1 text-[11px] font-medium"
+          className="mx-3 mt-2 flex items-center gap-1.5 self-start rounded-full px-2.5 py-1 text-[0.6875rem] font-medium"
           style={{ background: "var(--chat-panel)", border: "1px solid var(--border)", color: "var(--muted)" }}
         >
           <UserPlus className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-          צרף מישהו לשיחה
+          {t("chat.addSomeone")}
         </button>
       ) : (
         <RecipientBar
@@ -1394,20 +1858,22 @@ export function ChatScreen({
           onRemove={removeRecipient}
           onAdd={addRecipient}
           onReset={resetRecipients}
+          hiddenFrom={hiddenAudience.amHidden ? hiddenAudience.hiddenFrom : undefined}
+          onExpose={commitRecipient}
         />
       )}
 
       {/* Reply preview */}
       {replyTo && (
         <div
-          className="mx-3 mt-2 flex items-start gap-2 rounded-t-lg border-r-4 px-3 py-1.5"
+          className="mx-3 mt-2 flex items-start gap-2 rounded-t-lg border-s-4 px-3 py-1.5"
           style={{ background: "var(--chat-header)", borderColor: "var(--accent)" }}
         >
           <CornerUpLeft className="mt-0.5 h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
           <div className="min-w-0 flex-1">
             <div className="text-xs font-semibold" style={{ color: "var(--accent)" }}>
               {replyTo.direction === "out" ? (
-                "אתה"
+                t("chat.you")
               ) : (
                 <ContactTooltip email={replyTo.fromEmail} name={replyTo.fromName}>
                   {replyTo.fromName || replyTo.fromEmail}
@@ -1418,7 +1884,7 @@ export function ChatScreen({
               {replyTo.snippet || replyTo.bodyText?.slice(0, 80) || replyTo.subject}
             </div>
           </div>
-          <button onClick={() => setReplyTo(null)} aria-label="ביטול">
+          <button onClick={() => setReplyTo(null)} aria-label={t("chat.cancelReply")}>
             <X className="h-4 w-4" style={{ color: "var(--muted)" }} />
           </button>
         </div>
@@ -1430,7 +1896,7 @@ export function ChatScreen({
           {files.map((f, i) => (
             <div
               key={`${f.name}-${i}`}
-              className="flex items-center gap-1.5 rounded-lg px-2 py-1 text-[12px]"
+              className="flex items-center gap-1.5 rounded-lg px-2 py-1 text-[0.75rem]"
               style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
             >
               <FileIcon className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--accent)" }} />
@@ -1438,7 +1904,7 @@ export function ChatScreen({
               <span style={{ color: "var(--muted)" }}>{formatSize(f.size)}</span>
               <button
                 onClick={() => setFiles((prev) => prev.filter((_, j) => j !== i))}
-                aria-label="הסר קובץ"
+                aria-label={t("chat.removeFile")}
               >
                 <X className="h-3.5 w-3.5" style={{ color: "var(--muted)" }} />
               </button>
@@ -1447,15 +1913,27 @@ export function ChatScreen({
         </div>
       )}
 
-      {/* BCC safety — you received this without being on To/Cc */}
-      {youAreBcc && (
+      {/* BCC audience indicator — you received this as a blind copy. Tells you, at
+          the moment of sending, exactly what this send does: keep you invisible, or
+          reveal you to the people who currently can't see you. Amber == exposure. */}
+      {hiddenAudience.amHidden && (
         <div
-          className="mx-3 mt-2 flex items-start gap-2 rounded-lg px-3 py-1.5 text-[11px]"
-          style={{ background: "#fef3c7", color: "#92400e" }}
+          className="mx-3 mt-2 flex items-start gap-2 rounded-lg px-3 py-1.5 text-[0.6875rem]"
+          style={
+            willExpose
+              ? { background: "#fef3c7", color: "#92400e" }
+              : { background: "var(--chat-panel)", color: "var(--muted)", border: "1px solid var(--border)" }
+          }
         >
-          <EyeOff className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          <span>
-            קיבלת את ההודעה כעותק נסתר (BCC). מענה לכולם יחשוף שקראת אותה — עדיף להשיב לשולח בלבד.
+          {willExpose ? (
+            <Eye className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          ) : (
+            <EyeOff className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          )}
+          <span dir="auto">
+            {willExpose
+              ? t("chat.audienceExpose", { count: exposingCount })
+              : t("chat.audienceHidden", { count: hiddenAudience.hiddenFrom.length })}
           </span>
         </div>
       )}
@@ -1463,32 +1941,31 @@ export function ChatScreen({
       {/* Undo send — the message is held for a few seconds before going out */}
       {pendingUndo && (
         <div
-          className="mx-3 mt-2 flex items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-[12px]"
+          className="mx-3 mt-2 flex items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-[0.75rem]"
           style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
         >
           <span style={{ color: "var(--muted)" }}>
-            ההודעה נשלחת{undoLeft > 0 ? ` בעוד ${undoLeft}…` : "…"}
+            {undoLeft > 0 ? t("chat.sendingIn", { n: undoLeft }) : t("chat.sending")}
           </span>
           {/* "Send now" is the primary action here (used far more than undo), so
               it's the filled pill; "undo" stays a quiet text button beside it. */}
           <div className="flex items-center gap-2">
             <button
-              // Don't steal focus from the editor — keep the keyboard open so you
-              // can carry on sending after "send now".
-              onMouseDown={(e) => e.preventDefault()}
+              // A banner action, not the composer — don't keep focus in the editor.
+              // Letting the tap blur it lets the on-screen keyboard dismiss instead
+              // of being held open (or re-presented) when you "send now".
               onClick={() => flushPendingNow()}
               className="flex items-center gap-1.5 rounded-full px-3 py-1 font-semibold text-white shadow-sm active:scale-95"
               style={{ background: "var(--accent)" }}
             >
-              <Send className="h-3.5 w-3.5" /> שלח עכשיו
+              <Send className="h-3.5 w-3.5" /> {t("chat.sendNow")}
             </button>
             <button
-              onMouseDown={(e) => e.preventDefault()}
               onClick={undoPending}
               className="flex items-center gap-1 px-1.5 font-medium"
               style={{ color: "var(--muted)" }}
             >
-              <RotateCcw className="h-3.5 w-3.5" /> בטל
+              <RotateCcw className="h-3.5 w-3.5" /> {t("chat.undo")}
             </button>
           </div>
         </div>
@@ -1497,15 +1974,15 @@ export function ChatScreen({
       {/* Send-as identity picker — only when there's more than one address */}
       {identities.length > 1 && (
         <div
-          className="mx-3 mt-2 flex items-center gap-2 text-[12px]"
+          className="mx-3 mt-2 flex items-center gap-2 text-[0.75rem]"
           style={{ color: "var(--muted)" }}
         >
-          <span>מאת:</span>
+          <span>{t("chat.from")}</span>
           <select
             value={fromAddress}
             onChange={(e) => setFromAddress(e.target.value)}
             dir="ltr"
-            className="rounded bg-transparent text-[12px] font-medium outline-none"
+            className="rounded bg-transparent text-[0.75rem] font-medium outline-none"
             style={{ color: "var(--accent)" }}
           >
             {identities.map((a) => (
@@ -1535,44 +2012,44 @@ export function ChatScreen({
         >
           {/* Formatting toolbar */}
           <div className="flex items-center gap-0.5 pb-0.5">
-            <FormatButton label="מודגש" onClick={() => format("bold")}>
+            <FormatButton label={t("chat.fmt.bold")} onClick={() => format("bold")}>
               <Bold className="h-4 w-4" />
             </FormatButton>
-            <FormatButton label="נטוי" onClick={() => format("italic")}>
+            <FormatButton label={t("chat.fmt.italic")} onClick={() => format("italic")}>
               <Italic className="h-4 w-4" />
             </FormatButton>
             {prefs.composerAdvanced && (
               <>
-                <FormatButton label="קו תחתון" onClick={() => format("underline")}>
+                <FormatButton label={t("chat.fmt.underline")} onClick={() => format("underline")}>
                   <Underline className="h-4 w-4" />
                 </FormatButton>
-                <FormatButton label="קו חוצה" onClick={() => format("strikeThrough")}>
+                <FormatButton label={t("chat.fmt.strike")} onClick={() => format("strikeThrough")}>
                   <Strikethrough className="h-4 w-4" />
                 </FormatButton>
               </>
             )}
-            <FormatButton label="רשימה" onClick={() => format("insertUnorderedList")}>
+            <FormatButton label={t("chat.fmt.list")} onClick={() => format("insertUnorderedList")}>
               <List className="h-4 w-4" />
             </FormatButton>
-            <FormatButton label="קישור" onClick={addLink}>
+            <FormatButton label={t("chat.fmt.link")} onClick={addLink}>
               <Link2 className="h-4 w-4" />
             </FormatButton>
-            <FormatButton label="צבע" onClick={() => setPaletteOpen((v) => !v)}>
+            <FormatButton label={t("chat.fmt.color")} onClick={() => setPaletteOpen((v) => !v)}>
               <Palette className="h-4 w-4" />
             </FormatButton>
             {prefs.composerAdvanced && (
               <>
-                <FormatButton label="נקה עיצוב" onClick={() => format("removeFormat")}>
+                <FormatButton label={t("chat.fmt.clear")} onClick={() => format("removeFormat")}>
                   <Eraser className="h-4 w-4" />
                 </FormatButton>
-                <FormatButton label="הוסף חתימה" onClick={insertSignature}>
+                <FormatButton label={t("chat.fmt.signature")} onClick={insertSignature}>
                   <PenLine className="h-4 w-4" />
                 </FormatButton>
               </>
             )}
             <div className="flex-1" />
             <FormatButton
-              label="מצב מתקדם"
+              label={t("chat.fmt.advanced")}
               onClick={() => update({ composerAdvanced: !prefs.composerAdvanced })}
             >
               <Sliders
@@ -1583,14 +2060,14 @@ export function ChatScreen({
           </div>
           {paletteOpen && (
             <div className="flex flex-wrap items-center gap-1 pb-1">
-              <span className="text-[10px]" style={{ color: "var(--muted)" }}>
-                טקסט
+              <span className="text-[0.625rem]" style={{ color: "var(--muted)" }}>
+                {t("chat.palette.text")}
               </span>
               {TEXT_COLORS.map((c) => (
                 <Swatch key={`t${c}`} color={c} onClick={() => colorize("foreColor", c)} />
               ))}
-              <span className="ms-1 text-[10px]" style={{ color: "var(--muted)" }}>
-                הדגשה
+              <span className="ms-1 text-[0.625rem]" style={{ color: "var(--muted)" }}>
+                {t("chat.palette.hilite")}
               </span>
               {HILITE_COLORS.map((c) => (
                 <Swatch key={`h${c}`} color={c} onClick={() => colorize("hiliteColor", c)} />
@@ -1602,12 +2079,21 @@ export function ChatScreen({
               ref={editorRef}
               contentEditable
               role="textbox"
-              aria-label="הודעה"
+              aria-label={t("chat.message")}
               dir="auto"
-              data-placeholder="הודעה"
+              data-placeholder={t("chat.message")}
               onInput={(e) => {
                 setComposerEmpty((e.currentTarget.innerText ?? "").trim().length === 0);
                 scheduleDraftSave();
+              }}
+              onPaste={(e) => {
+                // Defensive: recompute after the pasted content lands so Send
+                // enables immediately (don't rely on a follow-up keystroke).
+                const el = e.currentTarget;
+                requestAnimationFrame(() => {
+                  setComposerEmpty((el.innerText ?? "").trim().length === 0);
+                  scheduleDraftSave();
+                });
               }}
               onKeyDown={(e) => {
                 // Enter sends (when the "Enter to send" preference is on);
@@ -1625,7 +2111,7 @@ export function ChatScreen({
             <button
               onClick={() => fileInputRef.current?.click()}
               className="mb-2 shrink-0"
-              aria-label="צירוף קובץ"
+              aria-label={t("chat.attachFile")}
             >
               <Paperclip className="h-5 w-5" style={{ color: "var(--muted)" }} />
             </button>
@@ -1639,7 +2125,7 @@ export function ChatScreen({
           disabled={composerEmpty && files.length === 0}
           className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white disabled:opacity-50"
           style={{ background: "var(--accent)" }}
-          aria-label="שליחה"
+          aria-label={t("common.send")}
         >
           <Send className="h-5 w-5" />
         </button>
@@ -1675,10 +2161,11 @@ function FormatButton({
 
 // A composer color swatch — mousedown-prevented so it keeps the editor selection.
 function Swatch({ color, onClick }: { color: string; onClick: () => void }) {
+  const t = useT();
   return (
     <button
       type="button"
-      aria-label={`צבע ${color}`}
+      aria-label={t("chat.swatch", { color })}
       title={color}
       onMouseDown={(e) => e.preventDefault()}
       onClick={onClick}
@@ -1703,12 +2190,12 @@ function GroupAvatar() {
 
 // "4 משתתפים · דנה, יוסי, מיכל +1" — a compact roster for the chat header.
 // The count includes you (you're in the group); `parts` lists only the others.
-function participantSummary(parts: AddressDTO[]): string {
+function participantSummary(parts: AddressDTO[], t: TFunction): string {
   if (parts.length === 0) return "";
   const names = parts.map((p) => firstName(displayNameFor(p.name, p.address ?? "")));
   const shown = names.slice(0, 3).join(", ");
   const extra = names.length > 3 ? ` +${names.length - 3}` : "";
-  return `${parts.length + 1} משתתפים · ${shown}${extra}`;
+  return `${t("chat.participants", { count: parts.length + 1 })} · ${shown}${extra}`;
 }
 
 function firstName(name: string): string {
@@ -1732,6 +2219,8 @@ function RecipientBar({
   onRemove,
   onAdd,
   onReset,
+  hiddenFrom,
+  onExpose,
 }: {
   recipients: AddressDTO[];
   dirty: boolean;
@@ -1740,7 +2229,19 @@ function RecipientBar({
   onRemove: (addr: string) => void;
   onAdd: () => void;
   onReset: () => void;
+  // People who can't see you (you're a blind copy) and aren't yet in the audience —
+  // rendered as orange opt-in chips. Tapping one reveals you to that person only.
+  hiddenFrom?: AddressDTO[];
+  onExpose?: (address: string, name: string | null) => void;
 }) {
+  const t = useT();
+  // The blind-copy opt-ins: hiddenFrom minus anyone you've already added back in.
+  const exposeTargets = (hiddenFrom ?? []).filter(
+    (h) =>
+      !recipients.some(
+        (r) => (r.address ?? "").trim().toLowerCase() === (h.address ?? "").trim().toLowerCase(),
+      ),
+  );
   // The bar's job is letting you DROP recipients, not browse the full roster —
   // that lives in the group profile (tap the header). So we cap the chips to
   // about two lines and fold the rest into a "+N" pill; tapping it expands into
@@ -1767,25 +2268,25 @@ function RecipientBar({
         ...(expanded ? { maxHeight: "8.5rem", overflowY: "auto" } : {}),
       }}
     >
-      <span className="text-[11px] font-medium" style={{ color: "var(--muted)" }}>
-        אל:
+      <span className="text-[0.6875rem] font-medium" style={{ color: "var(--muted)" }}>
+        {t("chat.to")}
       </span>
       {recipients.length === 0 && (
-        <span className="text-[11px]" style={{ color: "#dc2626" }}>
-          הוסף לפחות נמען אחד
+        <span className="text-[0.6875rem]" style={{ color: "#dc2626" }}>
+          {t("chat.addAtLeastOne")}
         </span>
       )}
       {visible.map((r, i) => (
         <span
           key={r.address ?? i}
-          className="flex items-center gap-1 rounded-full px-2 py-0.5 text-[12px]"
+          className="flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.75rem]"
           style={{ background: "var(--chat-header)" }}
           dir="auto"
         >
           <ContactTooltip email={r.address} name={r.name}>
             {firstName(displayNameFor(r.name, r.address ?? ""))}
           </ContactTooltip>
-          <button onClick={() => onRemove(r.address ?? "")} aria-label="הסר נמען">
+          <button onClick={() => onRemove(r.address ?? "")} aria-label={t("chat.removeRecipient")}>
             <X className="h-3 w-3" style={{ color: "var(--muted)" }} />
           </button>
         </span>
@@ -1794,9 +2295,9 @@ function RecipientBar({
         <button
           onClick={() => setExpanded(true)}
           dir="ltr"
-          className="rounded-full px-2 py-0.5 text-[12px] font-medium"
+          className="rounded-full px-2 py-0.5 text-[0.75rem] font-medium"
           style={{ background: "var(--chat-header)", color: "var(--accent)" }}
-          aria-label={`הצג עוד ${hidden} נמענים`}
+          aria-label={t("chat.showMoreRecipients", { count: hidden })}
         >
           +{hidden}
         </button>
@@ -1804,47 +2305,110 @@ function RecipientBar({
       {expanded && recipients.length > MAX_COLLAPSED + 1 && (
         <button
           onClick={() => setExpanded(false)}
-          className="text-[11px] underline"
+          className="text-[0.6875rem] underline"
           style={{ color: "var(--muted)" }}
         >
-          הצג פחות
+          {t("chat.showFewer")}
         </button>
+      )}
+      {exposeTargets.length > 0 && onExpose && (
+        <ExposeChips targets={exposeTargets} onExpose={onExpose} />
       )}
       <button
         onClick={onAdd}
-        className="flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[12px] font-medium"
+        className="flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[0.75rem] font-medium"
         style={{ color: "var(--accent)" }}
       >
-        <UserPlus className="h-3.5 w-3.5" /> צרף
+        <UserPlus className="h-3.5 w-3.5" /> {t("chat.attach")}
       </button>
       {isWhisper && (
         <span
-          className="flex items-center gap-0.5 text-[11px] font-medium"
+          className="flex items-center gap-0.5 text-[0.6875rem] font-medium"
           style={{ color: "var(--accent)" }}
-          title="נשלח לחלק מהמשתתפים בלבד"
+          title={t("chat.privateHint")}
         >
-          <Lock className="h-3 w-3" /> פרטי
+          <Lock className="h-3 w-3" /> {t("chat.private")}
         </span>
       )}
       {includeHistory && (
         <span
-          className="text-[11px]"
+          className="text-[0.6875rem]"
           style={{ color: "var(--muted)" }}
-          title="הנמענים החדשים יקבלו את היסטוריית השיחה"
+          title={t("chat.historyHint")}
         >
-          ↻ ההיסטוריה תצורף
+          {t("chat.historyWillAttach")}
         </span>
       )}
       {dirty && (
         <button
           onClick={onReset}
-          className="text-[11px] underline"
+          className="text-[0.6875rem] underline"
           style={{ color: "var(--muted)" }}
         >
-          אפס
+          {t("chat.reset")}
         </button>
       )}
     </div>
+  );
+}
+
+// Orange opt-in chips for a blind-copy chat: the people who can't see you yet.
+// Many collapse into one amber "N can't see you" pill (so the bar never floods);
+// tapping it expands the roster. Each chip is a deliberate reveal — tap = step out
+// of the shadows toward THAT person only, never a default. (Dashed border = not yet
+// included; tapping graduates them into a normal, removable recipient chip.)
+function ExposeChips({
+  targets,
+  onExpose,
+}: {
+  targets: AddressDTO[];
+  onExpose: (address: string, name: string | null) => void;
+}) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const MAX = 4;
+  const collapsed = targets.length > MAX + 1 && !open;
+  if (collapsed) {
+    return (
+      <button
+        onClick={() => setOpen(true)}
+        className="flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.75rem] font-medium active:scale-95"
+        style={{ background: "#fef3c7", color: "#92400e" }}
+        title={t("chat.exposeSummary", { count: targets.length })}
+        aria-label={t("chat.exposeSummary", { count: targets.length })}
+      >
+        <EyeOff className="h-3.5 w-3.5" /> {targets.length}
+      </button>
+    );
+  }
+  return (
+    <>
+      {targets.map((h, i) => {
+        const name = displayNameFor(h.name, h.address ?? "");
+        return (
+          <button
+            key={h.address ?? i}
+            onClick={() => onExpose(h.address ?? "", h.name ?? null)}
+            className="flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.75rem] font-medium active:scale-95"
+            style={{ color: "#92400e", background: "transparent", border: "1px dashed #f59e0b" }}
+            title={t("chat.exposeOne", { name })}
+            aria-label={t("chat.exposeOne", { name })}
+            dir="auto"
+          >
+            <Eye className="h-3 w-3" /> {firstName(name)}
+          </button>
+        );
+      })}
+      {open && (
+        <button
+          onClick={() => setOpen(false)}
+          className="text-[0.6875rem] underline"
+          style={{ color: "var(--muted)" }}
+        >
+          {t("chat.showFewer")}
+        </button>
+      )}
+    </>
   );
 }
 
@@ -1869,16 +2433,31 @@ function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+// Dedup previews across bubbles AND re-mounts: a link-heavy thread (or the same
+// URL repeated) would otherwise fire one request per bubble. The in-flight promise
+// is shared, so concurrent mounts of the same URL ride a single fetch.
+const linkPreviewCache = new Map<string, Promise<LinkPreviewDTO | null>>();
+function loadLinkPreview(url: string): Promise<LinkPreviewDTO | null> {
+  let p = linkPreviewCache.get(url);
+  if (!p) {
+    p = api
+      .linkPreview(url)
+      .then((r) => r.preview)
+      .catch(() => null);
+    linkPreviewCache.set(url, p);
+  }
+  return p;
+}
+
 // A shared link unfurled into a card (title / description / image), fetched
 // lazily through our server-side preview endpoint.
 function LinkPreview({ url }: { url: string }) {
   const [preview, setPreview] = useState<LinkPreviewDTO | null>(null);
   useEffect(() => {
     let alive = true;
-    api
-      .linkPreview(url)
-      .then((r) => alive && setPreview(r.preview))
-      .catch(() => {});
+    loadLinkPreview(url).then((p) => {
+      if (alive) setPreview(p);
+    });
     return () => {
       alive = false;
     };
@@ -1904,18 +2483,18 @@ function LinkPreview({ url }: { url: string }) {
       )}
       <div className="px-2.5 py-1.5">
         {preview.siteName && (
-          <div className="text-[10px] uppercase tracking-wide" style={{ color: "var(--muted)" }}>
+          <div className="text-[0.625rem] uppercase tracking-wide" style={{ color: "var(--muted)" }}>
             {preview.siteName}
           </div>
         )}
         {preview.title && (
-          <div className="line-clamp-2 text-[13px] font-semibold" dir="auto">
+          <div className="line-clamp-2 text-[0.8125rem] font-semibold" dir="auto">
             {preview.title}
           </div>
         )}
         {preview.description && (
           <div
-            className="mt-0.5 line-clamp-2 text-[12px]"
+            className="mt-0.5 line-clamp-2 text-[0.75rem]"
             style={{ color: "var(--muted)" }}
             dir="auto"
           >
@@ -1941,6 +2520,7 @@ function AudioPlayer({ att }: { att: AttachmentDTO }) {
 
 // A downloadable attachment, served from the cache by the parts endpoint.
 function AttachmentChip({ att }: { att: AttachmentDTO }) {
+  const t = useT();
   return (
     <a
       href={att.url}
@@ -1951,11 +2531,11 @@ function AttachmentChip({ att }: { att: AttachmentDTO }) {
     >
       <FileIcon className="h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
       <div className="min-w-0 flex-1">
-        <div className="truncate text-[12px] font-medium" dir="auto">
-          {att.filename || "קובץ מצורף"}
+        <div className="truncate text-[0.75rem] font-medium" dir="auto">
+          {att.filename || t("chat.attachment")}
         </div>
         {att.size > 0 && (
-          <div className="text-[10px]" style={{ color: "var(--muted)" }}>
+          <div className="text-[0.625rem]" style={{ color: "var(--muted)" }}>
             {formatSize(att.size)}
           </div>
         )}
@@ -1967,6 +2547,7 @@ function AttachmentChip({ att }: { att: AttachmentDTO }) {
 
 // A package-tracking card lifted out of a shipping email — one tap to track.
 function TrackingCard({ t }: { t: TrackingDTO }) {
+  const tr = useT();
   return (
     <a
       href={t.url}
@@ -1977,8 +2558,8 @@ function TrackingCard({ t }: { t: TrackingDTO }) {
     >
       <Package className="h-5 w-5 shrink-0" style={{ color: "var(--accent)" }} />
       <div className="min-w-0 flex-1">
-        <div className="text-[13px] font-semibold">עקוב אחר החבילה</div>
-        <div className="truncate text-[11px]" style={{ color: "var(--muted)" }} dir="ltr">
+        <div className="text-[0.8125rem] font-semibold">{tr("chat.tracking")}</div>
+        <div className="truncate text-[0.6875rem]" style={{ color: "var(--muted)" }} dir="ltr">
           {t.carrier} · {t.number}
         </div>
       </div>
@@ -1990,7 +2571,7 @@ function TrackingCard({ t }: { t: TrackingDTO }) {
 function ReceiptChip({ amount }: { amount: string }) {
   return (
     <div
-      className="my-1 inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[13px] font-semibold"
+      className="my-1 inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[0.8125rem] font-semibold"
       style={{ border: "1px solid var(--border)", background: "var(--chat-panel)" }}
     >
       <Receipt className="h-4 w-4" style={{ color: "var(--accent)" }} />
@@ -2002,6 +2583,7 @@ function ReceiptChip({ amount }: { amount: string }) {
 // A detected one-time code, surfaced as a big tap-to-copy chip — the email
 // equivalent of a bot handing you your login code.
 function OtpChip({ code }: { code: string }) {
+  const t = useT();
   const [copied, setCopied] = useState(false);
   async function copy() {
     try {
@@ -2020,8 +2602,8 @@ function OtpChip({ code }: { code: string }) {
     >
       <span className="text-base font-bold tabular-nums tracking-[0.2em]">{code}</span>
       {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-      <span className="text-[11px] font-medium opacity-90">
-        {copied ? "הועתק" : "העתק קוד"}
+      <span className="text-[0.6875rem] font-medium opacity-90">
+        {copied ? t("chat.otp.copied") : t("chat.otp.copy")}
       </span>
     </button>
   );
@@ -2031,15 +2613,16 @@ function OtpChip({ code }: { code: string }) {
 // machinery (iMIP) dressed as a familiar interactive message.
 function fmtEventWhen(cal: CalendarEventDTO): string {
   if (cal.start == null) return "";
+  const loc = intlLocale();
   const start = new Date(cal.start);
-  const date = start.toLocaleDateString("he-IL", {
+  const date = start.toLocaleDateString(loc, {
     weekday: "short",
     day: "numeric",
     month: "short",
   });
   if (cal.allDay) return date;
   const t = (ms: number) =>
-    new Date(ms).toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" });
+    new Date(ms).toLocaleTimeString(loc, { hour: "2-digit", minute: "2-digit" });
   return cal.end != null ? `${date} · ${t(cal.start)}–${t(cal.end)}` : `${date} · ${t(cal.start)}`;
 }
 
@@ -2057,7 +2640,7 @@ function RsvpButton({
   return (
     <button
       onClick={onClick}
-      className="flex-1 rounded-md py-1 text-[12px] font-semibold"
+      className="flex-1 rounded-md py-1 text-[0.75rem] font-semibold"
       style={active ? { background: color, color: "#fff" } : { border: `1px solid ${color}`, color }}
     >
       {label}
@@ -2074,6 +2657,7 @@ function RsvpCard({
   rsvpStatus: string | null;
   onRsvp: (status: "accepted" | "declined" | "tentative") => void;
 }) {
+  const t = useT();
   const when = fmtEventWhen(cal);
   return (
     <div
@@ -2085,15 +2669,15 @@ function RsvpCard({
         style={{ background: "var(--chat-header)" }}
       >
         <Calendar className="h-4 w-4" style={{ color: "var(--accent)" }} />
-        <span className="text-[12px] font-semibold">הזמנה לפגישה</span>
+        <span className="text-[0.75rem] font-semibold">{t("chat.invite")}</span>
       </div>
       <div className="px-2.5 py-2">
-        <div className="text-[14px] font-bold" dir="auto">
-          {cal.summary || "(ללא נושא)"}
+        <div className="text-[0.875rem] font-bold" dir="auto">
+          {cal.summary || t("common.noSubject")}
         </div>
         {when && (
           <div
-            className="mt-1 flex items-center gap-1 text-[12px]"
+            className="mt-1 flex items-center gap-1 text-[0.75rem]"
             style={{ color: "var(--muted)" }}
           >
             <Clock className="h-3.5 w-3.5 shrink-0" />
@@ -2102,7 +2686,7 @@ function RsvpCard({
         )}
         {cal.location && (
           <div
-            className="mt-0.5 flex items-center gap-1 text-[12px]"
+            className="mt-0.5 flex items-center gap-1 text-[0.75rem]"
             style={{ color: "var(--muted)" }}
             dir="auto"
           >
@@ -2113,19 +2697,19 @@ function RsvpCard({
         {cal.canRespond && (
           <div className="mt-2 flex gap-1.5">
             <RsvpButton
-              label="אישור"
+              label={t("chat.rsvp.accept")}
               color="#16a34a"
               active={rsvpStatus === "ACCEPTED"}
               onClick={() => onRsvp("accepted")}
             />
             <RsvpButton
-              label="אולי"
+              label={t("chat.rsvp.maybe")}
               color="#d97706"
               active={rsvpStatus === "TENTATIVE"}
               onClick={() => onRsvp("tentative")}
             />
             <RsvpButton
-              label="דחייה"
+              label={t("chat.rsvp.decline")}
               color="#dc2626"
               active={rsvpStatus === "DECLINED"}
               onClick={() => onRsvp("declined")}
@@ -2141,10 +2725,12 @@ function RsvpCard({
 // gentle two-line shimmer instead of a bare "…", so the bubble feels alive and
 // hints that text is on its way.
 function BodySkeleton() {
+  const t = useT();
   return (
-    <div className="my-0.5 flex flex-col gap-1.5" role="status" aria-label="טוען תוכן…">
-      <span className="skeleton-line h-2.5 w-36 max-w-full" />
-      <span className="skeleton-line h-2.5 w-24 max-w-full" />
+    <div className="my-0.5 flex flex-col gap-1.5" role="status" aria-label={t("chat.loadingContent")}>
+      <span className="skeleton-line h-2.5 w-44 max-w-full" />
+      <span className="skeleton-line h-2.5 w-52 max-w-full" />
+      <span className="skeleton-line h-2.5 w-28 max-w-full" />
     </div>
   );
 }
@@ -2154,13 +2740,65 @@ function SystemBubble({ text }: { text: string }) {
   return (
     <div className="my-2 flex justify-center">
       <span
-        className="max-w-[88%] truncate rounded-lg px-3 py-1 text-[11px] shadow-sm"
+        className="max-w-[88%] truncate rounded-lg px-3 py-1 text-[0.6875rem] shadow-sm"
         style={{ background: "var(--chat-panel)", color: "var(--muted)" }}
         dir="auto"
         title={text}
       >
         {text}
       </span>
+    </div>
+  );
+}
+
+// In-thread service card for a blind-copy conversation: it names the fact (you're
+// here invisibly), how many can't see you, and offers the one real choice. The
+// active option is filled so the current stance is always obvious. "Join visibly"
+// is a one-way door — once you've spoken where someone can see it, they know.
+function HiddenInThreadCard({
+  count,
+  exposing,
+  onJoin,
+  onStayHidden,
+}: {
+  count: number;
+  exposing: boolean;
+  onJoin: () => void;
+  onStayHidden: () => void;
+}) {
+  const t = useT();
+  const active = { background: "var(--accent)", color: "#fff" };
+  const idle = { background: "var(--chat-bg)", color: "var(--muted)", border: "1px solid var(--border)" };
+  return (
+    <div className="my-3 flex justify-center px-3">
+      <div
+        className="w-full max-w-[92%] rounded-xl px-3.5 py-3 text-[0.75rem] shadow-sm"
+        style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
+      >
+        <div className="mb-1 flex items-center gap-1.5 font-semibold" style={{ color: "var(--accent)" }}>
+          <EyeOff className="h-4 w-4 shrink-0" />
+          {t("chat.hiddenCardTitle")}
+        </div>
+        <p className="mb-2.5 leading-relaxed" style={{ color: "var(--muted)" }} dir="auto">
+          {t("chat.hiddenCardBody", { count })}
+        </p>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={onJoin}
+            className="flex items-center gap-1.5 rounded-full px-3 py-1.5 font-semibold active:scale-95"
+            style={exposing ? active : idle}
+          >
+            <Eye className="h-3.5 w-3.5" /> {t("chat.joinVisibly")}
+          </button>
+          <button
+            onClick={onStayHidden}
+            className="flex items-center gap-1.5 rounded-full px-3 py-1.5 font-semibold active:scale-95"
+            style={!exposing ? active : idle}
+          >
+            <EyeOff className="h-3.5 w-3.5" /> {t("chat.stayHidden")}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -2172,37 +2810,41 @@ function SystemBubble({ text }: { text: string }) {
 // this one message simply went to a subset of the cast.
 function ExcludedRecipientsChip({
   out,
+  message,
   excluded,
   received,
   nameOf,
 }: {
   out: boolean;
+  message: MessageDTO;
   excluded: string[];
   received: string[];
   nameOf: (addr: string) => string;
 }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const label =
     excluded.length === 1
-      ? `לא נשלח אל ${firstName(nameOf(excluded[0]))}`
-      : `לא נשלח אל ${excluded.length} משתתפים`;
+      ? t("chat.notSentToOne", { name: firstName(nameOf(excluded[0])) })
+      : t("chat.notSentToMany", { count: excluded.length });
   return (
     <div className={`mt-0.5 flex ${out ? "justify-end" : "justify-start"}`}>
       <button
         onClick={() => setOpen(true)}
-        className="flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] active:scale-95"
+        className="flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.65625rem] active:scale-95"
         style={{
           background: "var(--chat-panel)",
           color: "var(--muted)",
           border: "1px solid var(--border)",
         }}
-        title="נשלח לחלק מהמשתתפים בלבד — הצג פירוט"
+        title={t("chat.partialHint")}
       >
         <EyeOff className="h-3 w-3" />
         <span dir="auto">{label}</span>
       </button>
       {open && (
         <MessageRecipientsSheet
+          message={message}
           received={received}
           excluded={excluded}
           nameOf={nameOf}
@@ -2213,75 +2855,130 @@ function ExcludedRecipientsChip({
   );
 }
 
-// Who could actually see one message vs who was left off it — the honest detail
-// behind a partial-send chip, surfaced on demand so the timeline stays clean.
-// Pure reflection of the message's To/Cc; no fabricated membership. Excluded
-// people are shown dimmed with an eye-off badge (left off — not removed), and a
-// footnote spells that out so the chat never implies email has a "leave" event.
+// Who could actually see one message vs who was left off it — surfaced on demand
+// so the timeline stays clean. A floating card over a frosted-glass backdrop: the
+// conversation behind is blurred and inert, while the triggering message and this
+// card stay sharp above it. Tap the backdrop, the ✕, or device Back to dismiss;
+// the list scrolls if it outgrows the card.
 function MessageRecipientsSheet({
+  message,
   received,
   excluded,
   nameOf,
   onClose,
 }: {
+  message: MessageDTO;
   received: string[];
   excluded: string[];
   nameOf: (addr: string) => string;
   onClose: () => void;
 }) {
+  const t = useT();
+  useOnEscape(onClose);
+  useBackClose(onClose);
   const total = received.length + excluded.length;
-  return (
-    <BottomSheet onClose={onClose} title="נמעני ההודעה">
-      <div dir="rtl" className="px-4 pb-3">
-        <p className="-mt-0.5 mb-3 text-[12.5px]" style={{ color: "var(--muted)" }}>
-          נשלחה אל <b style={{ color: "var(--fg)" }}>{received.length}</b> מתוך {total} משתתפים
-        </p>
-
-        {received.length > 0 && (
-          <section className="mb-4">
-            <RecipientSectionPill
-              icon={<Check className="h-3.5 w-3.5" />}
-              label="קיבלו"
-              count={received.length}
-              tint="rgba(34,197,94,0.14)"
-              color="#15803d"
-            />
-            <ul className="mt-1.5">
-              {received.map((a) => (
-                <RecipientRow key={a} addr={a} name={nameOf(a)} />
-              ))}
-            </ul>
-          </section>
-        )}
-
-        {excluded.length > 0 && (
-          <section>
-            <RecipientSectionPill
-              icon={<EyeOff className="h-3.5 w-3.5" />}
-              label="לא נכללו בהודעה זו"
-              count={excluded.length}
-              tint="var(--chat-bg)"
-              color="var(--muted)"
-            />
-            <ul className="mt-1.5">
-              {excluded.map((a) => (
-                <RecipientRow key={a} addr={a} name={nameOf(a)} dim />
-              ))}
-            </ul>
-          </section>
-        )}
-
+  const out = message.direction === "out";
+  const previewRaw = (message.bodyText?.trim() || message.snippet || "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const preview = previewRaw.length > 200 ? `${previewRaw.slice(0, 200)}…` : previewRaw;
+  if (typeof document === "undefined") return null;
+  // Portal to <body>: the message wrapper carries a persisted `transform` (the
+  // `bubble-enter` animation uses fill-mode `both`), which would otherwise trap a
+  // `position: fixed` overlay inside that one bubble instead of the viewport.
+  return createPortal(
+    <div
+      className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-2 p-4"
+      style={{
+        background: "rgba(0,0,0,0.35)",
+        backdropFilter: "blur(7px)",
+        WebkitBackdropFilter: "blur(7px)",
+      }}
+      onClick={onClose}
+    >
+      {/* The message that opened this — kept sharp above the blur, so it's clear
+          exactly which send these recipients belong to. */}
+      <div className={`flex w-full max-w-md ${out ? "justify-end" : "justify-start"}`}>
         <div
-          className="mt-4 flex items-start gap-2 rounded-xl px-3 py-2.5 text-[12px] leading-relaxed"
-          style={{ background: "var(--chat-bg)", color: "var(--muted)" }}
+          className="max-w-[82%] rounded-2xl px-3 py-2 text-sm shadow-lg"
+          style={{
+            background: out ? "var(--bubble-out)" : "var(--bubble-in)",
+            color: "var(--fg)",
+            borderTopLeftRadius: out ? 4 : undefined,
+            borderTopRightRadius: out ? undefined : 4,
+          }}
+          dir="auto"
+          onClick={(e) => e.stopPropagation()}
         >
-          <Info className="mt-0.5 h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
-          <span dir="auto">
-            שליחה אל חלק מהמשתתפים — לא הסרה מהקבוצה. מי שלא נכלל יקבל את ההודעות הבאות כרגיל.
-          </span>
+          {preview || t("chat.noTextContent")}
         </div>
       </div>
-    </BottomSheet>
+
+      {/* The floating recipients card. */}
+      <div
+        className="flex w-full max-w-md flex-col overflow-hidden rounded-2xl shadow-2xl"
+        style={{ background: "var(--chat-panel)", maxHeight: "70vh" }}
+        onClick={(e) => e.stopPropagation()}
+        dir="rtl"
+      >
+        <div
+          className="flex shrink-0 items-center justify-between px-4 py-3"
+          style={{ borderBottom: "1px solid var(--border)" }}
+        >
+          <div className="min-w-0">
+            <div className="text-base font-bold">{t("chat.recipientsTitle")}</div>
+            <div className="text-[0.75rem]" style={{ color: "var(--muted)" }}>
+              {t("chat.sentToOf", { received: received.length, total })}
+            </div>
+          </div>
+          <button
+            onClick={onClose}
+            aria-label={t("common.close")}
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full active:bg-black/10"
+            style={{ color: "var(--muted)" }}
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        <div className="overflow-y-auto px-4 py-3">
+          {received.length > 0 && (
+            <section className="mb-4">
+              <RecipientSectionPill
+                icon={<Check className="h-3.5 w-3.5" />}
+                label={t("chat.received")}
+                count={received.length}
+                tint="rgba(34,197,94,0.14)"
+                color="#15803d"
+              />
+              <ul className="mt-1.5">
+                {received.map((a) => (
+                  <RecipientRow key={a} addr={a} name={nameOf(a)} />
+                ))}
+              </ul>
+            </section>
+          )}
+
+          {excluded.length > 0 && (
+            <section>
+              <RecipientSectionPill
+                icon={<EyeOff className="h-3.5 w-3.5" />}
+                label={t("chat.notIncluded")}
+                count={excluded.length}
+                tint="var(--chat-bg)"
+                color="var(--muted)"
+              />
+              <ul className="mt-1.5">
+                {excluded.map((a) => (
+                  <RecipientRow key={a} addr={a} name={nameOf(a)} dim />
+                ))}
+              </ul>
+            </section>
+          )}
+        </div>
+      </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -2301,7 +2998,7 @@ function RecipientSectionPill({
 }) {
   return (
     <span
-      className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[12px] font-semibold"
+      className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[0.75rem] font-semibold"
       style={{ background: tint, color }}
     >
       {icon}
@@ -2351,6 +3048,7 @@ function DetailsOverlay({
   accountEmail,
   contact,
   onRename,
+  onDelete,
   onClose,
 }: {
   subject: string | null;
@@ -2360,6 +3058,7 @@ function DetailsOverlay({
   accountEmail: string;
   contact?: ContactDTO | null;
   onRename?: (name: string | null) => void;
+  onDelete?: () => void;
   onClose: () => void;
 }) {
   const { t } = usePrefs();
@@ -2382,8 +3081,8 @@ function DetailsOverlay({
           className="sticky top-0 flex items-center justify-between px-4 py-3"
           style={{ background: "var(--chat-header)", borderBottom: "1px solid var(--border)" }}
         >
-          <span className="font-semibold">{isGroup ? "פרטי הקבוצה" : "פרטי השיחה"}</span>
-          <button onClick={onClose} aria-label="סגירה">
+          <span className="font-semibold">{isGroup ? t("chat.groupDetailsTitle") : t("chat.detailsTitle")}</span>
+          <button onClick={onClose} aria-label={t("common.close")}>
             <X className="h-5 w-5" />
           </button>
         </div>
@@ -2410,7 +3109,7 @@ function DetailsOverlay({
                 {contact.customName || contact.name}
               </div>
               {contact.customName && (
-                <div className="text-[12px]" style={{ color: "var(--muted)" }} dir="auto">
+                <div className="text-[0.75rem]" style={{ color: "var(--muted)" }} dir="auto">
                   {t("rename.original")}: {contact.name}
                 </div>
               )}
@@ -2419,17 +3118,17 @@ function DetailsOverlay({
           )}
 
           <div className="text-xs" style={{ color: "var(--muted)" }}>
-            נושא
+            {t("chat.subject")}
           </div>
           <div className="mb-4 text-sm font-medium" dir="auto">
-            {subject?.trim() || "(ללא נושא)"}
+            {subject?.trim() || t("common.noSubject")}
           </div>
 
           <div className="mb-1 text-xs" style={{ color: "var(--muted)" }}>
-            {participants.length + 1} משתתפים
+            {t("chat.participants", { count: participants.length + 1 })}
           </div>
           <ul>
-            <PersonRow name="אתה" email={accountEmail} />
+            <PersonRow name={t("chat.you")} email={accountEmail} />
             {participants.map((p, i) => (
               <PersonRow
                 key={p.address ?? i}
@@ -2440,6 +3139,17 @@ function DetailsOverlay({
           </ul>
 
           {lastMessage && <RecipientsSection message={lastMessage} />}
+
+          {onDelete && (
+            <button
+              onClick={onDelete}
+              className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-semibold active:scale-[0.99]"
+              style={{ color: "#dc2626", border: "1px solid var(--border)", background: "var(--chat-bg)" }}
+            >
+              <Trash2 className="h-4 w-4" />
+              {t("delete.topicTitle")}
+            </button>
+          )}
         </div>
       </div>
 
@@ -2495,15 +3205,16 @@ function AddressList({ addrs }: { addrs: AddressDTO[] }) {
 }
 
 function RecipientsSection({ message }: { message: MessageDTO }) {
+  const t = useT();
   if (message.to.length === 0 && message.cc.length === 0) return null;
   return (
     <div className="mt-4 text-xs" style={{ color: "var(--muted)" }}>
-      <div className="mb-1 font-semibold">נמעני ההודעה האחרונה</div>
+      <div className="mb-1 font-semibold">{t("chat.lastRecipients")}</div>
       {message.to.length > 0 && (
-        <div dir="auto">אל: <AddressList addrs={message.to} /></div>
+        <div dir="auto">{t("chat.to")} <AddressList addrs={message.to} /></div>
       )}
       {message.cc.length > 0 && (
-        <div dir="auto">עותק: <AddressList addrs={message.cc} /></div>
+        <div dir="auto">{t("chat.cc")} <AddressList addrs={message.cc} /></div>
       )}
     </div>
   );
@@ -2522,7 +3233,7 @@ function EmailChip({
   return (
     <button
       onClick={onClick}
-      className="flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-opacity hover:opacity-80"
+      className="flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium transition-opacity hover:opacity-80"
       style={{ background: "rgba(0,0,0,0.06)", color: "var(--muted)" }}
     >
       {icon}
@@ -2540,13 +3251,14 @@ function ViewToggle({
   view: "paper" | "reader";
   onChange: (v: "paper" | "reader") => void;
 }) {
+  const t = useT();
   const seg = (v: "paper" | "reader", label: string) => {
     const active = view === v;
     return (
       <button
         onClick={() => onChange(v)}
         aria-pressed={active}
-        className="px-2.5 py-0.5 text-[11px] font-medium transition-colors"
+        className="px-2.5 py-0.5 text-[0.6875rem] font-medium transition-colors"
         style={
           active
             ? { background: "var(--accent)", color: "var(--accent-text)" }
@@ -2562,10 +3274,10 @@ function ViewToggle({
       className="inline-flex overflow-hidden rounded-full"
       style={{ border: "1px solid var(--border)" }}
       role="group"
-      aria-label="תצוגת ההודעה"
+      aria-label={t("chat.viewToggle")}
     >
-      {seg("reader", "נקי")}
-      {seg("paper", "מקורי")}
+      {seg("reader", t("chat.viewClean"))}
+      {seg("paper", t("chat.viewOriginal"))}
     </div>
   );
 }
@@ -2592,6 +3304,7 @@ function EmailControls({
   showSource: boolean;
   onSource: () => void;
 }) {
+  const t = useT();
   return (
     <div className="flex flex-wrap items-center gap-1.5">
       {canReader && <ViewToggle view={view} onChange={onView} />}
@@ -2600,12 +3313,12 @@ function EmailControls({
           icon={
             imagesShown ? <EyeOff className="h-3 w-3" /> : <ImageIcon className="h-3 w-3" />
           }
-          label={imagesShown ? "הסתר תמונות" : "הצג תמונות"}
+          label={imagesShown ? t("chat.hideImages") : t("chat.showImages")}
           onClick={onToggleImages}
         />
       )}
       {showSource && (
-        <EmailChip icon={<Maximize2 className="h-3 w-3" />} label="הצג מקור" onClick={onSource} />
+        <EmailChip icon={<Maximize2 className="h-3 w-3" />} label={t("chat.showOriginal")} onClick={onSource} />
       )}
     </div>
   );
@@ -2705,7 +3418,7 @@ function HtmlBody({
       <div
         ref={ref}
         className={
-          className ?? `email-html text-[14px] leading-relaxed${paper ? " email-paper" : ""}`
+          className ?? `email-html text-[1rem] leading-relaxed${paper ? " email-paper" : ""}`
         }
         style={style}
         dir="auto"
@@ -2723,97 +3436,152 @@ function HtmlBody({
   );
 }
 
-// The trimmed quoted/forwarded history. When we could distil a clean glimpse of
-// what's inside (see previewQuote) we surface it as a Telegram-style reply card
-// — a visible hint that real content may live in here, with the gist already
-// stripped of From/Date/Subject boilerplate — that expands to the full quote on
-// tap. Otherwise (a bare signature, nothing readable) we fall back to the
-// unobtrusive "•••".
-function QuotedToggle({
+// One "referenced message" card — the shared visual for both a reply (pointing
+// at a bubble in this thread) and an embedded quote/forward (pointing at a
+// message from outside it). Accent bar + sender/label + a clamped snippet: the
+// Telegram reply-quote look. Clickable — to jump to the source, or to expand it
+// inline — with an optional trailing affordance (a chevron when it expands).
+function RefCard({
+  icon: Icon,
+  title,
+  subtitle,
+  snippet,
+  trailing,
+  onClick,
+  ariaLabel,
+}: {
+  icon: React.ComponentType<{ className?: string }>;
+  title: React.ReactNode;
+  // An emphasised middle line — the forwarded subject. Omitted for replies.
+  subtitle?: string | null;
+  snippet?: React.ReactNode;
+  trailing?: React.ReactNode;
+  onClick?: () => void;
+  ariaLabel?: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={
+        onClick
+          ? (e) => {
+              e.stopPropagation();
+              onClick();
+            }
+          : undefined
+      }
+      dir="auto"
+      aria-label={ariaLabel}
+      className="mb-1 flex w-full items-stretch gap-2 overflow-hidden rounded-md text-start transition-opacity active:opacity-80"
+      style={{ background: "rgba(0,0,0,0.05)" }}
+    >
+      <span className="w-[3px] shrink-0" style={{ background: "var(--accent)" }} />
+      <span className="min-w-0 flex-1 py-1">
+        <span
+          className="flex items-center gap-1 text-[0.6875rem] font-semibold"
+          style={{ color: "var(--accent)" }}
+        >
+          <Icon className="h-3 w-3 shrink-0" />
+          <span className="truncate">{title}</span>
+        </span>
+        {subtitle && (
+          <span className="mt-0.5 line-clamp-1 text-[0.75rem] font-medium opacity-90" dir="auto">
+            {subtitle}
+          </span>
+        )}
+        {snippet && (
+          <span className="mt-0.5 line-clamp-2 text-[0.75rem] opacity-70" dir="auto">
+            {snippet}
+          </span>
+        )}
+      </span>
+      {trailing && <span className="flex shrink-0 items-center pe-1.5">{trailing}</span>}
+    </button>
+  );
+}
+
+// The expanded full quoted/forwarded content (HTML or plain) — shared by the
+// prominent card and the quiet toggle.
+function QuotedFull({ content, isHtml }: { content: string; isHtml: boolean }) {
+  return isHtml ? (
+    <HtmlBody
+      html={content}
+      className="email-html mt-1 border-s-2 ps-2 text-[0.8125rem] opacity-70"
+      style={{ borderColor: "var(--border)" }}
+    />
+  ) : (
+    <div
+      className="mt-1 whitespace-pre-wrap break-words border-s-2 ps-2 text-[0.8125rem] opacity-70"
+      style={{ borderColor: "var(--border)" }}
+      dir="auto"
+    >
+      {content}
+    </div>
+  );
+}
+
+// The prominent "quoted source" card (above the body): who's quoted + a clean
+// gist, expanding to the full quote on tap. Same visual as the reply card — a
+// forward/quote is just "a reply whose source lives outside this conversation".
+function QuotedCard({
   content,
   isHtml,
   preview,
 }: {
   content: string;
   isHtml: boolean;
-  preview: QuotePreviewDTO | null;
+  preview: QuotePreviewDTO;
 }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
-
-  const full = open ? (
-    isHtml ? (
-      <HtmlBody
-        html={content}
-        className="email-html mt-1 border-r-2 pr-2 text-[13px] opacity-70"
-        style={{ borderColor: "var(--border)" }}
-      />
-    ) : (
-      <div
-        className="mt-1 whitespace-pre-wrap break-words border-r-2 pr-2 text-[13px] opacity-70"
-        style={{ borderColor: "var(--border)" }}
-        dir="auto"
-      >
-        {content}
-      </div>
-    )
-  ) : null;
-
-  // No clean glimpse — keep the subtle pill so a bare signature stays quiet.
-  if (!preview) {
-    return (
-      <div className="mt-1">
-        <button
-          onClick={() => setOpen((o) => !o)}
-          className="rounded px-1.5 text-[11px] font-semibold leading-none"
-          style={{ background: "rgba(0,0,0,0.08)", color: "var(--muted)" }}
-          aria-label={open ? "הסתר טקסט שצוטט" : "הצג טקסט שצוטט"}
-        >
-          {open ? "הסתר ציטוט" : "•••"}
-        </button>
-        {full}
-      </div>
-    );
-  }
-
   const isFwd = preview.kind === "forward";
-  const Icon = isFwd ? CornerUpRight : CornerUpLeft;
-  const label = preview.author || (isFwd ? "הודעה שהועברה" : "הודעה מצוטטת");
-
+  // "ציטוט מ-<name>" reads as a quote of a person, not a vague "forwarded
+  // message". Fall back to the generic label only when no author was recovered.
+  const title = preview.author
+    ? t("chat.quotedFrom", { name: preview.author })
+    : isFwd
+      ? t("chat.forwardedMessage")
+      : t("chat.quotedMessage");
   return (
-    <div className="mt-1">
-      <button
-        onClick={() => setOpen((o) => !o)}
-        dir="auto"
-        aria-expanded={open}
-        aria-label={open ? "הסתר את ההודעה המצוטטת" : "הצג את ההודעה המצוטטת"}
-        className="flex w-full items-stretch gap-2 overflow-hidden rounded-md text-right"
-        style={{ background: "rgba(0,0,0,0.05)" }}
-      >
-        <span className="w-[3px] shrink-0" style={{ background: "var(--accent)" }} />
-        <span className="min-w-0 flex-1 py-1">
-          <span
-            className="flex items-center gap-1 text-[11px] font-semibold"
-            style={{ color: "var(--accent)" }}
-          >
-            <Icon className="h-3 w-3 shrink-0" />
-            <span className="truncate">{label}</span>
-            {isFwd && preview.subject && (
-              <span className="truncate font-normal opacity-70">· {preview.subject}</span>
-            )}
-          </span>
-          <span className="mt-0.5 line-clamp-2 text-[12px] opacity-75" dir="auto">
-            {preview.text}
-          </span>
-        </span>
-        <span className="flex shrink-0 items-center pl-1.5">
-          {open ? (
+    <>
+      <RefCard
+        icon={isFwd ? CornerUpRight : CornerUpLeft}
+        title={title}
+        subtitle={isFwd ? preview.subject : null}
+        snippet={preview.text || undefined}
+        ariaLabel={open ? t("chat.collapseQuoted") : t("chat.expandQuoted")}
+        trailing={
+          open ? (
             <ChevronUp className="h-3.5 w-3.5 opacity-50" />
           ) : (
             <ChevronDown className="h-3.5 w-3.5 opacity-50" />
-          )}
-        </span>
+          )
+        }
+        onClick={() => setOpen((o) => !o)}
+      />
+      {open && <QuotedFull content={content} isHtml={isHtml} />}
+    </>
+  );
+}
+
+// The quiet fallback (below the body): a Gmail-style "•••" for quoted content
+// not worth a prominent card — a bare signature, or the history of a message
+// already on screen (the bubble above, or the reply card).
+function QuietQuote({ content, isHtml }: { content: string; isHtml: boolean }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="mt-1">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className="rounded px-1.5 text-[0.6875rem] font-semibold leading-none"
+        style={{ background: "rgba(0,0,0,0.08)", color: "var(--muted)" }}
+        aria-label={open ? t("chat.hideQuoted") : t("chat.showQuoted")}
+      >
+        {open ? t("chat.hideQuote") : "•••"}
       </button>
-      {full}
+      {open && <QuotedFull content={content} isHtml={isHtml} />}
     </div>
   );
 }
@@ -2822,7 +3590,7 @@ function DaySeparator({ ms }: { ms: number }) {
   return (
     <div className="my-3 flex justify-center">
       <span
-        className="rounded-full px-3 py-1 text-[11px] font-medium shadow-sm"
+        className="rounded-full px-3 py-1 text-[0.6875rem] font-medium shadow-sm"
         style={{ background: "var(--chat-panel)", color: "var(--muted)" }}
       >
         {formatDaySeparator(ms)}
@@ -2834,6 +3602,9 @@ function DaySeparator({ ms }: { ms: number }) {
 function Bubble({
   message,
   parent,
+  showQuoteCard,
+  onJumpTo,
+  inGroup,
   showSender,
   onReply,
   onToggleFlag,
@@ -2848,7 +3619,15 @@ function Bubble({
 }: {
   message: MessageDTO;
   parent?: MessageDTO;
+  // Whether the body-quote earns a prominent card (a distinct external source),
+  // vs. staying behind the quiet "•••" (reply history / a bare signature).
+  showQuoteCard?: boolean;
+  // Jump the timeline to a message by id — wired to the reply card.
+  onJumpTo?: (messageId: string) => void;
   accountEmail: string;
+  // In a group, incoming bubbles carry a small sender avatar on their leading
+  // edge (1:1 chats don't — the header already shows who you're talking to).
+  inGroup?: boolean;
   showSender?: boolean;
   onReply: () => void;
   onToggleFlag: () => void;
@@ -2861,6 +3640,7 @@ function Bubble({
   onToggleSelect: () => void;
   onEnterSelect: () => void;
 }) {
+  const t = useT();
   const out = message.direction === "out";
   const text = message.bodyText?.trim() || message.snippet || "";
   const empty = !message.hasBody && !message.snippet && !message.bodyHtml;
@@ -2894,6 +3674,9 @@ function Bubble({
   // Swallow the click the browser synthesizes after a long-press or a swipe, so
   // it doesn't immediately toggle the selection back off / follow a link.
   const suppressClickRef = useRef(false);
+  // Timestamp of the last clean tap, for our own double-tap detection (the
+  // browser's onDoubleClick is unreliable on touch — see onTouchEnd).
+  const lastTapRef = useRef(0);
   const [swipeX, setSwipeX] = useState(0);
   const [swiping, setSwiping] = useState(false);
 
@@ -2907,8 +3690,14 @@ function Bubble({
     touchRef.current = { x: t.clientX, y: t.clientY, mode: "none" };
     if (!selectionMode) {
       pressTimer.current = setTimeout(() => {
+        // If the long-press already produced a text selection, the user is
+        // selecting text (common in an email app) — defer to that rather than
+        // hijacking into multi-select (and don't wipe their selection). A
+        // long-press on the row's empty space, where no text gets selected,
+        // still enters selection mode.
+        const sel = window.getSelection();
+        if (sel && !sel.isCollapsed && sel.toString().trim()) return;
         suppressClickRef.current = true;
-        window.getSelection()?.removeAllRanges();
         onEnterSelect();
       }, 500);
     }
@@ -2924,7 +3713,9 @@ function Bubble({
       start.mode = Math.abs(dx) > Math.abs(dy) ? "swipe" : "scroll";
     }
     if (start.mode === "swipe" && !selectionMode) {
-      const clamped = Math.max(-90, Math.min(90, dx));
+      // Only a swipe in the conventional (rightward) direction arms reply, so
+      // scrolling wide content the other way never pops a stray reply chip.
+      const clamped = Math.max(0, Math.min(90, dx));
       swipeXRef.current = clamped;
       setSwiping(true);
       setSwipeX(clamped);
@@ -2935,8 +3726,19 @@ function Bubble({
     const start = touchRef.current;
     touchRef.current = null;
     if (start?.mode === "swipe") {
-      if (Math.abs(swipeXRef.current) >= SWIPE_TRIGGER && !selectionMode) onReply();
+      if (swipeXRef.current >= SWIPE_TRIGGER && !selectionMode) onReply();
       suppressClickRef.current = true;
+    } else if (start?.mode === "none" && !selectionMode && !pending) {
+      // A clean tap (no travel). Detect double-tap ourselves — onDoubleClick is
+      // flaky on touch — and open the reaction picker on the second tap.
+      const now = Date.now();
+      if (now - lastTapRef.current < 300) {
+        suppressClickRef.current = true;
+        setReactOpen(true);
+        lastTapRef.current = 0;
+      } else {
+        lastTapRef.current = now;
+      }
     }
     swipeXRef.current = 0;
     setSwiping(false);
@@ -2964,21 +3766,36 @@ function Bubble({
   // empty space beside the bubble included — not just on the bubble itself.
   return (
     <div
-      className={`relative flex ${out ? "justify-end" : "justify-start"}`}
+      className={`relative flex items-start gap-1.5 ${out ? "justify-end" : "justify-start"}`}
       dir="rtl"
       onTouchStart={onTouchStart}
       onTouchMove={onTouchMove}
       onTouchEnd={onTouchEnd}
       onClickCapture={onClickCapture}
     >
-      {/* Reply hint revealed as the bubble is dragged sideways. */}
-      {swipeX !== 0 && (
+      {/* In a group, an incoming bubble carries its sender's avatar on the outer
+          (leading) edge, top-aligned with the name label — but only once per run,
+          like WhatsApp/Telegram. Continuation bubbles reserve the same width so
+          the whole run stays aligned. Outgoing bubbles and 1:1s get neither. */}
+      {inGroup &&
+        !out &&
+        (showSender ? (
+          <Avatar
+            name={message.fromName?.trim() || message.fromEmail || "?"}
+            color={senderColor}
+            email={message.fromEmail ?? undefined}
+            size={MSG_AVATAR_SIZE}
+          />
+        ) : (
+          <div className="shrink-0" style={{ width: MSG_AVATAR_SIZE }} aria-hidden />
+        ))}
+      {/* Reply hint revealed at the trailing edge as the bubble is dragged right
+          (the single reply direction); position tracks the physical drag, not the
+          text direction, so it's correct in both LTR and RTL. */}
+      {swipeX > 0 && (
         <div
-          className="pointer-events-none absolute top-1/2 flex -translate-y-1/2 items-center"
-          style={{
-            ...(swipeX > 0 ? { left: 12 } : { right: 12 }),
-            opacity: Math.min(1, Math.abs(swipeX) / SWIPE_TRIGGER),
-          }}
+          className="pointer-events-none absolute left-3 top-1/2 flex -translate-y-1/2 items-center"
+          style={{ opacity: Math.min(1, swipeX / SWIPE_TRIGGER) }}
         >
           <CornerUpLeft className="h-5 w-5" style={{ color: "var(--accent)" }} />
         </div>
@@ -3023,7 +3840,7 @@ function Bubble({
         )}
         {showSender && !out && (
           <div
-            className="mb-0.5 text-[12px] font-semibold leading-tight"
+            className="mb-0.5 text-[0.75rem] font-semibold leading-tight"
             style={{ color: senderColor }}
             dir="auto"
           >
@@ -3034,23 +3851,21 @@ function Bubble({
         )}
 
         {parent && (
-          <div
-            className="mb-1 rounded border-r-2 px-2 py-1 text-[11px]"
-            style={{ background: "rgba(0,0,0,0.05)", borderColor: "var(--accent)" }}
-          >
-            <div className="font-semibold" style={{ color: "var(--accent)" }}>
-              {parent.direction === "out" ? (
-                "אתה"
-              ) : (
-                <ContactTooltip email={parent.fromEmail} name={parent.fromName}>
-                  {parent.fromName || parent.fromEmail}
-                </ContactTooltip>
-              )}
-            </div>
-            <div className="line-clamp-2 opacity-80" dir="auto">
-              {parent.snippet || parent.bodyText?.slice(0, 100) || parent.subject}
-            </div>
-          </div>
+          <RefCard
+            icon={CornerUpLeft}
+            title={parent.direction === "out" ? t("chat.you") : parent.fromName || parent.fromEmail}
+            snippet={parent.snippet || parent.bodyText?.slice(0, 100) || parent.subject || ""}
+            ariaLabel={t("chat.jumpToMessage")}
+            onClick={onJumpTo ? () => onJumpTo(parent.id) : undefined}
+          />
+        )}
+
+        {showQuoteCard && message.quoted && message.quotedPreview && (
+          <QuotedCard
+            content={message.quoted}
+            isHtml={message.bodyHtml != null}
+            preview={message.quotedPreview}
+          />
         )}
 
         {message.otp && <OtpChip code={message.otp} />}
@@ -3068,17 +3883,13 @@ function Bubble({
         ) : message.bodyHtml ? (
           <HtmlBody html={message.bodyHtml} messageId={message.id} />
         ) : (
-          <div className="whitespace-pre-wrap break-words text-[14px] leading-relaxed" dir="auto">
+          <div className="whitespace-pre-wrap break-words text-[1rem] leading-relaxed" dir="auto">
             {text}
           </div>
         )}
 
-        {message.quoted && (
-          <QuotedToggle
-            content={message.quoted}
-            isHtml={message.bodyHtml != null}
-            preview={message.quotedPreview}
-          />
+        {message.quoted && !showQuoteCard && (
+          <QuietQuote content={message.quoted} isHtml={message.bodyHtml != null} />
         )}
 
         {linkUrl && <LinkPreview url={linkUrl} />}
@@ -3105,16 +3916,16 @@ function Bubble({
                   // just send a duplicate — only add if it isn't already yours.
                   if (!r.mine) onReact(r.emoji);
                 }}
-                className="flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[12px] leading-none"
+                className="flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[0.75rem] leading-none"
                 style={{
                   background: r.mine ? "var(--accent)" : "rgba(0,0,0,0.06)",
                   color: r.mine ? "#fff" : "inherit",
                   cursor: r.mine ? "default" : "pointer",
                 }}
-                title={r.mine ? "כבר הגבת בתגובה זו" : "הוסף תגובה זו"}
+                title={r.mine ? t("chat.alreadyReacted") : t("chat.addReaction")}
               >
                 <span>{r.emoji}</span>
-                {r.count > 1 && <span className="text-[10px]">{r.count}</span>}
+                {r.count > 1 && <span className="text-[0.625rem]">{r.count}</span>}
               </button>
             ))}
           </div>
@@ -3125,9 +3936,9 @@ function Bubble({
             <button
               ref={anchorRef}
               onClick={() => setReactOpen((v) => !v)}
-              aria-label="הוסף תגובה"
-              title="הוסף תגובה"
-              className="flex items-center opacity-40 transition-opacity group-hover:opacity-100"
+              aria-label={t("chat.react")}
+              title={t("chat.react")}
+              className="-m-1 flex items-center p-1 opacity-40 transition-opacity group-hover:opacity-100"
             >
               <SmilePlus className="h-3.5 w-3.5" style={{ color: "var(--muted)" }} />
             </button>
@@ -3137,7 +3948,7 @@ function Bubble({
             createPortal(
               <div
                 ref={floatingRef}
-                className="fixed z-[100] flex gap-1 rounded-full px-2 py-1 shadow-md"
+                className="fixed z-[100] flex gap-0.5 rounded-full px-1.5 py-1 shadow-md"
                 style={{
                   top: coords?.top ?? 0,
                   left: coords?.left ?? 0,
@@ -3153,7 +3964,9 @@ function Bubble({
                       onReact(e);
                       setReactOpen(false);
                     }}
-                    className="text-[18px] leading-none transition-transform hover:scale-125"
+                    // A generous tap target — each tap is a real outgoing email, so
+                    // a mis-tap on a cramped emoji is costly.
+                    className="flex h-9 w-9 items-center justify-center rounded-full text-[1.25rem] leading-none transition-transform hover:scale-125 active:scale-95"
                   >
                     {e}
                   </button>
@@ -3164,9 +3977,9 @@ function Bubble({
           {!pending && !selectionMode && (
             <button
               onClick={onToggleFlag}
-              aria-label={message.flagged ? "ביטול כוכב" : "סימון בכוכב"}
-              title={message.flagged ? "ביטול כוכב" : "סימון בכוכב"}
-              className={message.flagged ? "" : "opacity-40 transition-opacity group-hover:opacity-100"}
+              aria-label={message.flagged ? t("chat.unstar") : t("chat.star")}
+              title={message.flagged ? t("chat.unstar") : t("chat.star")}
+              className={`-m-1 p-1 ${message.flagged ? "" : "opacity-40 transition-opacity group-hover:opacity-100"}`}
             >
               <Star
                 className="h-3.5 w-3.5"
@@ -3181,11 +3994,11 @@ function Bubble({
             <Paperclip className="h-3 w-3" style={{ color: "var(--muted)" }} />
           )}
           {!out && message.verified && (
-            <span className="flex items-center" title="הזהות אומתה (DKIM/DMARC)">
+            <span className="flex items-center" title={t("chat.verified")}>
               <ShieldCheck
                 className="h-3.5 w-3.5"
                 style={{ color: "#16a34a" }}
-                aria-label="הזהות אומתה"
+                aria-label={t("chat.verified")}
               />
             </span>
           )}
@@ -3193,24 +4006,24 @@ function Bubble({
               on failure, otherwise the sent time (WhatsApp-style ticks analog). */}
           {message.sendState === "sending" ? (
             <span
-              className="flex items-center text-[10px]"
+              className="flex items-center text-[0.625rem]"
               style={{ color: "var(--muted)" }}
-              title="שולח…"
-              aria-label="שולח…"
+              title={t("chat.sendingTitle")}
+              aria-label={t("chat.sendingTitle")}
             >
               <Clock className="h-3 w-3" />
             </span>
           ) : message.sendState === "failed" ? (
             <button
               onClick={onRetry}
-              className="flex items-center gap-0.5 text-[10px] font-semibold"
+              className="flex items-center gap-0.5 text-[0.625rem] font-semibold"
               style={{ color: "#dc2626" }}
-              title="השליחה נכשלה — לחץ לניסיון חוזר"
+              title={t("chat.sendFailedRetry")}
             >
-              <AlertCircle className="h-3 w-3" /> נסה שוב
+              <AlertCircle className="h-3 w-3" /> {t("chat.retry")}
             </button>
           ) : (
-            <span className="text-[10px]" style={{ color: "var(--muted)" }}>
+            <span className="text-[0.625rem]" style={{ color: "var(--muted)" }}>
               {formatTime(message.date)}
             </span>
           )}
@@ -3220,7 +4033,7 @@ function Bubble({
           <button
             onClick={onReply}
             className="absolute -bottom-2 left-1 rounded-full bg-black/10 p-1 opacity-50 transition-opacity group-hover:opacity-100"
-            aria-label="השב"
+            aria-label={t("chat.reply")}
           >
             <CornerUpLeft className="h-3 w-3" />
           </button>
@@ -3250,6 +4063,7 @@ function SelectionBar({
   onForward: () => void;
   onDelete: () => void;
 }) {
+  const t = useT();
   const IconBtn = ({
     label,
     onClick,
@@ -3274,25 +4088,25 @@ function SelectionBar({
       style={{ background: "var(--chat-header)", borderBottom: "1px solid var(--border)" }}
       dir="rtl"
     >
-      <IconBtn label="ביטול בחירה" onClick={onCancel}>
+      <IconBtn label={t("chat.cancelSelection")} onClick={onCancel}>
         <X className="h-5 w-5" />
       </IconBtn>
-      <span className="flex-1 ps-1 text-sm font-semibold tabular-nums">{count} נבחרו</span>
-      <IconBtn label="העתקה" onClick={onCopy}>
+      <span className="flex-1 ps-1 text-sm font-semibold tabular-nums">{t("chat.selectedCount", { count })}</span>
+      <IconBtn label={t("chat.copy")} onClick={onCopy}>
         <Copy className="h-5 w-5" />
       </IconBtn>
       {canReply && (
-        <IconBtn label="השב" onClick={onReply}>
+        <IconBtn label={t("chat.reply")} onClick={onReply}>
           <CornerUpLeft className="h-5 w-5" />
         </IconBtn>
       )}
-      <IconBtn label="כוכב" onClick={onStar}>
+      <IconBtn label={t("chat.star")} onClick={onStar}>
         <Star className="h-5 w-5" />
       </IconBtn>
-      <IconBtn label="העבר" onClick={onForward}>
+      <IconBtn label={t("chat.forward")} onClick={onForward}>
         <Share2 className="h-5 w-5" />
       </IconBtn>
-      <IconBtn label="מחיקה" onClick={onDelete}>
+      <IconBtn label={t("chat.delete")} onClick={onDelete}>
         <Trash2 className="h-5 w-5" style={{ color: "#dc2626" }} />
       </IconBtn>
     </div>
@@ -3312,6 +4126,7 @@ function DeleteConfirm({
   onCancel: () => void;
   onConfirm: () => void;
 }) {
+  const t = useT();
   useOnEscape(onCancel);
   useBackClose(onCancel);
   return (
@@ -3334,15 +4149,14 @@ function DeleteConfirm({
             <AlertTriangle className="h-5 w-5" style={{ color: "#dc2626" }} />
           </span>
           <span className="text-base font-semibold">
-            {count > 1 ? `מחיקת ${count} הודעות` : "מחיקת ההודעה"}
+            {count > 1 ? t("chat.deleteMany", { count }) : t("chat.deleteOne")}
           </span>
         </div>
         <p className="mb-1 text-sm leading-relaxed" style={{ color: "var(--muted)" }}>
-          ההודעה תימחק <span className="font-semibold">רק אצלך</span> (תועבר לפח שלך).
+          {t("chat.deleteForMeOnly")} <span className="font-semibold">{t("chat.deleteForMeOnlyEmph")}</span> {t("chat.deleteForMeOnlyTail")}
         </p>
         <p className="mb-4 text-sm leading-relaxed" style={{ color: "var(--muted)" }}>
-          זה <span className="font-semibold">לא</span> מוחק את ההודעה אצל הצד השני — באימייל אי
-          אפשר לבטל הודעה שכבר נשלחה.
+          {t("chat.deleteNotOther1")} <span className="font-semibold">{t("chat.deleteNotOtherEmph")}</span> {t("chat.deleteNotOther2")}
         </p>
         <div className="flex justify-end gap-2">
           <button
@@ -3351,7 +4165,7 @@ function DeleteConfirm({
             className="rounded-full px-4 py-1.5 text-sm font-medium disabled:opacity-50"
             style={{ background: "var(--chat-header)" }}
           >
-            ביטול
+            {t("common.cancel")}
           </button>
           <button
             onClick={onConfirm}
@@ -3360,7 +4174,7 @@ function DeleteConfirm({
             style={{ background: "#dc2626" }}
           >
             {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
-            מחק אצלי
+            {t("chat.deleteCta")}
           </button>
         </div>
       </div>
@@ -3382,10 +4196,17 @@ function ForwardSheet({
   onClose: () => void;
   onDone: (dest: { threadId: string; contactId: string }) => void;
 }) {
+  const t = useT();
+  // Follow the UI language instead of forcing RTL — in English the mode pills,
+  // hints, and contact rows should read left-to-right.
+  const dir = useLocale() === "he" ? "rtl" : "ltr";
   const [contacts, setContacts] = useState<ContactDTO[]>([]);
   const [q, setQ] = useState("");
   const [mode, setMode] = useState<"inline" | "plain" | "eml">("inline");
   const [sending, setSending] = useState(false);
+  // Synchronous guard — `sending` state updates async, so a double-tap could fire
+  // two forwards before the disabled state paints.
+  const sendingRef = useRef(false);
   const [err, setErr] = useState<string | null>(null);
   // Step 2: a chosen contact whose existing topics we pick among.
   const [picked, setPicked] = useState<ContactDTO | null>(null);
@@ -3420,10 +4241,7 @@ function ForwardSheet({
 
   const ql = q.trim().toLowerCase();
   const filtered = useMemo(
-    () =>
-      contacts.filter(
-        (c) => !ql || c.name.toLowerCase().includes(ql) || c.email.toLowerCase().includes(ql),
-      ),
+    () => contacts.filter((c) => contactMatchesQuery(c, ql)),
     [contacts, ql],
   );
   const manualEmail = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(q.trim()) ? q.trim().toLowerCase() : null;
@@ -3447,22 +4265,24 @@ function ForwardSheet({
     contactId?: string;
     threadId?: string;
   }) {
-    if (sending) return;
+    if (sendingRef.current) return;
+    sendingRef.current = true;
     setSending(true);
     setErr(null);
     try {
       const res = await api.forward(messageIds, target, mode);
       onDone({ threadId: res.threadId, contactId: res.contactId });
     } catch (e) {
-      setErr(e instanceof Error ? e.message : "ההעברה נכשלה");
+      setErr(e instanceof Error ? e.message : t("chat.forwardFailed"));
       setSending(false);
+      sendingRef.current = false; // allow a retry after a failure
     }
   }
 
   const MODES: { key: "inline" | "plain" | "eml"; label: string; hint: string }[] = [
-    { key: "inline", label: "רגיל", hint: "העברה עם ייחוס (מאת/תאריך/נושא) והקבצים המצורפים." },
-    { key: "plain", label: "תוכן בלבד", hint: "תוכן בלבד, בלי ייחוס — נשלח כהודעה חדשה." },
-    { key: "eml", label: "כקובץ מקור", hint: "האימייל המקורי מצורף כקובץ .eml, נאמן לחלוטין." },
+    { key: "inline", label: t("chat.fwd.inline"), hint: t("chat.fwd.inlineHint") },
+    { key: "plain", label: t("chat.fwd.plain"), hint: t("chat.fwd.plainHint") },
+    { key: "eml", label: t("chat.fwd.eml"), hint: t("chat.fwd.emlHint") },
   ];
   const activeHint = MODES.find((m) => m.key === mode)?.hint ?? "";
 
@@ -3471,17 +4291,19 @@ function ForwardSheet({
       onClose={onClose}
       title={
         picked
-          ? `העברה אל ${picked.name}`
-          : `העברת ${messageIds.length > 1 ? `${messageIds.length} הודעות` : "הודעה"}`
+          ? t("chat.forwardTo", { name: picked.name })
+          : messageIds.length > 1
+            ? t("chat.forwardN", { count: messageIds.length })
+            : t("chat.forwardOne")
       }
     >
-      <div dir="rtl">
+      <div dir={dir}>
         <div className="flex gap-1 px-4 pb-1">
           {MODES.map((m) => (
             <button
               key={m.key}
               onClick={() => setMode(m.key)}
-              className="flex-1 rounded-full px-2 py-1.5 text-[12px] font-medium"
+              className="flex-1 rounded-full px-2 py-1.5 text-[0.75rem] font-medium"
               style={
                 mode === m.key
                   ? { background: "var(--accent)", color: "#fff" }
@@ -3492,12 +4314,12 @@ function ForwardSheet({
             </button>
           ))}
         </div>
-        <p className="px-4 pb-2 text-[11px]" style={{ color: "var(--muted)" }}>
+        <p className="px-4 pb-2 text-[0.6875rem]" style={{ color: "var(--muted)" }}>
           {activeHint}
         </p>
 
         {err && (
-          <div className="px-4 pb-2 text-[12px]" style={{ color: "#dc2626" }} dir="auto">
+          <div className="px-4 pb-2 text-[0.75rem]" style={{ color: "#dc2626" }} dir="auto">
             {err}
           </div>
         )}
@@ -3507,21 +4329,21 @@ function ForwardSheet({
             className="flex items-center justify-center gap-2 py-6 text-sm"
             style={{ color: "var(--muted)" }}
           >
-            <Loader2 className="h-4 w-4 animate-spin" /> שולח…
+            <Loader2 className="h-4 w-4 animate-spin" /> {t("chat.sendingTitle")}
           </div>
         ) : picked ? (
           // Step 2 — pick which existing topic to forward into, or start a new one.
           <div className="pb-2">
             <button
               onClick={() => setPicked(null)}
-              className="flex items-center gap-1 px-4 pb-2 text-[12px] font-medium"
+              className="flex items-center gap-1 px-4 pb-2 text-[0.75rem] font-medium"
               style={{ color: "var(--accent)" }}
             >
-              <CornerUpLeft className="h-4 w-4" /> חזרה לאנשי הקשר
+              <CornerUpLeft className="h-4 w-4" /> {t("chat.backToContacts")}
             </button>
             <SheetRow
               icon={<Send className="h-5 w-5" />}
-              label="נושא חדש"
+              label={t("chat.newTopic")}
               sub={picked.email}
               onClick={() => doForward({ to: [{ address: picked.email, name: picked.name }] })}
             />
@@ -3530,16 +4352,16 @@ function ForwardSheet({
                 <Loader2 className="h-4 w-4 animate-spin" />
               </div>
             ) : threads.length === 0 ? (
-              <div className="px-4 py-3 text-center text-[12px]" style={{ color: "var(--muted)" }}>
-                אין נושאים קיימים — ייפתח נושא חדש
+              <div className="px-4 py-3 text-center text-[0.75rem]" style={{ color: "var(--muted)" }}>
+                {t("chat.noExistingTopics")}
               </div>
             ) : (
-              threads.map((t) => (
+              threads.map((th) => (
                 <SheetRow
-                  key={t.id}
-                  label={t.subject?.trim() || "(ללא נושא)"}
-                  sub={t.snippet ?? undefined}
-                  onClick={() => doForward({ threadId: t.id })}
+                  key={th.id}
+                  label={th.subject?.trim() || t("common.noSubject")}
+                  sub={th.snippet ?? undefined}
+                  onClick={() => doForward({ threadId: th.id })}
                 />
               ))
             )}
@@ -3552,7 +4374,7 @@ function ForwardSheet({
                 autoFocus
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
-                placeholder="חיפוש איש קשר או כתובת…"
+                placeholder={t("chat.searchContactOrAddress")}
                 className="h-9 w-full rounded-lg px-3 text-sm outline-none"
                 style={{ background: "var(--chat-header)", border: "1px solid var(--border)" }}
               />
@@ -3564,7 +4386,7 @@ function ForwardSheet({
                   <SheetRow
                     key={e}
                     icon={<Send className="h-5 w-5" />}
-                    label={`שלח אל ${e}`}
+                    label={t("chat.sendToAddress", { email: e })}
                     onClick={() => doForward({ to: [{ address: e, name: null }] })}
                   />
                 ))}
@@ -3579,7 +4401,7 @@ function ForwardSheet({
               ))}
               {filtered.length === 0 && emailGuesses.length === 0 && (
                 <div className="px-4 py-6 text-center text-sm" style={{ color: "var(--muted)" }}>
-                  לא נמצאו אנשי קשר
+                  {t("chat.noContactsFound")}
                 </div>
               )}
             </div>
@@ -3606,6 +4428,8 @@ function AddRecipientSheet({
   onClose: () => void;
   onPick: (address: string, name: string | null) => void;
 }) {
+  const t = useT();
+  const dir = useLocale() === "he" ? "rtl" : "ltr";
   const [contacts, setContacts] = useState<ContactDTO[]>([]);
   const [q, setQ] = useState("");
 
@@ -3632,9 +4456,7 @@ function AddRecipientSheet({
   const filtered = useMemo(
     () =>
       contacts.filter(
-        (c) =>
-          !taken.has(c.email.toLowerCase()) &&
-          (!ql || c.name.toLowerCase().includes(ql) || c.email.toLowerCase().includes(ql)),
+        (c) => !taken.has(c.email.toLowerCase()) && contactMatchesQuery(c, ql),
       ),
     [contacts, ql, taken],
   );
@@ -3666,10 +4488,10 @@ function AddRecipientSheet({
   }
 
   return (
-    <BottomSheet onClose={onClose} title="הוספת נמען לשיחה">
-      <div dir="rtl">
-        <p className="px-4 pb-2 text-[12px]" style={{ color: "var(--muted)" }}>
-          בחר איש קשר, או הקלד כל כתובת אימייל. הנמען החדש יצורף לשיחה ותתקבל אצלו ההיסטוריה.
+    <BottomSheet onClose={onClose} title={t("chat.addRecipientTitle")}>
+      <div dir={dir}>
+        <p className="px-4 pb-2 text-[0.75rem]" style={{ color: "var(--muted)" }}>
+          {t("chat.addRecipientHint")}
         </p>
         <div className="px-4 pb-2">
           <input
@@ -3681,15 +4503,15 @@ function AddRecipientSheet({
                 commitTyped();
               }
             }}
-            placeholder="חיפוש איש קשר או כתובת…"
+            placeholder={t("chat.searchContactOrAddress")}
             dir="auto"
             className="h-9 w-full rounded-lg px-3 text-sm outline-none"
             style={{ background: "var(--chat-header)", border: "1px solid var(--border)" }}
           />
         </div>
         {selfTyped && (
-          <div className="px-4 pb-2 text-[12px]" style={{ color: "#dc2626" }} dir="auto">
-            זו הכתובת שלך
+          <div className="px-4 pb-2 text-[0.75rem]" style={{ color: "#dc2626" }} dir="auto">
+            {t("chat.yourOwnAddress")}
           </div>
         )}
         <div className="pb-2">
@@ -3699,7 +4521,7 @@ function AddRecipientSheet({
               <SheetRow
                 key={e}
                 icon={<UserPlus className="h-5 w-5" style={{ color: "var(--accent)" }} />}
-                label={`צרף את ${e}`}
+                label={t("chat.addEmail", { email: e })}
                 onClick={() => onPick(e, null)}
               />
             ))}
@@ -3714,7 +4536,7 @@ function AddRecipientSheet({
           ))}
           {filtered.length === 0 && emailGuesses.length === 0 && (
             <div className="px-4 py-6 text-center text-sm" style={{ color: "var(--muted)" }}>
-              {q.trim() ? "לא נמצאו אנשי קשר" : "אין אנשי קשר נוספים להוספה"}
+              {q.trim() ? t("chat.noContactsFound") : t("chat.noMoreContacts")}
             </div>
           )}
         </div>

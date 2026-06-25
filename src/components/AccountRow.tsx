@@ -43,15 +43,15 @@ export function AccountRow({
     >
       <Avatar name={name} color={avatarColor(account.email)} email={account.email} size={40} />
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-[15px] font-medium">{name}</span>
-        <span className="block truncate text-[12px]" style={{ color: "var(--muted)" }} dir="ltr">
+        <span className="block truncate text-[0.9375rem] font-medium">{name}</span>
+        <span className="block truncate text-[0.75rem]" style={{ color: "var(--muted)" }} dir="ltr">
           {account.email}
         </span>
       </span>
       <span className="flex shrink-0 items-center gap-2">
         {statusLabel ? (
           <span
-            className="rounded-full px-2 py-0.5 text-[11px] font-medium"
+            className="rounded-full px-2 py-0.5 text-[0.6875rem] font-medium"
             style={{ background: "var(--chat-bg)", color: "var(--muted)", border: "1px solid var(--border)" }}
           >
             {statusLabel}
@@ -60,7 +60,7 @@ export function AccountRow({
           account.unreadCount > 0 &&
           !active && (
             <span
-              className="flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-[11px] font-bold text-white"
+              className="flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-[0.6875rem] font-bold text-white"
               style={{ background: "var(--accent)" }}
             >
               {account.unreadCount > 99 ? "99+" : account.unreadCount}

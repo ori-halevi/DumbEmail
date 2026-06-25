@@ -89,8 +89,15 @@ export interface QuotePreview {
 const FWD_DIVIDER = /forwarded message|הודעה שהועברה/i;
 const FROM_PREVIEW = /^(?:from|מאת):\s*(.+)$/i;
 const SUBJECT_PREVIEW = /^(?:subject|נושא):\s*(.+)$/i;
-// Header lines we skip wholesale while scanning past a forward's header block.
+// The start of an Outlook/Gmail header block — drags the rest of the block with it.
+const HEADER_START_PREVIEW = /^(?:from|מאת):\s*\S/i;
+// Any header line, skipped wholesale while inside a forward's header block.
 const HEADER_ANY = /^(?:from|sent|to|cc|bcc|subject|date|reply-to|מאת|נשלח|אל|עותק|נושא|תאריך|עבור):/i;
+// Invisible Unicode bidi controls (LRM/RLM, the LRE…RLO embeds/overrides, and
+// the isolates) that mail clients sprinkle around RTL header lines. They'd
+// defeat a leading "^From:" / "^Date:" match — and then those header lines leak
+// into the snippet — so we strip them off every line before parsing.
+const BIDI = /[‎‏‪-‮⁦-⁩]/g;
 
 // Pull a human name from an address-ish string: prefer the display name before
 // "<email>", strip wrapping quotes; fall back to the bare address.
@@ -115,55 +122,82 @@ function nameFromAttribution(line: string): string | null {
 
 /**
  * Distil a quoted/forwarded block into a short, clean preview, or null when
- * there's nothing worth previewing (a bare signature, no readable body).
+ * there's nothing worth previewing (a bare signature, no readable body). The
+ * snippet is the genuine content only — a forward's From/Date/To headers are
+ * recovered separately (author/subject) or left for the expanded view, never
+ * shown in the gist.
  */
 export function previewQuote(quoted: string): QuotePreview | null {
   if (!quoted) return null;
-  const lines = quoted.replace(/\r\n?/g, "\n").split("\n");
+  const lines = quoted
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    // Strip bidi marks, then leading "> " markers, so headers and nested replies
+    // both normalise to plain, left-anchored text.
+    .map((l) => l.replace(BIDI, "").replace(/^\s*(?:>\s?)+/, "").trim());
 
   let kind: QuotePreview["kind"] | null = null;
   let author: string | null = null;
   let subject: string | null = null;
-  const content: string[] = [];
+  // Inside a header block we skip every line until the blank line that ends it —
+  // so wrapped recipients or labels we don't recognise can't leak into the gist.
+  let inHeaderBlock = false;
+  let start = -1;
 
-  for (const raw of lines) {
-    // Strip leading "> " markers so a nested reply reads as plain content.
-    const line = raw.replace(/^\s*(?:>\s?)+/, "").trim();
-
-    if (content.length === 0) {
-      // Still in the boilerplate preamble — classify it and skip.
-      if (!line) continue;
-      if (isBoundary(line, lines, 0) || HEADER_ANY.test(line)) {
-        if (kind == null && FWD_DIVIDER.test(line)) kind = "forward";
-        else if (kind == null && ATTRIBUTION.some((re) => re.test(line))) kind = "reply";
-        const nm = nameFromAttribution(line) ?? FROM_PREVIEW.exec(line)?.[1];
-        if (nm && !author) author = nameFromAddress(nm);
-        const sub = SUBJECT_PREVIEW.exec(line)?.[1];
-        if (sub && !subject) subject = sub.trim() || null;
-        if (line === "--") break; // signature — no real content follows
-        continue;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line) {
+      if (inHeaderBlock) {
+        start = i + 1; // the blank line closes the header block; the body follows
+        break;
       }
-      // First genuine content line.
-      content.push(line);
-    } else {
-      if (line === "--") break;
-      if (!line) break; // a blank line ends the first content paragraph
-      content.push(line);
-      if (content.join(" ").length > 140) break;
+      continue;
     }
+    if (FWD_DIVIDER.test(line)) {
+      kind = "forward";
+      inHeaderBlock = true;
+      continue;
+    }
+    if (ATTRIBUTION.some((re) => re.test(line))) {
+      if (kind == null) kind = "reply";
+      author = author ?? nameFromAttribution(line);
+      continue;
+    }
+    if (HEADER_START_PREVIEW.test(line)) {
+      inHeaderBlock = true;
+      author = author ?? nameFromAddress(FROM_PREVIEW.exec(line)?.[1] ?? "");
+      continue;
+    }
+    if (HEADER_ANY.test(line)) {
+      subject = subject ?? (SUBJECT_PREVIEW.exec(line)?.[1]?.trim() || null);
+      continue;
+    }
+    if (inHeaderBlock) continue; // a wrapped recipient / unknown header line
+    // The first genuine body line (e.g. a reply with no header block at all).
+    start = i;
+    break;
   }
 
-  if (kind == null && /^\s*>/.test(lines.find((l) => l.trim()) ?? "")) kind = "quote";
+  // Collect the first paragraph of real content.
+  const content: string[] = [];
+  for (let i = start; i >= 0 && i < lines.length; i++) {
+    const line = lines[i];
+    if (!line) {
+      if (content.length) break;
+      continue;
+    }
+    if (line === "--") break; // a signature delimiter
+    content.push(line);
+    if (content.join(" ").length > 140) break;
+  }
 
   let text = content.join(" ").replace(/\s+/g, " ").trim();
   if (text.length > 160) text = text.slice(0, 159).trimEnd() + "…";
+  if (kind == null) kind = "quote";
 
-  if (!text) {
-    // No body content recovered — a forwarded subject is still a useful hint.
-    if (subject) return { kind: kind ?? "forward", author, subject, text: subject };
-    return null;
-  }
-  return { kind: kind ?? "quote", author, subject, text };
+  // Worth a card when there's real content or, failing that, a forwarded subject.
+  if (!text && !subject) return null;
+  return { kind, author, subject, text };
 }
 
 // ── HTML ──────────────────────────────────────────────────────────────────

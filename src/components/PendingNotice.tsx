@@ -30,6 +30,7 @@ export function PendingNotice({
   const [accounts, setAccounts] = useState<SessionAccountDTO[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -49,10 +50,13 @@ export function PendingNotice({
   async function switchTo(id: string) {
     if (busy) return;
     setBusy(true);
+    setErr(null);
     try {
       await api.switchAccount(id);
+      clearSnapshots();
       window.location.assign("/chats");
     } catch {
+      setErr(t("profile.switchFailed"));
       setBusy(false);
     }
   }
@@ -107,7 +111,7 @@ export function PendingNotice({
           {others.length > 0 && (
             <>
               <div
-                className="px-4 pb-1 pt-3 text-start text-[12px] font-semibold uppercase tracking-wide"
+                className="px-4 pb-1 pt-3 text-start text-[0.75rem] font-semibold uppercase tracking-wide"
                 style={{ color: "var(--muted)" }}
               >
                 {t("profile.accounts")}
@@ -132,6 +136,12 @@ export function PendingNotice({
             onClick={() => router.push("/login?add=1")}
           />
         </div>
+
+        {err && (
+          <div className="mt-3 rounded-lg px-3 py-2 text-sm" style={{ background: "#fee2e2", color: "#b91c1c" }}>
+            {err}
+          </div>
+        )}
 
         <button
           onClick={logout}

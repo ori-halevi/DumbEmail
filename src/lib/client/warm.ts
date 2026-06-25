@@ -15,13 +15,13 @@ import type { ContactDTO, GroupThreadDTO } from "@/lib/api/dto";
 
 const TOP_N = 5;
 
-// The top contacts as they appear in the inbox "all" view: real 1:1 chats, not
-// archived or still snoozed. The list arrives recency-sorted from the server.
+// The top contacts as they appear in the inbox "all" view: real 1:1 chats in the
+// Inbox (not archived) and not still snoozed. Recency-sorted from the server.
 function topContacts(contacts: ContactDTO[]): ContactDTO[] {
   const now = Date.now();
   return contacts
     .filter(
-      (c) => c.hasDirect && !c.archived && !(c.snoozedUntil != null && c.snoozedUntil > now),
+      (c) => c.hasDirect && c.inInbox && !(c.snoozedUntil != null && c.snoozedUntil > now),
     )
     .slice(0, TOP_N);
 }

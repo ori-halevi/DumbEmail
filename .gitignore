@@ -16,9 +16,10 @@ next-env.d.ts
 /data/*.db-shm
 /data/*.db-wal
 
-# env
+# env — ignore every real env file (secrets), but keep the committed template.
 .env
-.env*.local
+.env.*
+!.env.example
 
 # misc
 .DS_Store

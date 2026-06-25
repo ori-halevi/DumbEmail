@@ -1,6 +1,8 @@
 // Server-side link unfurling: fetch a URL's Open Graph / meta tags so a shared
-// link renders as a card. Guards against SSRF (no private hosts), caps body
-// size and time, and caches results in memory.
+// link renders as a card. Guards against SSRF (no private hosts, redirect hops
+// re-validated — see lib/security/ssrf), caps body size and time, and caches
+// results in memory.
+import { isPrivateHostname, safeFetch } from "../security/ssrf";
 
 export interface LinkPreview {
   url: string;
@@ -14,21 +16,6 @@ const cache = new Map<string, { value: LinkPreview | null; at: number }>();
 const TTL = 1000 * 60 * 60 * 24; // 24h
 const MAX_BYTES = 300_000;
 const TIMEOUT_MS = 5000;
-
-function isPrivateHost(hostname: string): boolean {
-  const h = hostname.toLowerCase();
-  return (
-    h === "localhost" ||
-    h.endsWith(".local") ||
-    h === "0.0.0.0" ||
-    h === "::1" ||
-    /^127\./.test(h) ||
-    /^10\./.test(h) ||
-    /^192\.168\./.test(h) ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(h) ||
-    /^169\.254\./.test(h)
-  );
-}
 
 function decodeEntities(s: string): string {
   return s
@@ -109,7 +96,7 @@ export async function fetchLinkPreview(rawUrl: string): Promise<LinkPreview | nu
     return null;
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-  if (isPrivateHost(url.hostname)) return null;
+  if (isPrivateHostname(url.hostname)) return null; // quick reject before cache/DNS
 
   const key = url.toString();
   const hit = cache.get(key);
@@ -119,9 +106,9 @@ export async function fetchLinkPreview(rawUrl: string): Promise<LinkPreview | nu
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
-    const res = await fetch(key, {
+    // safeFetch resolves DNS + re-checks each redirect hop against private ranges.
+    const res = await safeFetch(key, {
       signal: controller.signal,
-      redirect: "follow",
       headers: {
         "User-Agent": "Mozilla/5.0 (compatible; DumbEmail/1.0; +link-preview)",
         Accept: "text/html,application/xhtml+xml",

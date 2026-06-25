@@ -39,16 +39,16 @@ export function AppLink() {
     >
       <Link2 className="h-4 w-4 shrink-0" style={{ color: "var(--muted)" }} />
       <span className="min-w-0 flex-1">
-        <span className="block text-[11px]" style={{ color: "var(--muted)" }}>
+        <span className="block text-[0.6875rem]" style={{ color: "var(--muted)" }}>
           {label}
         </span>
-        <span className="block truncate text-[13px]" dir="ltr">
+        <span className="block truncate text-[0.8125rem]" dir="ltr">
           {origin}
         </span>
       </span>
       {copied ? (
         <span
-          className="flex shrink-0 items-center gap-1 text-[12px]"
+          className="flex shrink-0 items-center gap-1 text-[0.75rem]"
           style={{ color: "var(--accent)" }}
         >
           <Check className="h-4 w-4" />

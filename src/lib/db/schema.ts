@@ -134,6 +134,10 @@ CREATE TABLE IF NOT EXISTS messages (
   gm_labels        TEXT,           -- Gmail X-GM-LABELS (JSON): real, server-side labels
   calendar_json    TEXT,           -- parsed iMIP invite {method,event} (RSVP card)
   rsvp_status      TEXT,           -- our reply: ACCEPTED|DECLINED|TENTATIVE
+  -- Currently in the Inbox? (Gmail: has \Inbox label; others: in INBOX mailbox.)
+  -- The Inbox-vs-Archived split derives from this: a conversation is "active"
+  -- iff any of its messages is in_inbox.
+  in_inbox         INTEGER NOT NULL DEFAULT 1,
   UNIQUE(account_id, message_id)
 );
 CREATE INDEX IF NOT EXISTS idx_messages_thread_date
@@ -145,6 +149,21 @@ CREATE INDEX IF NOT EXISTS idx_messages_account_mailbox_uid
 -- Speeds up LIKE-based search over subject/snippet/sender.
 CREATE INDEX IF NOT EXISTS idx_messages_account_date
   ON messages(account_id, date DESC);
+-- NOTE: the in_inbox indexes are created in migrate() (db/index.ts), AFTER the
+-- column is added — not here, since this schema runs on an existing DB *before*
+-- the migration, when the column may not exist yet.
+
+-- Tombstones for messages the user "deleted for me" (the local layer). A deleted
+-- message is physically dropped from the messages table, and its stable RFC
+-- Message-ID is recorded here so a later re-sync that re-encounters the same
+-- message on the server never re-imports and resurrects it. Keyed by Message-ID
+-- (not UID), so the tombstone survives mailbox moves and UIDVALIDITY rollovers.
+CREATE TABLE IF NOT EXISTS deleted_messages (
+  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  message_id TEXT NOT NULL,
+  deleted_at INTEGER NOT NULL,
+  PRIMARY KEY (account_id, message_id)
+);
 
 -- Attachment parts of a message, downloaded lazily when its body is fetched.
 -- The blob lives here (not on the message row) so the messages table stays lean;

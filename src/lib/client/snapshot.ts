@@ -54,11 +54,49 @@ export function readBundle(account: string): InboxBundle {
   }
 }
 
+// Keep only the most-recent `k` keys of a record (entries are inserted
+// most-recent-last via the delete+set pattern, so the tail is the freshest).
+function keepLast<T>(rec: Record<string, T>, k: number): Record<string, T> {
+  const keys = Object.keys(rec);
+  const out: Record<string, T> = {};
+  for (const key of keys.slice(Math.max(0, keys.length - k))) out[key] = rec[key];
+  return out;
+}
+
+// A much smaller bundle for the quota-retry path: only the few most-recent
+// threads, with each bubble's text clipped — enough to still paint instantly.
+function shrinkBundle(b: InboxBundle): InboxBundle {
+  const recent = keepLast(b.messagesByThread, 4);
+  const trimmed: Record<string, MessageDTO[]> = {};
+  for (const k of Object.keys(recent)) {
+    trimmed[k] = recent[k].slice(-20).map((m) => ({
+      ...m,
+      bodyText: m.bodyText ? m.bodyText.slice(0, 2000) : m.bodyText,
+      bodyHtml: null,
+      quoted: null,
+    }));
+  }
+  return {
+    contacts: b.contacts,
+    groups: b.groups,
+    threadsByContact: keepLast(b.threadsByContact, 4),
+    threadMeta: keepLast(b.threadMeta, 4),
+    messagesByThread: trimmed,
+  };
+}
+
 function writeBundle(account: string, bundle: InboxBundle): void {
   try {
     localStorage.setItem(key(account), JSON.stringify(bundle));
   } catch {
-    /* private mode / quota — skip; the app still works, just not instant/offline */
+    // Most likely QuotaExceededError. Don't let the snapshot silently FREEZE at
+    // its last good write (showing stale chats forever): shrink hard and retry
+    // once so it keeps tracking the latest state, just with less history.
+    try {
+      localStorage.setItem(key(account), JSON.stringify(shrinkBundle(bundle)));
+    } catch {
+      /* private mode / still too big — skip; app falls back to a network load */
+    }
   }
 }
 
@@ -79,8 +117,10 @@ export function saveInbox(
   groups: GroupThreadDTO[],
 ): void {
   const b = readBundle(account);
-  b.contacts = contacts.slice(0, TOP_N);
-  b.groups = groups.slice(0, TOP_N);
+  // The snapshot is the instant *Inbox* paint, so cache the top active chats —
+  // archived (out-of-Inbox) conversations belong to the Archived area, not here.
+  b.contacts = contacts.filter((c) => c.inInbox).slice(0, TOP_N);
+  b.groups = groups.filter((g) => g.inInbox).slice(0, TOP_N);
   writeBundle(account, b);
 }
 
@@ -142,6 +182,19 @@ export function saveMessages(
   writeBundle(account, b);
 }
 
+// Guarantee the array fields the renderer dereferences (m.to/cc/attachments) are
+// always arrays. Cheap insurance against a future DTO change that ships without a
+// VERSION bump — a stale cached bubble then degrades instead of crashing the
+// instant-paint path with "cannot read length of undefined".
+function normalizeMessage(m: MessageDTO): MessageDTO {
+  return {
+    ...m,
+    to: Array.isArray(m.to) ? m.to : [],
+    cc: Array.isArray(m.cc) ? m.cc : [],
+    attachments: Array.isArray(m.attachments) ? m.attachments : [],
+  };
+}
+
 export function getMessages(
   account: string,
   threadId: string,
@@ -150,7 +203,42 @@ export function getMessages(
   const messages = b.messagesByThread[threadId];
   const meta = b.threadMeta[threadId];
   if (!messages || !meta) return null;
-  return { ...meta, messages };
+  return { ...meta, messages: messages.map(normalizeMessage) };
+}
+
+// ── Deletions: keep the snapshot in step so a reopen never flashes back what was
+// just deleted (the network reconcile would replace it, but the snapshot paints
+// first — so prune it directly). All best-effort, like the rest of this module.
+
+/** Drop deleted bubbles from a thread's cached snapshot. */
+export function pruneMessages(account: string, threadId: string, ids: Set<string>): void {
+  const b = readBundle(account);
+  const msgs = b.messagesByThread[threadId];
+  if (!msgs) return;
+  b.messagesByThread[threadId] = msgs.filter((m) => !ids.has(m.id));
+  writeBundle(account, b);
+}
+
+/** Forget a whole thread — after deleting a topic or a group. Also unlinks it
+ *  from any cached topic list and the groups list. */
+export function dropThread(account: string, threadId: string): void {
+  const b = readBundle(account);
+  delete b.messagesByThread[threadId];
+  delete b.threadMeta[threadId];
+  b.groups = b.groups.filter((g) => g.threadId !== threadId);
+  for (const cid of Object.keys(b.threadsByContact)) {
+    const entry = b.threadsByContact[cid];
+    entry.threads = entry.threads.filter((t) => t.id !== threadId);
+  }
+  writeBundle(account, b);
+}
+
+/** Forget a whole contact and its cached topic list — after deleting a contact. */
+export function dropContact(account: string, contactId: string): void {
+  const b = readBundle(account);
+  b.contacts = b.contacts.filter((c) => c.id !== contactId);
+  delete b.threadsByContact[contactId];
+  writeBundle(account, b);
 }
 
 // Drop every snapshot (all accounts) AND the cached page shells. Called on logout

@@ -9,12 +9,13 @@ import type {
   ThreadRow,
 } from "../db/types";
 import { displayNameFor } from "../utils";
-import { htmlToText, sanitizeEmailHtml } from "../mail/html";
+import { htmlReferencesCid, htmlToText, sanitizeEmailHtml } from "../mail/html";
 import { previewQuote, splitQuotedHtml, splitQuotedText } from "../mail/quote";
 import type { QuotePreview } from "../mail/quote";
 import { extractOtp, extractReceiptTotal, extractTracking, isVerified } from "../mail/inspect";
 import type { AccountStatsRow, AdminOverview } from "../db/queries";
 import { getUnreadCount } from "../db/queries";
+import { isAccountUsable } from "../auth/admin";
 import type {
   AccountDTO,
   AdminAccountDTO,
@@ -76,7 +77,7 @@ export function sessionAccountDTO(a: AccountRow): SessionAccountDTO {
     email: a.email,
     displayName: a.display_name,
     status: a.status,
-    unreadCount: a.status === "active" ? getUnreadCount(a.id) : 0,
+    unreadCount: isAccountUsable(a.status) ? getUnreadCount(a.id) : 0,
   };
 }
 
@@ -125,6 +126,9 @@ export function groupThreadDTO(t: GroupThreadRow): GroupThreadDTO {
     participants: parseAddrs(t.participants_json),
     muted: t.muted === 1,
     archived: t.archived === 1,
+    // Default-active: absent (e.g. groups-in-common) reads as in-inbox, so a group
+    // is only ever hidden when we positively know it's out of the Inbox.
+    inInbox: t.in_inbox !== 0,
   };
 }
 
@@ -140,6 +144,8 @@ export function contactDTO(
         | "custom_name"
         | "has_unsubscribe"
         | "has_direct"
+        | "in_inbox"
+        | "thread_count"
       >
     >,
 ): ContactDTO {
@@ -152,6 +158,8 @@ export function contactDTO(
     lastMessageAt: c.last_message_at,
     lastSnippet: c.last_snippet,
     messageCount: c.message_count,
+    // Present only on list rows (the subquery); single-contact reads omit it.
+    threadCount: c.thread_count ?? 0,
     unreadCount: c.unread_count,
     senderType: (c.sender_type as "person" | "channel" | "bot" | null) ?? "person",
     pinned: c.pinned === 1,
@@ -162,6 +170,9 @@ export function contactDTO(
     // Undefined (a singly-fetched contact) counts as direct, so it's never
     // wrongly hidden from the people tabs.
     hasDirect: c.has_direct !== 0,
+    // Same default-active rule: absent reads as in-inbox, so we only ever hide a
+    // contact when we positively know their 1:1 is out of the Inbox.
+    inInbox: c.in_inbox !== 0,
   };
 }
 
@@ -179,6 +190,7 @@ export function threadDTO(t: ThreadRow): ThreadDTO {
     isGroup: t.is_group === 1,
     muted: t.muted === 1,
     archived: t.archived === 1,
+    inInbox: t.in_inbox !== 0,
   };
 }
 
@@ -212,9 +224,18 @@ export function messageDTO(m: MessageRow): MessageDTO {
     return hit ? `/api/messages/${m.id}/attachments/${hit.index}?inline=1` : null;
   };
   const body = renderBody(m.body_html, m.body_text, resolveCid);
-  // Chips are the real (non-inline) attachments; inline parts render in the HTML.
+  // Chips are every part EXCEPT the ones the body actually embeds inline (those
+  // render in the HTML). Recomputed from a live cid-reference check rather than
+  // the stored `inline` flag, so a part carrying a leftover Content-ID it never
+  // uses (a forwarded inline image a client re-attached) still shows as a real
+  // attachment instead of vanishing — including on messages synced before the
+  // sync-side fix.
   const attachments: AttachmentDTO[] = metas
-    .filter((a) => !a.inline && !(a.contentType ?? "").toLowerCase().startsWith("text/calendar"))
+    .filter(
+      (a) =>
+        !(a.contentType ?? "").toLowerCase().startsWith("text/calendar") &&
+        !htmlReferencesCid(m.body_html, a.contentId),
+    )
     .map((a) => ({
       index: a.index,
       filename: a.filename,

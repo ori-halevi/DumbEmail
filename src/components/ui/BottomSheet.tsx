@@ -1,11 +1,16 @@
 "use client";
 
+import { useEffect, useRef } from "react";
 import { useOnEscape } from "@/components/util/useOnEscape";
 import { useBackClose } from "@/components/util/useBackClose";
+import { useKeyboardViewport } from "@/components/util/useKeyboardViewport";
+
+// How far the sheet must be dragged down before release dismisses it.
+const SWIPE_DISMISS_PX = 90;
 
 // The app's standard modal idiom: a dimmed backdrop with a panel that slides up
-// from the bottom (WhatsApp/Telegram-style). Tap outside, Esc, or the device
-// Back button to dismiss.
+// from the bottom (WhatsApp/Telegram-style). Dismiss by tapping outside, Esc,
+// the device Back button, or dragging the grabber down.
 export function BottomSheet({
   onClose,
   title,
@@ -17,15 +22,63 @@ export function BottomSheet({
 }) {
   useOnEscape(onClose);
   useBackClose(onClose);
+  // Clamp the whole overlay to the visual viewport so an input inside the sheet
+  // (rename, etc.) stays above the on-screen keyboard instead of behind it.
+  const containerRef = useRef<HTMLDivElement>(null);
+  useKeyboardViewport(containerRef);
+
+  const panelRef = useRef<HTMLDivElement>(null);
+  const dragStart = useRef<number | null>(null);
+
+  // Lock the page behind the sheet so momentum scroll doesn't bleed through the
+  // backdrop. Also remember focus and restore it on close (keyboard/SR users).
+  useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    const prevFocus = document.activeElement as HTMLElement | null;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      prevFocus?.focus?.();
+    };
+  }, []);
+
+  // Drag-to-dismiss, anchored to the grabber so it never fights the content's
+  // own scrolling. Follows the finger down, snaps back if released short.
+  function onGrabStart(e: React.TouchEvent) {
+    dragStart.current = e.touches[0].clientY;
+  }
+  function onGrabMove(e: React.TouchEvent) {
+    if (dragStart.current == null || !panelRef.current) return;
+    const dy = Math.max(0, e.touches[0].clientY - dragStart.current);
+    panelRef.current.style.transform = `translateY(${dy}px)`;
+  }
+  function onGrabEnd(e: React.TouchEvent) {
+    if (dragStart.current == null || !panelRef.current) return;
+    const dy = Math.max(0, e.changedTouches[0].clientY - dragStart.current);
+    panelRef.current.style.transform = "";
+    dragStart.current = null;
+    if (dy > SWIPE_DISMISS_PX) onClose();
+  }
+
   return (
-    <div className="fixed inset-0 z-50 flex flex-col justify-end" onClick={onClose}>
+    <div ref={containerRef} className="fixed inset-0 z-50 flex flex-col justify-end" onClick={onClose}>
       <div className="absolute inset-0 bg-black/40" />
       <div
+        ref={panelRef}
         className="relative z-10 mx-auto w-full max-w-2xl rounded-t-2xl pb-[max(0.75rem,env(safe-area-inset-bottom))]"
         style={{ background: "var(--chat-panel)" }}
         onClick={(e) => e.stopPropagation()}
       >
-        {title && <div className="px-4 pb-1 pt-3 text-base font-bold">{title}</div>}
+        {/* Grabber — also the drag-to-dismiss handle. */}
+        <div
+          className="flex justify-center pb-1 pt-2"
+          onTouchStart={onGrabStart}
+          onTouchMove={onGrabMove}
+          onTouchEnd={onGrabEnd}
+        >
+          <div className="h-1 w-9 rounded-full" style={{ background: "var(--border)" }} />
+        </div>
+        {title && <div className="px-4 pb-1 pt-1 text-base font-bold">{title}</div>}
         <div className="max-h-[80vh] overflow-y-auto">{children}</div>
       </div>
     </div>
@@ -52,7 +105,7 @@ export function SheetRow({
   return (
     <button
       onClick={onClick}
-      className="flex w-full items-center gap-3 px-4 py-3 text-start text-[15px] active:bg-black/5"
+      className="flex w-full items-center gap-3 px-4 py-3 text-start text-[0.9375rem] active:bg-black/5"
       style={danger ? { color: "#ef4444" } : undefined}
     >
       {icon && (
@@ -63,7 +116,7 @@ export function SheetRow({
       <span className="min-w-0 flex-1">
         <span className="block truncate font-medium">{label}</span>
         {sub && (
-          <span className="block truncate text-[12px]" style={{ color: "var(--muted)" }}>
+          <span className="block truncate text-[0.75rem]" style={{ color: "var(--muted)" }}>
             {sub}
           </span>
         )}
