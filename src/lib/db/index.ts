@@ -3,8 +3,10 @@
 import Database from "better-sqlite3";
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { env } from "../env";
-import { SCHEMA_SQL } from "./schema";
+import { DURABLE_SCHEMA_SQL, SCHEMA_SQL, MAIL_TABLES } from "./schema";
+import { ADDITIVE_COLUMNS } from "./migrations";
 
 function createDb(): Database.Database {
   const path = resolve(process.cwd(), env.databasePath);
@@ -20,52 +22,58 @@ function createDb(): Database.Database {
   // ~10 concurrent users hit one SQLite file; wait up to 5s for the write lock
   // instead of throwing SQLITE_BUSY under brief contention.
   db.pragma("busy_timeout = 5000");
-  db.exec(SCHEMA_SQL);
+  // The server persists ONLY the durable tables (accounts + avatar_cache). The
+  // mail tables are NEVER created here — they live in the browser's OPFS store and
+  // the relay's :memory: DB. So even a stray write can't land mail on disk.
+  db.exec(DURABLE_SCHEMA_SQL);
+  // Self-heal an upgraded instance whose file predates the split (and therefore
+  // still has the mail tables, possibly with data): drop them. Children-first so
+  // FK references don't block the DROP. This is the structural privacy guarantee.
+  dropMailTables(db);
   migrate(db);
   return db;
 }
 
-/** Additive column migrations for databases created before a column existed. */
+/** Strip every mail table off a DB (server disk only). Idempotent — DROP IF
+ *  EXISTS — so a fresh durable-only DB is a no-op and an old full DB is purged. */
+function dropMailTables(db: Database.Database): void {
+  for (const t of MAIL_TABLES) db.exec(`DROP TABLE IF EXISTS "${t}"`);
+}
+
+/** True if a table physically exists in this DB. Lets the shared migrate() skip
+ *  mail-table steps on the durable-only server disk DB. */
+function hasTable(db: Database.Database, name: string): boolean {
+  return !!db
+    .prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name = ?`)
+    .get(name);
+}
+
+/** Additive column migrations for databases created before a column existed.
+ *  The column set lives in [./migrations] (ADDITIVE_COLUMNS) so the browser's
+ *  OPFS DB can apply the exact same set and stay schema-compatible with rows the
+ *  relay ships via SELECT *. */
 function migrate(db: Database.Database): void {
-  addColumn(db, "threads", "participants_json", "TEXT");
-  addColumn(db, "threads", "is_group", "INTEGER NOT NULL DEFAULT 0");
-  // Phase 0 — architectural seams + sender classification.
-  addColumn(db, "accounts", "auth_type", "TEXT NOT NULL DEFAULT 'password'");
-  addColumn(db, "threads", "sender_type", "TEXT");
-  addColumn(db, "contacts", "sender_type", "TEXT");
-  addColumn(db, "messages", "bcc_json", "TEXT");
-  addColumn(db, "messages", "send_state", "TEXT");
-  addColumn(db, "messages", "list_unsubscribe", "TEXT");
-  addColumn(db, "messages", "list_id", "TEXT");
-  addColumn(db, "messages", "auth_results", "TEXT");
-  addColumn(db, "messages", "gm_thrid", "TEXT");
-  addColumn(db, "messages", "gm_labels", "TEXT");
-  // P3 — iMIP calendar invites (RSVP cards).
-  addColumn(db, "messages", "calendar_json", "TEXT");
-  addColumn(db, "messages", "rsvp_status", "TEXT");
-  // Per-account UI preferences (language, theme, …) as a JSON blob — synced
-  // across the user's devices so the app looks the same everywhere.
-  addColumn(db, "accounts", "prefs_json", "TEXT");
-  // User-chosen display names (aliases) on the local decoration layer — shown in
-  // place of the real header name / subject, which stays intact beside them.
-  addColumn(db, "contact_state", "custom_name", "TEXT");
-  addColumn(db, "thread_state", "custom_name", "TEXT");
-  // Silent members: addresses auto-Bcc'd on every outgoing message in this
-  // thread. Local-only (🟡 layer) — they never enter the visible roster
-  // (recomputeThreadParticipants reads only to/cc), they only ride along as Bcc.
-  addColumn(db, "thread_state", "silent_bcc", "TEXT");
-  // Inbox-vs-Archived split: whether each message is currently in the Inbox.
-  // `addColumn` reports whether it actually added the column, so the one-time
+  // `addColumn` reports whether it actually added the column, so the in_inbox
   // backfill below is tied to the column appearing (not just to user_version) —
   // a half-applied state can never leave queries reading a column that's missing.
-  const addedInInbox = addColumn(db, "messages", "in_inbox", "INTEGER NOT NULL DEFAULT 1");
+  let addedInInbox = false;
+  for (const { table, column, decl } of ADDITIVE_COLUMNS) {
+    const added = addColumn(db, table, column, decl);
+    if (table === "messages" && column === "in_inbox") addedInInbox = added;
+  }
+  // The remaining steps all touch mail tables, which don't exist on the server
+  // disk DB (durable-only). Skip them there; they run in full on the :memory: and
+  // browser DBs, which carry the mail tables.
+  const hasMail = hasTable(db, "messages");
   // These indexes reference in_inbox, so they're created HERE (after the column
   // exists) rather than in schema.ts, which runs before this migration on an
   // existing DB. They serve the "is this conversation in the Inbox?" EXISTS checks.
-  db.exec(
-    `CREATE INDEX IF NOT EXISTS idx_messages_contact_inbox ON messages(contact_id, in_inbox);
-     CREATE INDEX IF NOT EXISTS idx_messages_thread_inbox ON messages(thread_id, in_inbox);`,
-  );
+  if (hasMail) {
+    db.exec(
+      `CREATE INDEX IF NOT EXISTS idx_messages_contact_inbox ON messages(contact_id, in_inbox);
+       CREATE INDEX IF NOT EXISTS idx_messages_thread_inbox ON messages(thread_id, in_inbox);`,
+    );
+  }
 
   // One-time avatar-cache resets (bump the version as the resolver chain changes):
   //   v1 — drop consumer-webmail favicons wrongly stamped on people.
@@ -79,7 +87,7 @@ function migrate(db: Database.Database): void {
   // v3 — backfill in_inbox for rows synced before the column existed (they all
   // default to 1). Runs when the column was just added OR the version hasn't been
   // stamped yet, so a previously-interrupted migration still completes.
-  if (addedInInbox || (db.pragma("user_version", { simple: true }) as number) < 3) {
+  if (hasMail && (addedInInbox || (db.pragma("user_version", { simple: true }) as number) < 3)) {
     backfillInInbox(db);
     db.pragma("user_version = 3");
   }
@@ -89,7 +97,7 @@ function migrate(db: Database.Database): void {
   // hidden from the attachment list AND the shared-media view while the body
   // never referenced them, so they vanished. Re-derive `inline` from a real cid
   // reference in the message HTML.
-  if ((db.pragma("user_version", { simple: true }) as number) < 4) {
+  if (hasMail && (db.pragma("user_version", { simple: true }) as number) < 4) {
     healInlineFlags(db);
     db.pragma("user_version = 4");
   }
@@ -159,13 +167,16 @@ function backfillInInbox(db: Database.Database): void {
   ).run();
 }
 
-/** Add a column if it's missing. Returns true iff it was actually added now. */
+/** Add a column if it's missing. Returns true iff it was actually added now.
+ *  No-ops when the table doesn't exist at all (the mail tables are absent from the
+ *  server disk DB), so the shared migration runs cleanly on the durable-only DB. */
 function addColumn(
   db: Database.Database,
   table: string,
   column: string,
   decl: string,
 ): boolean {
+  if (!hasTable(db, table)) return false;
   const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
   if (cols.some((c) => c.name === column)) return false;
   db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`);
@@ -174,8 +185,60 @@ function addColumn(
 
 const globalForDb = globalThis as unknown as { __dumbemailDb?: Database.Database };
 
-export const db: Database.Database = globalForDb.__dumbemailDb ?? createDb();
+// The on-disk cache singleton. Still the default for every request that doesn't
+// opt into a scoped override — so existing behavior is byte-for-byte unchanged.
+const diskDb: Database.Database = globalForDb.__dumbemailDb ?? createDb();
 
 if (process.env.NODE_ENV !== "production") {
-  globalForDb.__dumbemailDb = db;
+  globalForDb.__dumbemailDb = diskDb;
 }
+
+// ── Request-scoped DB override (zero-state relay) ─────────────────────────────
+// When a request runs inside runWithDb(memDb, …), every query in queries.ts (and
+// thus the whole sync engine) transparently targets memDb instead of the on-disk
+// cache. That's the load-bearing trick of the "fat client + ephemeral relay"
+// plan: sync.ts runs UNCHANGED against an in-RAM DB that's discarded when the
+// request ends, so the server persists nothing of the user's mail to disk.
+const dbScope = new AsyncLocalStorage<Database.Database>();
+
+function currentDb(): Database.Database {
+  return dbScope.getStore() ?? diskDb;
+}
+
+/** Route all DB access inside `fn` to `scoped` (e.g. a :memory: DB). */
+export function runWithDb<T>(scoped: Database.Database, fn: () => T): T {
+  return dbScope.run(scoped, fn);
+}
+
+/** A fresh in-memory DB with the full schema + migrations applied. The caller
+ *  owns its lifecycle and MUST call `.close()` when the request ends to free it
+ *  (and to keep the "nothing persisted" guarantee — :memory: dies with close). */
+export function createMemoryDb(): Database.Database {
+  const mem = new Database(":memory:");
+  // FK OFF on purpose: the relay hydrates partial "reconcile stubs" (message rows
+  // whose parent thread/contact aren't loaded) so the sync engine can detect flag
+  // changes + expunges. The engine never relies on cascade during syncAccount, and
+  // this DB is ephemeral, so enforcement buys nothing here. (The CLIENT's durable
+  // OPFS DB keeps FK ON.)
+  mem.pragma("foreign_keys = OFF");
+  mem.exec(SCHEMA_SQL);
+  migrate(mem);
+  return mem;
+}
+
+// The binding imported as `{ db }` everywhere. A Proxy so each property access
+// resolves against the *current* DB (scoped override or disk). Methods are bound
+// to the real Database instance so better-sqlite3 keeps its `this`.
+export const db: Database.Database = new Proxy({} as Database.Database, {
+  get(_t, prop) {
+    const real = currentDb() as unknown as Record<string | symbol, unknown>;
+    const v = real[prop];
+    return typeof v === "function"
+      ? (v as (...a: unknown[]) => unknown).bind(real)
+      : v;
+  },
+  set(_t, prop, value) {
+    (currentDb() as unknown as Record<string | symbol, unknown>)[prop] = value;
+    return true;
+  },
+});

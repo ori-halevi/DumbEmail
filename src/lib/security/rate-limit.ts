@@ -34,9 +34,7 @@ interface Bucket {
 const store = new Map<string, Bucket>();
 
 // Cap on tracked keys. A flood from many spoofed/unique sources would otherwise
-// grow the map without bound — a memory-exhaustion vector in its own right. When
-// we blow past the cap we drop everything (counters reset, i.e. fail-open) rather
-// than let the limiter itself become the DoS.
+// grow the map without bound — a memory-exhaustion vector in its own right.
 const MAX_KEYS = 50_000;
 const SWEEP_INTERVAL_MS = 60_000;
 let lastSweep = 0;
@@ -47,7 +45,21 @@ function sweep(now: number): void {
   for (const [key, bucket] of store) {
     if (bucket.resetAt <= now) store.delete(key);
   }
-  if (store.size > MAX_KEYS) store.clear();
+  // Still over cap after dropping expired buckets → a live flood of unique keys.
+  // Evict the LOWEST-COUNT buckets first (ties broken by soonest reset), instead
+  // of `store.clear()`-ing everything. A full clear — OR evicting by resetAt, which
+  // for fixed windows ≈ creation order and so sheds the EARLIEST-started bucket
+  // first — would drop a sustained brute-forcer's own high-count counter while the
+  // attacker's freshly-minted count=1 junk keys survive, turning the limiter into
+  // an amplifier. Counting up, the throwaway keys (count 1) go first and real
+  // attackers' accumulated counters are preserved.
+  if (store.size > MAX_KEYS) {
+    const sorted = [...store.entries()].sort(
+      (a, b) => a[1].count - b[1].count || a[1].resetAt - b[1].resetAt,
+    );
+    const toEvict = store.size - MAX_KEYS;
+    for (let i = 0; i < toEvict; i++) store.delete(sorted[i][0]);
+  }
 }
 
 /**

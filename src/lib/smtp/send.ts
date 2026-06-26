@@ -9,6 +9,7 @@ import { getSmtpAuth } from "../imap/auth";
 import { env } from "../env";
 import { detectSmtpServer } from "./providers";
 import { makeSnippet, normalizeEmail } from "../utils";
+import { sanitizePrefs } from "../prefs/prefs";
 import { textToHtml } from "../mail/quote";
 import { sanitizeEmailHtml } from "../mail/html";
 import {
@@ -18,6 +19,7 @@ import {
 } from "../imap/client";
 import { withAccountLock } from "../imap/lock";
 import {
+  getAccountPrefs,
   getAttachment,
   getContact,
   getMessage,
@@ -134,6 +136,13 @@ function resolveFrom(account: AccountRow, candidate: string | undefined): string
   return account.email;
 }
 
+/** Does this account want a read receipt (MDN) requested on outgoing mail? Read
+ *  from the synced prefs (present in :memory: on the zero-state relay too, since
+ *  the account row is hydrated with prefs_json). Off by default. */
+function wantsReadReceipt(account: AccountRow): boolean {
+  return sanitizePrefs(getAccountPrefs(account.id)).requestReceipts === true;
+}
+
 function buildTransport(account: AccountRow) {
   const smtpAuth = getSmtpAuth(account);
   const server = detectSmtpServer(account.email);
@@ -231,6 +240,10 @@ function synthSentRow(m: SentInsert): MessageRow {
     cc_json: m.ccJson,
     subject: m.subject,
     date: m.date,
+    // No server INTERNALDATE yet (this is a local mirror, imap_uid 0); use the send
+    // time so recency ordering (which keys off internal_date) places it correctly
+    // until the real Sent copy replaces it on the next sync.
+    internal_date: m.date,
     direction: "out",
     snippet: m.snippet,
     body_text: m.bodyText,
@@ -249,6 +262,11 @@ function synthSentRow(m: SentInsert): MessageRow {
     gm_labels: null,
     calendar_json: null,
     rsvp_status: null,
+    receipt_requested: m.receiptRequested ? 1 : 0,
+    read_receipt_at: null,
+    dn_to: null,
+    mdn_sent: 0,
+    bounce_reason: null,
     // A just-sent message keeps its conversation active/visible in the Inbox list.
     in_inbox: 1,
   };
@@ -357,6 +375,69 @@ export async function sendCalendarReply(
   });
 }
 
+/** Pull a bare address out of a "Name <addr>" / "addr" header value. */
+function extractAddress(s: string): string {
+  const m = /<([^>]+)>/.exec(s);
+  return normalizeEmail(m ? m[1] : s) || "";
+}
+
+/**
+ * Reply to a read-receipt request with our OWN read receipt — a real MDN (RFC 8098
+ * multipart/report). Only ever called from a deliberate user action; we never
+ * auto-send, because sending one reveals that (and when) you read a message. The
+ * MDN is machinery, not a chat message, so it's not mirrored into the cache.
+ */
+export async function sendMdn(
+  account: AccountRow,
+  opts: { to: string; originalMessageId: string | null; subject: string | null },
+): Promise<void> {
+  const to = extractAddress(opts.to);
+  if (!to || !EMAIL_RE.test(to)) throw new Error("כתובת לא תקינה לאישור קריאה");
+  const transport = buildTransport(account);
+  const domain = account.email.split("@")[1] || "dumbemail.local";
+  const boundary = `mdn_${crypto.randomUUID()}`;
+  const mdnId = `<${crypto.randomUUID()}@${domain}>`;
+  const fromHeader = account.display_name
+    ? `${account.display_name} <${account.email}>`
+    : account.email;
+  const subject = `Read: ${(opts.subject ?? "").trim()}`.trim();
+
+  const headers = [
+    `From: ${fromHeader}`,
+    `To: ${to}`,
+    `Subject: ${subject}`,
+    `Message-ID: ${mdnId}`,
+    ...(opts.originalMessageId ? [`In-Reply-To: ${opts.originalMessageId}`] : []),
+    "MIME-Version: 1.0",
+    `Content-Type: multipart/report; report-type=disposition-notification; boundary="${boundary}"`,
+  ];
+  const dnFields = [
+    `Reporting-UA: ${domain}; DumbEmail`,
+    `Final-Recipient: rfc822; ${account.email}`,
+    ...(opts.originalMessageId ? [`Original-Message-ID: ${opts.originalMessageId}`] : []),
+    "Disposition: manual-action/MDN-sent-manually; displayed",
+  ];
+  // Blank lines between header block / parts are structural MIME — keep them.
+  const raw = [
+    ...headers,
+    "",
+    `--${boundary}`,
+    "Content-Type: text/plain; charset=utf-8",
+    "",
+    "Your message was displayed. This is an automatic read receipt.",
+    "",
+    `--${boundary}`,
+    "Content-Type: message/disposition-notification",
+    "",
+    ...dnFields,
+    "",
+    `--${boundary}--`,
+    "",
+  ].join("\r\n");
+
+  await transport.sendMail({ envelope: { from: account.email, to }, raw });
+}
+
 export async function sendReply(account: AccountRow, input: SendInput): Promise<MessageRow> {
   const thread = getThread(account.id, input.threadId);
   if (!thread) throw new Error("שרשור לא נמצא");
@@ -454,6 +535,9 @@ export async function sendReply(account: AccountRow, input: SendInput): Promise<
   const fromAddr = resolveFrom(account, input.fromAddress);
 
   const attachments = input.attachments ?? [];
+  // Ask the recipient's client for a read receipt (MDN) when the user opted in —
+  // a real Disposition-Notification-To header, never on a note to yourself.
+  const requestReceipt = !isSelfChat && wantsReadReceipt(account);
   const now = Date.now();
   const mail: Mail.Options = {
     from: account.display_name
@@ -475,6 +559,7 @@ export async function sendReply(account: AccountRow, input: SendInput): Promise<
     messageId,
     inReplyTo: inReplyTo ?? undefined,
     references: refs.length ? refs.join(" ") : undefined,
+    headers: requestReceipt ? { "Disposition-Notification-To": fromAddr } : undefined,
     date: new Date(now),
   };
   // Deliver over SMTP + append a copy to the real Sent mailbox (non-Gmail).
@@ -510,6 +595,7 @@ export async function sendReply(account: AccountRow, input: SendInput): Promise<
       snippet: makeSnippet(input.body),
       attachmentsJson: attMetas.length ? JSON.stringify(attMetas) : null,
       hasAttachments: attMetas.length > 0,
+      receiptRequested: requestReceipt,
     },
     account.id,
     attachments,
@@ -612,6 +698,8 @@ export async function composeNew(
 
   const fromAddr = resolveFrom(account, input.fromAddress);
   const attachments = input.attachments ?? [];
+  // Ask for a read receipt (MDN) when opted in — never on a note to yourself.
+  const requestReceipt = !selfChat && wantsReadReceipt(account);
 
   const now = Date.now();
   const mail: Mail.Options = {
@@ -632,6 +720,7 @@ export async function composeNew(
         }))
       : undefined,
     messageId,
+    headers: requestReceipt ? { "Disposition-Notification-To": fromAddr } : undefined,
     date: new Date(now),
   };
   // Deliver over SMTP + append a copy to the real Sent mailbox (non-Gmail).
@@ -673,6 +762,7 @@ export async function composeNew(
       snippet: makeSnippet(input.body),
       attachmentsJson: attMetas.length ? JSON.stringify(attMetas) : null,
       hasAttachments: attMetas.length > 0,
+      receiptRequested: requestReceipt,
     },
     account.id,
     attachments,

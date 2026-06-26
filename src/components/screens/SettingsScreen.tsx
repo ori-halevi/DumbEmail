@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import {
   User,
   Palette,
@@ -17,12 +18,16 @@ import {
   Type,
   Plus,
   Trash2,
+  Eraser,
+  ChevronLeft,
 } from "lucide-react";
 import { Header } from "@/components/Header";
 import { useScreenBack } from "@/components/util/useBackClose";
 import { Avatar } from "@/components/Avatar";
 import { AppLink } from "@/components/AppLink";
 import { LogoutDialog } from "@/components/LogoutDialog";
+import { WipeDialog } from "@/components/WipeDialog";
+import { Flag } from "@/components/ui/Flag";
 import { usePrefs } from "@/components/prefs/PrefsProvider";
 import { api } from "@/lib/client/api";
 import { THEMES, type ThemeKey } from "@/lib/themes";
@@ -58,6 +63,7 @@ const STATUS_KEY: Record<string, "admin.status.active" | "admin.status.pending" 
 };
 
 const LANGS: LangPref[] = ["system", "he", "en"];
+const LANG_FLAG: Record<LangPref, "il" | "us" | null> = { system: null, he: "il", en: "us" };
 const COMPOSE_PRESET_COLORS = [
   "#dc2626",
   "#ea580c",
@@ -99,6 +105,7 @@ export function SettingsScreen({
   const [syncing, setSyncing] = useState(false);
   // Opens the log-out dialog (log out only vs. erase everything from the server).
   const [logoutOpen, setLogoutOpen] = useState(false);
+  const [wipeOpen, setWipeOpen] = useState(false);
 
   const shownName = displayNameFor(displayName, email);
   const statusColor = STATUS_COLOR[status] ?? STATUS_COLOR.error;
@@ -249,7 +256,7 @@ export function SettingsScreen({
               on the swatch drives the same CSS the chat canvas uses). */}
           <div className="px-4 py-3" style={{ borderBottom: "1px solid var(--border)" }}>
             <div className="mb-2 text-[0.8125rem] font-medium">{t("settings.wallpaper")}</div>
-            <div className="flex flex-wrap gap-2">
+            <div className="-mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-1" style={{ scrollbarWidth: "none" }}>
               {WALLPAPERS.map((w) => {
                 const selected = prefs.chatWallpaper === w.key;
                 return (
@@ -257,17 +264,26 @@ export function SettingsScreen({
                     key={w.key}
                     onClick={() => update({ chatWallpaper: w.key as WallpaperKey })}
                     aria-pressed={selected}
-                    className="flex items-center gap-2 rounded-full py-1.5 pe-3 ps-1.5 text-[0.8125rem]"
-                    style={{ border: `1px solid ${selected ? "var(--accent)" : "var(--border)"}`, background: selected ? "var(--chat-panel)" : "transparent" }}
+                    className="flex shrink-0 snap-start flex-col items-center gap-1.5"
                   >
                     <span
                       data-wallpaper={w.key}
-                      className="chat-wallpaper h-7 w-10 shrink-0 overflow-hidden rounded-md"
-                      style={{ background: "var(--chat-bg)", border: "1px solid var(--border)" }}
+                      className="chat-wallpaper relative h-28 w-20 overflow-hidden rounded-xl"
+                      style={{ backgroundColor: "var(--chat-bg)", border: `2px solid ${selected ? "var(--accent)" : "var(--border)"}` }}
                       aria-hidden
-                    />
-                    {t(`wallpaper.${w.key}`)}
-                    {selected && <Check className="h-4 w-4" style={{ color: "var(--accent)" }} />}
+                    >
+                      {selected && (
+                        <span
+                          className="absolute end-1 top-1 flex h-5 w-5 items-center justify-center rounded-full"
+                          style={{ background: "var(--accent)" }}
+                        >
+                          <Check className="h-3.5 w-3.5" style={{ color: "var(--accent-fg, #fff)" }} />
+                        </span>
+                      )}
+                    </span>
+                    <span className="text-[0.75rem]" style={{ color: selected ? "var(--accent)" : "var(--muted)" }}>
+                      {t(`wallpaper.${w.key}`)}
+                    </span>
                   </button>
                 );
               })}
@@ -289,6 +305,11 @@ export function SettingsScreen({
                     className="flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[0.8125rem]"
                     style={{ border: `1px solid ${selected ? "var(--accent)" : "var(--border)"}`, background: selected ? "var(--chat-panel)" : "transparent" }}
                   >
+                    {LANG_FLAG[l] ? (
+                      <Flag code={LANG_FLAG[l]!} className="h-[14px] w-5" />
+                    ) : (
+                      <Globe className="h-4 w-4" style={{ color: "var(--muted)" }} />
+                    )}
                     {t(`lang.${l}`)}
                     {selected && <Check className="h-4 w-4" style={{ color: "var(--accent)" }} />}
                   </button>
@@ -348,6 +369,42 @@ export function SettingsScreen({
             on={prefs.loadRemoteImages}
             onChange={(v) => update({ loadRemoteImages: v })}
           />
+          <ToggleRow
+            label={t("settings.chats.requestReceipts")}
+            hint={t("settings.chats.requestReceiptsHint")}
+            on={prefs.requestReceipts}
+            onChange={(v) => update({ requestReceipts: v })}
+          />
+          <div className="px-4 py-3" style={{ borderBottom: "1px solid var(--border)" }}>
+            <div className="text-[0.8125rem] font-medium">
+              {t("settings.chats.sendReceipts")}
+            </div>
+            <div className="mb-2 mt-0.5 text-[0.75rem]" style={{ color: "var(--muted)" }}>
+              {t("settings.chats.sendReceiptsHint")}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {(["never", "ask"] as const).map((mode) => {
+                const selected = prefs.sendReceipts === mode;
+                return (
+                  <button
+                    key={mode}
+                    onClick={() => update({ sendReceipts: mode })}
+                    aria-pressed={selected}
+                    className="rounded-full px-3 py-1.5 text-[0.8125rem]"
+                    style={{
+                      border: `1px solid ${selected ? "var(--accent)" : "var(--border)"}`,
+                      background: selected ? "var(--accent)" : "transparent",
+                      color: selected ? "#fff" : "var(--fg)",
+                    }}
+                  >
+                    {mode === "never"
+                      ? t("settings.chats.sendReceiptsNever")
+                      : t("settings.chats.sendReceiptsAsk")}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
           <ToggleRow
             label={t("settings.chats.undoSend")}
             hint={t("settings.chats.undoSendHint")}
@@ -600,6 +657,19 @@ export function SettingsScreen({
 
         {/* Data & storage */}
         <Section icon={<Database className="h-4 w-4" />} title={t("settings.section.data")}>
+          {/* "My data" — the user's data-transparency view (its own sub-screen). */}
+          <Link
+            href="/settings/data"
+            className="flex items-center gap-3 px-4 py-3 active:bg-black/5"
+            style={{ borderBottom: "1px solid var(--border)" }}
+          >
+            <ShieldCheck className="h-4 w-4" style={{ color: "var(--accent)" }} />
+            <div className="min-w-0 flex-1">
+              <div className="text-[0.875rem] font-medium">{t("mydata.open")}</div>
+              <div className="mt-0.5 text-[0.6875rem]" style={{ color: "var(--muted)" }}>{t("mydata.openHint")}</div>
+            </div>
+            <ChevronLeft className="h-4 w-4 shrink-0" style={{ color: "var(--muted)" }} />
+          </Link>
           <div className="px-4 py-3">
             <p className="mb-3 text-[0.75rem]" style={{ color: "var(--muted)" }}>{t("settings.data.hint")}</p>
             <button
@@ -612,6 +682,21 @@ export function SettingsScreen({
               {t("settings.data.syncNow")}
             </button>
             {syncNote && <p className="mt-2 text-[0.75rem]" style={{ color: "var(--muted)" }}>{syncNote}</p>}
+          </div>
+          {/* "Fresh start": wipe all this account's data (here + on the server) but
+              stay signed in — no re-login, no re-approval. */}
+          <div className="px-4 py-3" style={{ borderTop: "1px solid var(--border)" }}>
+            <button
+              onClick={() => setWipeOpen(true)}
+              className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium"
+              style={{ border: "1px solid var(--border)", color: "#ef4444" }}
+            >
+              <Eraser className="h-4 w-4" />
+              {t("wipe.buttonLabel")}
+            </button>
+            <p className="mt-2 text-[0.75rem]" style={{ color: "var(--muted)" }}>
+              {t("wipe.buttonDesc")}
+            </p>
           </div>
         </Section>
 
@@ -644,6 +729,7 @@ export function SettingsScreen({
       {logoutOpen && (
         <LogoutDialog email={email} onClose={() => setLogoutOpen(false)} />
       )}
+      {wipeOpen && <WipeDialog email={email} onClose={() => setWipeOpen(false)} />}
     </div>
   );
 }

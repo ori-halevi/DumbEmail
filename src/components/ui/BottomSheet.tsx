@@ -112,6 +112,7 @@ export function SheetRow({
   sub,
   trailing,
   danger,
+  subWrap,
   onClick,
 }: {
   icon?: React.ReactNode;
@@ -119,12 +120,16 @@ export function SheetRow({
   sub?: React.ReactNode;
   trailing?: React.ReactNode;
   danger?: boolean;
+  // By default the subtitle is a single truncated line (compact menu rows). Set this
+  // for explanatory rows whose subtitle is a full sentence that must be read in full —
+  // it then wraps across as many lines as it needs instead of cutting off with "…".
+  subWrap?: boolean;
   onClick?: () => void;
 }) {
   return (
     <button
       onClick={onClick}
-      className="flex w-full items-center gap-3 px-4 py-3 text-start text-[0.9375rem] active:bg-black/5"
+      className={`flex w-full gap-3 px-4 py-3 text-start text-[0.9375rem] active:bg-black/5 ${subWrap ? "items-start" : "items-center"}`}
       style={danger ? { color: "#ef4444" } : undefined}
     >
       {icon && (
@@ -135,7 +140,10 @@ export function SheetRow({
       <span className="min-w-0 flex-1">
         <span className="block truncate font-medium">{label}</span>
         {sub && (
-          <span className="block truncate text-[0.75rem]" style={{ color: "var(--muted)" }}>
+          <span
+            className={`block text-[0.75rem] ${subWrap ? "break-words leading-relaxed" : "truncate"}`}
+            style={{ color: "var(--muted)" }}
+          >
             {sub}
           </span>
         )}

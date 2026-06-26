@@ -241,8 +241,26 @@ export function dropContact(account: string, contactId: string): void {
   writeBundle(account, b);
 }
 
-// Drop every snapshot (all accounts) AND the cached page shells. Called on logout
-// so a shared device doesn't keep one user's contact names/snippets in
+// Drop ONE account's snapshot bundle (every schema version), leaving other
+// accounts' snapshots intact. For a single-account logout where another mailbox
+// stays signed in — we erase the leaving account's cached contact names/snippets
+// without disturbing the account that's still in use. The SW page shells (no mail
+// content) are left alone here; only the fully-out path (clearSnapshots) drops them.
+export function clearAccountSnapshot(account: string): void {
+  try {
+    const suffix = `:${account.trim().toLowerCase()}`;
+    for (const k of Object.keys(localStorage)) {
+      // Keys look like `snap:<version>:<email>`; the leading colon in `suffix`
+      // prevents "a@b.com" from also matching a sibling "xa@b.com".
+      if (k.startsWith("snap:") && k.endsWith(suffix)) localStorage.removeItem(k);
+    }
+  } catch {
+    /* storage unavailable — nothing to clear */
+  }
+}
+
+// Drop every snapshot (all accounts) AND the cached page shells. Called on a full
+// logout so a shared device doesn't keep one user's contact names/snippets in
 // localStorage or their account-stamped page shells in the SW cache.
 export function clearSnapshots(): void {
   try {

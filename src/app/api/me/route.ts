@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getSessionAccount, getSessionAccounts } from "@/lib/auth/session";
-import { isAdminEmail } from "@/lib/auth/admin";
+import { isActiveAdmin } from "@/lib/auth/admin";
 import { getAccountById, setAccountDisplayName } from "@/lib/db/queries";
 import { accountDTO, sessionAccountDTO } from "@/lib/api/serialize";
 
@@ -15,7 +15,7 @@ export async function GET() {
   const session = await getSessionAccounts();
   return NextResponse.json({
     account: accountDTO(account),
-    isAdmin: isAdminEmail(account.email),
+    isAdmin: isActiveAdmin(account),
     accounts: (session?.accounts ?? [account]).map(sessionAccountDTO),
     activeId: session?.activeId ?? account.id,
   });
@@ -42,6 +42,6 @@ export async function PATCH(req: Request) {
   return NextResponse.json({
     ok: true,
     account: accountDTO(updated),
-    isAdmin: isAdminEmail(updated.email),
+    isAdmin: isActiveAdmin(updated),
   });
 }

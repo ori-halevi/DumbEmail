@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getSessionAccount } from "@/lib/auth/session";
-import { isAdminEmail } from "@/lib/auth/admin";
+import { isActiveAdmin } from "@/lib/auth/admin";
 import { listAccountStats } from "@/lib/db/queries";
 import { adminAccountDTO } from "@/lib/api/serialize";
 
@@ -11,7 +11,7 @@ export const runtime = "nodejs";
 export async function GET() {
   const account = await getSessionAccount();
   if (!account) return NextResponse.json({ error: "לא מחובר" }, { status: 401 });
-  if (!isAdminEmail(account.email))
+  if (!isActiveAdmin(account))
     return NextResponse.json({ error: "אין הרשאה" }, { status: 403 });
 
   return NextResponse.json({ accounts: listAccountStats().map(adminAccountDTO) });

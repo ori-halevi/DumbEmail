@@ -6,18 +6,25 @@ import type {
   AttachmentRow,
   AvatarCacheRow,
   ContactRow,
-  ContactListRow,
-  ContactStateRow,
   Direction,
-  GroupThreadRow,
   MessageRow,
   SyncStateRow,
   ThreadRow,
-  ThreadStateRow,
 } from "./types";
 import { avatarColor, normalizeEmail } from "../utils";
 
 const uuid = () => crypto.randomUUID();
+
+/** Whether a table physically exists in the CURRENT db (disk vs :memory:). The
+ *  server disk DB holds only the durable tables (accounts + avatar_cache); the
+ *  mail tables live solely in the browser/relay :memory: DBs. So a handful of
+ *  functions that can run in EITHER context (account badge, admin stats, cache
+ *  wipe) guard their mail-table SQL on this and degrade to 0 / no-op on disk. */
+function tableExists(name: string): boolean {
+  return !!db
+    .prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name = ?`)
+    .get(name);
+}
 
 // ── Accounts ────────────────────────────────────────────────────────────────
 
@@ -68,13 +75,6 @@ export function createAccount(input: {
   return getAccountById(id)!;
 }
 
-/** All accounts, newest first — for the admin approval panel. */
-export function listAccounts(): AccountRow[] {
-  return db
-    .prepare(`SELECT * FROM accounts ORDER BY created_at DESC`)
-    .all() as AccountRow[];
-}
-
 /** How many accounts exist at all — used to detect the very first login so a
  *  no-admin deploy can bootstrap instead of dead-locking on the approval gate. */
 export function countAccounts(): number {
@@ -100,6 +100,9 @@ export function getAccountById(id: string): AccountRow | undefined {
  *  (at either the contact or thread level), so a wall of muted newsletters can't
  *  inflate the badge to disagree with the per-chat list. */
 export function getUnreadCount(id: string, now: number = Date.now()): number {
+  // On the server disk DB there are no messages (mail lives in the browser), so
+  // the badge is computed client-side from OPFS; report 0 here.
+  if (!tableExists("messages")) return 0;
   const row = db
     .prepare(
       `SELECT COUNT(*) AS n FROM messages m
@@ -165,6 +168,32 @@ export function deleteAvatarFor(email: string): void {
   db.prepare(`DELETE FROM avatar_cache WHERE email = ?`).run(normalizeEmail(email));
 }
 
+/** Metadata (no blob) of a single cached avatar — for the data-transparency view,
+ *  where we show the user/admin WHAT is cached without shipping the image bytes. */
+export interface AvatarMeta {
+  source: string;
+  content_type: string | null;
+  bytes: number;
+  fetched_at: number;
+}
+export function getAvatarMeta(email: string): AvatarMeta | undefined {
+  const row = db
+    .prepare(
+      `SELECT source, content_type, fetched_at, LENGTH(data) AS bytes
+         FROM avatar_cache WHERE email = ?`,
+    )
+    .get(normalizeEmail(email)) as
+    | { source: string; content_type: string | null; fetched_at: number; bytes: number | null }
+    | undefined;
+  if (!row) return undefined;
+  return {
+    source: row.source,
+    content_type: row.content_type,
+    bytes: row.bytes ?? 0,
+    fetched_at: row.fetched_at,
+  };
+}
+
 /** Read the account's stored UI preferences (language/theme/…), or {} if none. */
 export function getAccountPrefs(id: string): Record<string, unknown> {
   const row = db.prepare(`SELECT prefs_json FROM accounts WHERE id = ?`).get(id) as
@@ -206,43 +235,6 @@ export function upsertContact(
     id: string;
   };
   return row.id;
-}
-
-export function listContacts(accountId: string, search?: string): ContactListRow[] {
-  // Join each contact with its local state so the main list can pin/mute/snooze/
-  // archive without a second round-trip. Ordering (pin-first, snooze/archive
-  // visibility) is applied client-side over this recency-sorted set.
-  const base = `
-    SELECT c.*, cs.pinned, cs.muted, cs.archived, cs.snoozed_until, cs.custom_name,
-           EXISTS(SELECT 1 FROM messages m
-                   WHERE m.account_id = c.account_id AND m.contact_id = c.id
-                     AND m.list_unsubscribe IS NOT NULL) AS has_unsubscribe,
-           EXISTS(SELECT 1 FROM threads t
-                   WHERE t.account_id = c.account_id AND t.contact_id = c.id
-                     AND t.is_group = 0) AS has_direct,
-           EXISTS(SELECT 1 FROM messages m
-                    JOIN threads t ON t.id = m.thread_id
-                   WHERE m.account_id = c.account_id AND m.contact_id = c.id
-                     AND t.is_group = 0 AND m.in_inbox = 1) AS in_inbox,
-           (SELECT COUNT(*) FROM threads t
-                   WHERE t.account_id = c.account_id AND t.contact_id = c.id
-                     AND t.is_group = 0 AND t.message_count > 0) AS thread_count
-      FROM contacts c
-      LEFT JOIN contact_state cs
-        ON cs.account_id = c.account_id AND cs.contact_id = c.id
-     WHERE c.account_id = ?`;
-  const order = ` ORDER BY (c.last_message_at IS NULL), c.last_message_at DESC`;
-  if (search && search.trim()) {
-    const q = `%${search.trim().toLowerCase()}%`;
-    // Match the real name, the address, OR the user's custom alias — so a renamed
-    // contact is found by either, and the original is never lost to search.
-    return db
-      .prepare(
-        `${base} AND (lower(c.name) LIKE ? OR c.email LIKE ? OR lower(cs.custom_name) LIKE ?)${order}`,
-      )
-      .all(accountId, q, q, q) as ContactListRow[];
-  }
-  return db.prepare(`${base}${order}`).all(accountId) as ContactListRow[];
 }
 
 export function getContact(accountId: string, contactId: string): ContactRow | undefined {
@@ -309,15 +301,6 @@ export function putAvatar(
   ).run(normalizeEmail(email), source, contentType, data, Date.now());
 }
 
-export interface MediaRow {
-  message_id: string;
-  idx: number;
-  filename: string | null;
-  content_type: string | null;
-  size: number;
-  date: number;
-}
-
 /** Every IMAP UID we already hold for a mailbox — to skip re-importing on a
  *  server-side search. */
 export function listMailboxUids(accountId: string, mailbox: string): number[] {
@@ -326,106 +309,6 @@ export function listMailboxUids(accountId: string, mailbox: string): number[] {
       .prepare(`SELECT imap_uid FROM messages WHERE account_id = ? AND mailbox = ?`)
       .all(accountId, mailbox) as { imap_uid: number }[]
   ).map((r) => r.imap_uid);
-}
-
-/** All downloaded (non-inline) attachments shared with a contact, newest first. */
-export function listContactMedia(accountId: string, contactId: string): MediaRow[] {
-  return db
-    .prepare(
-      `SELECT a.message_id, a.idx, a.filename, a.content_type, a.size, m.date
-         FROM attachments a
-         JOIN messages m ON m.id = a.message_id
-        WHERE a.account_id = ? AND m.contact_id = ? AND a.inline = 0
-        ORDER BY m.date DESC
-        LIMIT 300`,
-    )
-    .all(accountId, contactId) as MediaRow[];
-}
-
-/** Shared files/images of ONE thread — scoped by thread_id (not contact_id), so a
- *  group's gallery is exactly that group's, never bled in from a member's 1:1. */
-export function listThreadMedia(accountId: string, threadId: string): MediaRow[] {
-  return db
-    .prepare(
-      `SELECT a.message_id, a.idx, a.filename, a.content_type, a.size, m.date
-         FROM attachments a
-         JOIN messages m ON m.id = a.message_id
-        WHERE a.account_id = ? AND m.thread_id = ? AND a.inline = 0
-        ORDER BY m.date DESC
-        LIMIT 300`,
-    )
-    .all(accountId, threadId) as MediaRow[];
-}
-
-/** The raw List-Unsubscribe of this contact's most recent message that has one. */
-export function getLatestUnsubscribe(accountId: string, contactId: string): string | null {
-  const row = db
-    .prepare(
-      `SELECT list_unsubscribe FROM messages
-        WHERE account_id = ? AND contact_id = ? AND list_unsubscribe IS NOT NULL
-        ORDER BY date DESC LIMIT 1`,
-    )
-    .get(accountId, contactId) as { list_unsubscribe: string | null } | undefined;
-  return row?.list_unsubscribe ?? null;
-}
-
-// ── Contact state (app-local: pin / mute / archive / snooze) ────────────────
-
-export function getContactState(
-  accountId: string,
-  contactId: string,
-): ContactStateRow | undefined {
-  return db
-    .prepare(`SELECT * FROM contact_state WHERE account_id = ? AND contact_id = ?`)
-    .get(accountId, contactId) as ContactStateRow | undefined;
-}
-
-function setContactStateFlag(
-  accountId: string,
-  contactId: string,
-  column: "pinned" | "muted" | "archived",
-  value: boolean,
-): void {
-  db.prepare(
-    `INSERT INTO contact_state (account_id, contact_id, ${column})
-       VALUES (?, ?, ?)
-     ON CONFLICT(account_id, contact_id) DO UPDATE SET ${column} = excluded.${column}`,
-  ).run(accountId, contactId, value ? 1 : 0);
-}
-
-export const setContactPinned = (a: string, c: string, v: boolean) =>
-  setContactStateFlag(a, c, "pinned", v);
-export const setContactMuted = (a: string, c: string, v: boolean) =>
-  setContactStateFlag(a, c, "muted", v);
-export const setContactArchived = (a: string, c: string, v: boolean) =>
-  setContactStateFlag(a, c, "archived", v);
-
-/** Snooze a contact until `until` (epoch ms), or null to un-snooze. */
-export function setContactSnoozed(
-  accountId: string,
-  contactId: string,
-  until: number | null,
-): void {
-  db.prepare(
-    `INSERT INTO contact_state (account_id, contact_id, snoozed_until)
-       VALUES (?, ?, ?)
-     ON CONFLICT(account_id, contact_id) DO UPDATE SET snoozed_until = excluded.snoozed_until`,
-  ).run(accountId, contactId, until);
-}
-
-/** Set (or clear, with null/blank) a user-chosen alias for a contact. The real
- *  header name is left untouched — this is a local-only display preference. */
-export function setContactCustomName(
-  accountId: string,
-  contactId: string,
-  name: string | null,
-): void {
-  const value = name?.trim() || null;
-  db.prepare(
-    `INSERT INTO contact_state (account_id, contact_id, custom_name)
-       VALUES (?, ?, ?)
-     ON CONFLICT(account_id, contact_id) DO UPDATE SET custom_name = excluded.custom_name`,
-  ).run(accountId, contactId, value);
 }
 
 // ── Threads ─────────────────────────────────────────────────────────────────
@@ -446,23 +329,6 @@ export function upsertThread(
     )
     .get(uuid(), accountId, contactId, threadKey, subject) as { id: string };
   return row.id;
-}
-
-/**
- * "Saved Messages" — the chat with yourself — is simply the contact whose address
- * is your own. Its notes thread naturally like any contact's (one topic per
- * subject), so this just ensures that contact exists and returns its id; the
- * client opens its topic list. Created on first use even when still empty.
- */
-export function getOrCreateSelfContact(
-  accountId: string,
-  email: string,
-  name: string | null,
-): { contactId: string } {
-  const contactId = upsertContact(accountId, email, name);
-  // It's a conversation the user opened — keep it in Chats, never Channels/Bots.
-  markContactAsPerson(contactId);
-  return { contactId };
 }
 
 // A contact's own conversations are its *direct* (1:1) threads only. A thread
@@ -526,183 +392,6 @@ export function getThread(accountId: string, threadId: string): ThreadRow | unde
     .get(accountId, threadId) as ThreadRow | undefined;
 }
 
-/** Group threads (2+ other participants) for the Groups tab, newest first. */
-export function listGroupThreads(accountId: string): GroupThreadRow[] {
-  return db
-    .prepare(
-      `SELECT t.id, t.contact_id, t.subject, t.snippet, t.last_message_at,
-              t.unread_count, t.participants_json, ts.custom_name, ts.muted, ts.archived,
-              EXISTS(SELECT 1 FROM messages m
-                      WHERE m.thread_id = t.id AND m.in_inbox = 1) AS in_inbox
-         FROM threads t
-         LEFT JOIN thread_state ts
-           ON ts.account_id = t.account_id AND ts.thread_id = t.id
-        WHERE t.account_id = ? AND t.is_group = 1 AND t.message_count > 0
-        ORDER BY (t.last_message_at IS NULL), t.last_message_at DESC`,
-    )
-    .all(accountId) as GroupThreadRow[];
-}
-
-/** Group threads (2+ others) this contact is a participant in — "groups in common". */
-export function listGroupsInCommon(accountId: string, email: string): GroupThreadRow[] {
-  const target = email.toLowerCase();
-  const rows = db
-    .prepare(
-      `SELECT t.id, t.contact_id, t.subject, t.snippet, t.last_message_at,
-              t.unread_count, t.participants_json, ts.custom_name, ts.muted, ts.archived
-         FROM threads t
-         LEFT JOIN thread_state ts
-           ON ts.account_id = t.account_id AND ts.thread_id = t.id
-        WHERE t.account_id = ? AND t.is_group = 1
-        ORDER BY (t.last_message_at IS NULL), t.last_message_at DESC`,
-    )
-    .all(accountId) as GroupThreadRow[];
-  return rows.filter((r) => {
-    if (!r.participants_json) return false;
-    try {
-      const arr = JSON.parse(r.participants_json) as { address?: string | null }[];
-      return (
-        Array.isArray(arr) &&
-        arr.some((p) => (p.address ?? "").toLowerCase() === target)
-      );
-    } catch {
-      return false;
-    }
-  });
-}
-
-export interface SharedLinkRow {
-  url: string;
-  messageId: string;
-  threadId: string;
-  date: number;
-}
-
-interface BodyRow {
-  id: string;
-  thread_id: string;
-  date: number;
-  body_text: string | null;
-}
-
-/** Extract unique http(s) URLs from message bodies, newest-first, deduped. Scans
- *  visible plain-text only, to avoid HTML tracking/asset noise. */
-function linksFromBodies(rows: BodyRow[], max: number): SharedLinkRow[] {
-  const out: SharedLinkRow[] = [];
-  const seen = new Set<string>();
-  const re = /https?:\/\/[^\s<>"'`)\]]+/gi;
-  for (const m of rows) {
-    const matches = m.body_text?.match(re);
-    if (!matches) continue;
-    for (const raw of matches) {
-      const url = raw.replace(/[.,;:!?)\]]+$/, "");
-      if (url.length < 8 || url.length > 2048) continue;
-      const key = url.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push({ url, messageId: m.id, threadId: m.thread_id, date: m.date });
-      if (out.length >= max) return out;
-    }
-  }
-  return out;
-}
-
-/** URLs the contact shared (or we shared with them), newest first, de-duplicated. */
-export function listContactLinks(
-  accountId: string,
-  contactId: string,
-  max = 150,
-): SharedLinkRow[] {
-  const rows = db
-    .prepare(
-      `SELECT id, thread_id, date, body_text
-         FROM messages
-        WHERE account_id = ? AND contact_id = ? AND body_text IS NOT NULL
-        ORDER BY date DESC
-        LIMIT 400`,
-    )
-    .all(accountId, contactId) as BodyRow[];
-  return linksFromBodies(rows, max);
-}
-
-/** URLs shared in ONE thread — scoped by thread_id, for the group profile. */
-export function listThreadLinks(
-  accountId: string,
-  threadId: string,
-  max = 150,
-): SharedLinkRow[] {
-  const rows = db
-    .prepare(
-      `SELECT id, thread_id, date, body_text
-         FROM messages
-        WHERE account_id = ? AND thread_id = ? AND body_text IS NOT NULL
-        ORDER BY date DESC
-        LIMIT 400`,
-    )
-    .all(accountId, threadId) as BodyRow[];
-  return linksFromBodies(rows, max);
-}
-
-// ── Thread state (app-local: pin / mute / archive / snooze) ─────────────────
-
-export function getThreadState(
-  accountId: string,
-  threadId: string,
-): ThreadStateRow | undefined {
-  return db
-    .prepare(`SELECT * FROM thread_state WHERE account_id = ? AND thread_id = ?`)
-    .get(accountId, threadId) as ThreadStateRow | undefined;
-}
-
-/** Upsert one boolean field (pinned/muted/archived) of a thread's local state. */
-function setThreadFlag(
-  accountId: string,
-  threadId: string,
-  column: "pinned" | "muted" | "archived",
-  value: boolean,
-): void {
-  db.prepare(
-    `INSERT INTO thread_state (account_id, thread_id, ${column})
-       VALUES (?, ?, ?)
-     ON CONFLICT(account_id, thread_id) DO UPDATE SET ${column} = excluded.${column}`,
-  ).run(accountId, threadId, value ? 1 : 0);
-}
-
-export const setThreadPinned = (a: string, t: string, v: boolean) =>
-  setThreadFlag(a, t, "pinned", v);
-export const setThreadMuted = (a: string, t: string, v: boolean) =>
-  setThreadFlag(a, t, "muted", v);
-export const setThreadArchived = (a: string, t: string, v: boolean) =>
-  setThreadFlag(a, t, "archived", v);
-
-/** Snooze a thread until `until` (epoch ms), or pass null to un-snooze. */
-export function setThreadSnoozed(
-  accountId: string,
-  threadId: string,
-  until: number | null,
-): void {
-  db.prepare(
-    `INSERT INTO thread_state (account_id, thread_id, snoozed_until)
-       VALUES (?, ?, ?)
-     ON CONFLICT(account_id, thread_id) DO UPDATE SET snoozed_until = excluded.snoozed_until`,
-  ).run(accountId, threadId, until);
-}
-
-/** Set (or clear, with null/blank) a user-chosen alias for a conversation/group.
- *  The real email subject is left untouched — this is a local display preference. */
-export function setThreadCustomName(
-  accountId: string,
-  threadId: string,
-  name: string | null,
-): void {
-  const value = name?.trim() || null;
-  db.prepare(
-    `INSERT INTO thread_state (account_id, thread_id, custom_name)
-       VALUES (?, ?, ?)
-     ON CONFLICT(account_id, thread_id) DO UPDATE SET custom_name = excluded.custom_name`,
-  ).run(accountId, threadId, value);
-}
-
 /** A silent member of a conversation — an address auto-Bcc'd on every outgoing
  *  message in the thread. Lives on the 🟡 local layer; never enters the visible
  *  roster (see recomputeThreadParticipants, which reads only to/cc). */
@@ -729,21 +418,6 @@ export function getThreadSilentBcc(accountId: string, threadId: string): SilentM
   }
 }
 
-/** Replace the thread's silent-member list (pass [] to clear). Local-only —
- *  nothing is sent until the next message rides these along as Bcc. */
-export function setThreadSilentBcc(
-  accountId: string,
-  threadId: string,
-  members: SilentMember[],
-): void {
-  const value = members.length ? JSON.stringify(members) : null;
-  db.prepare(
-    `INSERT INTO thread_state (account_id, thread_id, silent_bcc)
-       VALUES (?, ?, ?)
-     ON CONFLICT(account_id, thread_id) DO UPDATE SET silent_bcc = excluded.silent_bcc`,
-  ).run(accountId, threadId, value);
-}
-
 // ── Messages ──────────────────────────────────────────────────────────────
 
 export interface InsertMessageInput {
@@ -761,6 +435,9 @@ export interface InsertMessageInput {
   ccJson: string | null;
   subject: string | null;
   date: number;
+  // IMAP INTERNALDATE (real mailbox receive time). The ordering ground truth; the
+  // `date` header above is display-only. NULL only when the server omits it.
+  internalDate: number | null;
   direction: Direction;
   snippet: string | null;
   seen: boolean;
@@ -772,6 +449,9 @@ export interface InsertMessageInput {
   authResults: string | null;
   gmThrid: string | null;
   gmLabels: string | null;
+  // Disposition-Notification-To on an incoming message: the address its sender
+  // asks us to notify when we read it (a read-receipt request). NULL when absent.
+  dnTo: string | null;
   // Whether this message is currently in the Inbox (Gmail: has the \Inbox label;
   // others: lives in the INBOX mailbox). Drives the Inbox-vs-Archived split.
   inInbox: boolean;
@@ -808,9 +488,9 @@ export function insertMessageEnvelope(m: InsertMessageInput): boolean {
       `INSERT OR IGNORE INTO messages
         (id, account_id, thread_id, contact_id, mailbox, imap_uid, message_id,
          in_reply_to, refs, from_email, from_name, to_json, cc_json, subject,
-         date, direction, snippet, has_body, seen, flagged, has_attachments, attachments_json,
-         list_unsubscribe, list_id, auth_results, gm_thrid, gm_labels, in_inbox)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         date, internal_date, direction, snippet, has_body, seen, flagged, has_attachments, attachments_json,
+         list_unsubscribe, list_id, auth_results, gm_thrid, gm_labels, dn_to, in_inbox)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       uuid(),
@@ -828,6 +508,7 @@ export function insertMessageEnvelope(m: InsertMessageInput): boolean {
       m.ccJson,
       m.subject,
       m.date,
+      m.internalDate,
       m.direction,
       m.snippet,
       m.seen ? 1 : 0,
@@ -839,6 +520,7 @@ export function insertMessageEnvelope(m: InsertMessageInput): boolean {
       m.authResults,
       m.gmThrid,
       m.gmLabels,
+      m.dnTo,
       m.inInbox ? 1 : 0,
     );
   if (res.changes > 0) return true;
@@ -923,15 +605,17 @@ export function insertSentMessage(m: {
   snippet: string | null;
   attachmentsJson: string | null;
   hasAttachments: boolean;
+  // We attached a Disposition-Notification-To header asking for a read receipt.
+  receiptRequested?: boolean;
 }): MessageRow {
   const id = uuid();
   db.prepare(
     `INSERT OR IGNORE INTO messages
        (id, account_id, thread_id, contact_id, mailbox, imap_uid, message_id,
         in_reply_to, refs, from_email, from_name, to_json, cc_json, subject,
-        date, direction, snippet, body_text, body_html, has_body, seen, flagged,
-        has_attachments, attachments_json, bcc_json, send_state)
-     VALUES (?, ?, ?, ?, 'Sent', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'out', ?, ?, ?, 1, 1, 0, ?, ?, ?, 'sent')`,
+        date, internal_date, direction, snippet, body_text, body_html, has_body, seen, flagged,
+        has_attachments, attachments_json, bcc_json, send_state, receipt_requested)
+     VALUES (?, ?, ?, ?, 'Sent', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'out', ?, ?, ?, 1, 1, 0, ?, ?, ?, 'sent', ?)`,
   ).run(
     id,
     m.accountId,
@@ -946,16 +630,71 @@ export function insertSentMessage(m: {
     m.ccJson,
     m.subject,
     m.date,
+    m.date, // internal_date: a message we just sent landed in the mailbox now → its send time
     m.snippet,
     m.bodyText,
     m.bodyHtml,
     m.hasAttachments ? 1 : 0,
     m.attachmentsJson,
     m.bccJson,
+    m.receiptRequested ? 1 : 0,
   );
   return (db
     .prepare(`SELECT * FROM messages WHERE account_id = ? AND message_id = ?`)
     .get(m.accountId, m.messageId)) as MessageRow;
+}
+
+/**
+ * Record that an incoming MDN (read receipt) confirmed the recipient read one of
+ * OUR sent messages. Matched by the original RFC Message-ID the MDN references.
+ * Scoped to outgoing mail and only set once (first confirmation wins) so a
+ * duplicate/late MDN can't rewrite the read time. Returns true if it matched a
+ * tracked message — lets the caller suppress the MDN only when it's actually ours.
+ */
+export function markReadReceipt(accountId: string, messageId: string, at: number): boolean {
+  const res = db
+    .prepare(
+      `UPDATE messages SET read_receipt_at = ?
+         WHERE account_id = ? AND message_id = ? AND direction = 'out'
+           AND read_receipt_at IS NULL`,
+    )
+    .run(at, accountId, messageId);
+  return res.changes > 0;
+}
+
+/**
+ * Mark one of OUR sent messages as bounced (a DSN reported it undeliverable),
+ * matched by the original RFC Message-ID the bounce references. Scoped to
+ * outgoing mail; won't overwrite a message already marked bounced. Returns true
+ * if it matched a tracked message — lets the caller suppress the mailer-daemon
+ * mail only when the bounce was actually attributed to a message we sent.
+ */
+export function markBounced(accountId: string, messageId: string): boolean {
+  const res = db
+    .prepare(
+      `UPDATE messages SET send_state = 'bounced'
+         WHERE account_id = ? AND message_id = ? AND direction = 'out'
+           AND send_state IS NOT 'bounced'`,
+    )
+    .run(accountId, messageId);
+  return res.changes > 0;
+}
+
+/** Record that we've sent our own read receipt (MDN) for an incoming message that
+ *  asked for one — so the "confirm read" affordance disappears and we never double-send. */
+export function markMdnSent(accountId: string, messageId: string): void {
+  db.prepare(
+    `UPDATE messages SET mdn_sent = 1 WHERE account_id = ? AND id = ?`,
+  ).run(accountId, messageId);
+}
+
+/** Attach the human-readable failure reason (parsed from a DSN's body) to a
+ *  bounced sent message. Best-effort enrichment of an already-bounced row. */
+export function setBounceReason(accountId: string, messageId: string, reason: string): void {
+  db.prepare(
+    `UPDATE messages SET bounce_reason = ?
+       WHERE account_id = ? AND message_id = ? AND direction = 'out'`,
+  ).run(reason, accountId, messageId);
 }
 
 export function messageIdExists(accountId: string, messageId: string): boolean {
@@ -970,7 +709,7 @@ export function getThreadMessages(accountId: string, threadId: string): MessageR
     .prepare(
       `SELECT * FROM messages
         WHERE account_id = ? AND thread_id = ?
-        ORDER BY date ASC`,
+        ORDER BY COALESCE(internal_date, date) ASC`,
     )
     .all(accountId, threadId) as MessageRow[];
 }
@@ -979,57 +718,6 @@ export function getMessage(accountId: string, messageId: string): MessageRow | u
   return db
     .prepare(`SELECT * FROM messages WHERE account_id = ? AND id = ?`)
     .get(accountId, messageId) as MessageRow | undefined;
-}
-
-export interface MessageSearchRow {
-  id: string;
-  thread_id: string;
-  contact_id: string;
-  subject: string | null;
-  snippet: string | null;
-  body_text: string | null;
-  from_name: string | null;
-  from_email: string | null;
-  date: number;
-  direction: Direction;
-}
-
-/** Full-text-ish search across a mailbox: subject, body, snippet and sender. */
-export function searchMessages(
-  accountId: string,
-  query: string,
-  limit = 40,
-): MessageSearchRow[] {
-  const q = `%${query.trim().toLowerCase()}%`;
-  return db
-    .prepare(
-      `SELECT id, thread_id, contact_id, subject, snippet, body_text,
-              from_name, from_email, date, direction
-         FROM messages
-        WHERE account_id = ?
-          AND (lower(subject)    LIKE ?
-            OR lower(snippet)    LIKE ?
-            OR lower(body_text)  LIKE ?
-            OR lower(from_name)  LIKE ?
-            OR lower(from_email) LIKE ?)
-        ORDER BY date DESC
-        LIMIT ?`,
-    )
-    .all(accountId, q, q, q, q, q, limit) as MessageSearchRow[];
-}
-
-/** All starred/flagged messages — the "saved messages" collection, newest first. */
-export function listFlaggedMessages(accountId: string, limit = 100): MessageSearchRow[] {
-  return db
-    .prepare(
-      `SELECT id, thread_id, contact_id, subject, snippet, body_text,
-              from_name, from_email, date, direction
-         FROM messages
-        WHERE account_id = ? AND flagged = 1
-        ORDER BY date DESC
-        LIMIT ?`,
-    )
-    .all(accountId, limit) as MessageSearchRow[];
 }
 
 export function setMessageBody(
@@ -1059,49 +747,20 @@ export function listSendAsAddresses(accountId: string): string[] {
       | { email: string }
       | undefined
   )?.email;
-  const rows = db
-    .prepare(
-      `SELECT DISTINCT lower(from_email) AS e FROM messages
-        WHERE account_id = ? AND direction = 'out' AND from_email IS NOT NULL`,
-    )
-    .all(accountId) as { e: string }[];
   const set = new Set<string>();
   if (acct) set.add(acct.toLowerCase());
-  for (const r of rows) if (r.e) set.add(r.e);
+  // The Sent-history scan needs the messages table (relay :memory: context). On
+  // the server disk DB there is none, so fall back to just the account's address.
+  if (tableExists("messages")) {
+    const rows = db
+      .prepare(
+        `SELECT DISTINCT lower(from_email) AS e FROM messages
+          WHERE account_id = ? AND direction = 'out' AND from_email IS NOT NULL`,
+      )
+      .all(accountId) as { e: string }[];
+    for (const r of rows) if (r.e) set.add(r.e);
+  }
   return [...set];
-}
-
-// ── Drafts (per-thread unsent composer HTML) ────────────────────────────────
-
-export function getDraft(accountId: string, threadId: string): string | null {
-  const r = db
-    .prepare(`SELECT html FROM drafts WHERE account_id = ? AND thread_id = ?`)
-    .get(accountId, threadId) as { html: string } | undefined;
-  return r?.html ?? null;
-}
-
-export function saveDraft(accountId: string, threadId: string, html: string): void {
-  db.prepare(
-    `INSERT INTO drafts (account_id, thread_id, html, updated_at)
-       VALUES (?, ?, ?, ?)
-     ON CONFLICT(account_id, thread_id) DO UPDATE SET
-       html = excluded.html, updated_at = excluded.updated_at`,
-  ).run(accountId, threadId, html, Date.now());
-}
-
-export function deleteDraft(accountId: string, threadId: string): void {
-  db.prepare(`DELETE FROM drafts WHERE account_id = ? AND thread_id = ?`).run(
-    accountId,
-    threadId,
-  );
-}
-
-/** Record our RSVP to an invite (after the REPLY is sent). */
-export function setMessageRsvp(accountId: string, messageId: string, status: string): boolean {
-  const res = db
-    .prepare(`UPDATE messages SET rsvp_status = ? WHERE account_id = ? AND id = ?`)
-    .run(status, accountId, messageId);
-  return res.changes > 0;
 }
 
 /** Store one downloaded attachment part (blob + metadata). Idempotent per part. */
@@ -1150,13 +809,25 @@ export function getAttachment(
 
 /** Messages in a thread that still lack a full body (for lazy fetch). */
 export function getMessagesMissingBody(accountId: string, threadId: string): MessageRow[] {
+  // Re-fetch not only messages with no body yet (has_body = 0) but also ones
+  // whose stored body is mojibake — i.e. holds the U+FFFD replacement char,
+  // the fingerprint of a charset that was mis-decoded on a previous sync (e.g.
+  // an undeclared windows-1255 Hebrew body decoded as UTF-8). The replacement
+  // is lossy, so the only repair is pulling the raw message again and re-parsing
+  // it through the charset-aware parseMail. Requires imap_uid > 0 (server-backed,
+  // so it can actually be re-fetched).
+  const REPLACEMENT = "�";
   return db
     .prepare(
       `SELECT * FROM messages
-        WHERE account_id = ? AND thread_id = ? AND has_body = 0
-        ORDER BY date ASC`,
+        WHERE account_id = ? AND thread_id = ?
+          AND ( has_body = 0
+                OR ( imap_uid > 0
+                     AND ( instr(COALESCE(body_text, ''), ?) > 0
+                           OR instr(COALESCE(body_html, ''), ?) > 0 ) ) )
+        ORDER BY COALESCE(internal_date, date) ASC`,
     )
-    .all(accountId, threadId) as MessageRow[];
+    .all(accountId, threadId, REPLACEMENT, REPLACEMENT) as MessageRow[];
 }
 
 /** Unread, server-backed messages of a thread (for propagating \Seen to IMAP). */
@@ -1203,7 +874,7 @@ export function markThreadUnread(accountId: string, threadId: string): MessageRo
     .prepare(
       `SELECT * FROM messages
         WHERE account_id = ? AND thread_id = ? AND direction = 'in'
-        ORDER BY date DESC LIMIT 1`,
+        ORDER BY COALESCE(internal_date, date) DESC LIMIT 1`,
     )
     .get(accountId, threadId) as MessageRow | undefined;
   if (!row) return null;
@@ -1246,7 +917,7 @@ export function markContactUnread(accountId: string, contactId: string): Message
     .prepare(
       `SELECT m.* FROM messages m JOIN threads t ON t.id = m.thread_id
         WHERE m.account_id = ? AND m.contact_id = ? AND t.is_group = 0 AND m.direction = 'in'
-        ORDER BY m.date DESC LIMIT 1`,
+        ORDER BY COALESCE(m.internal_date, m.date) DESC LIMIT 1`,
     )
     .get(accountId, contactId) as MessageRow | undefined;
   if (!row) return null;
@@ -1333,9 +1004,9 @@ export function recomputeThread(threadId: string): void {
     `UPDATE threads SET
        message_count   = (SELECT COUNT(*) FROM messages WHERE thread_id = threads.id),
        unread_count    = (SELECT COUNT(*) FROM messages WHERE thread_id = threads.id AND seen = 0),
-       last_message_at = (SELECT MAX(date) FROM messages WHERE thread_id = threads.id),
-       snippet         = (SELECT COALESCE(NULLIF(snippet, ''), subject) FROM messages WHERE thread_id = threads.id ORDER BY date DESC LIMIT 1),
-       subject         = COALESCE(subject, (SELECT subject FROM messages WHERE thread_id = threads.id ORDER BY date ASC LIMIT 1))
+       last_message_at = (SELECT MAX(COALESCE(internal_date, date)) FROM messages WHERE thread_id = threads.id),
+       snippet         = (SELECT COALESCE(NULLIF(snippet, ''), subject) FROM messages WHERE thread_id = threads.id ORDER BY COALESCE(internal_date, date) DESC LIMIT 1),
+       subject         = COALESCE(subject, (SELECT subject FROM messages WHERE thread_id = threads.id ORDER BY COALESCE(internal_date, date) ASC LIMIT 1))
      WHERE id = ?`,
   ).run(threadId);
 }
@@ -1418,12 +1089,12 @@ export function recomputeContact(contactId: string): void {
                             WHERE m.contact_id = contacts.id AND t.is_group = 0),
        unread_count    = (SELECT COUNT(*) FROM messages m JOIN threads t ON t.id = m.thread_id
                             WHERE m.contact_id = contacts.id AND t.is_group = 0 AND m.seen = 0),
-       last_message_at = (SELECT MAX(m.date) FROM messages m JOIN threads t ON t.id = m.thread_id
+       last_message_at = (SELECT MAX(COALESCE(m.internal_date, m.date)) FROM messages m JOIN threads t ON t.id = m.thread_id
                             WHERE m.contact_id = contacts.id AND t.is_group = 0),
        last_snippet    = (SELECT COALESCE(NULLIF(m.snippet, ''), m.subject) FROM messages m
                             JOIN threads t ON t.id = m.thread_id
                             WHERE m.contact_id = contacts.id AND t.is_group = 0
-                            ORDER BY m.date DESC LIMIT 1)
+                            ORDER BY COALESCE(m.internal_date, m.date) DESC LIMIT 1)
      WHERE id = ?`,
   ).run(contactId);
 }
@@ -1678,15 +1349,19 @@ export function getAdminOverview(): AdminOverview {
     ((db.prepare(sql).get() as { n: number } | undefined)?.n ?? 0);
   const page = db.prepare(`PRAGMA page_count`).get() as { page_count: number };
   const size = db.prepare(`PRAGMA page_size`).get() as { page_size: number };
+  // Mail counts are 0 on the server (no mail tables on disk) — and that's the
+  // truth worth showing: the server holds no mail. Guarded so the query doesn't
+  // throw "no such table".
+  const hasMail = tableExists("messages");
   return {
     totalUsers: one(`SELECT COUNT(*) n FROM accounts`),
     active: one(`SELECT COUNT(*) n FROM accounts WHERE status = 'active'`),
     pending: one(`SELECT COUNT(*) n FROM accounts WHERE status = 'pending'`),
     suspended: one(`SELECT COUNT(*) n FROM accounts WHERE status = 'suspended'`),
-    messages: one(`SELECT COUNT(*) n FROM messages`),
-    contacts: one(`SELECT COUNT(*) n FROM contacts`),
-    attachments: one(`SELECT COUNT(*) n FROM attachments`),
-    attachmentBytes: one(`SELECT COALESCE(SUM(size), 0) n FROM attachments`),
+    messages: hasMail ? one(`SELECT COUNT(*) n FROM messages`) : 0,
+    contacts: hasMail ? one(`SELECT COUNT(*) n FROM contacts`) : 0,
+    attachments: hasMail ? one(`SELECT COUNT(*) n FROM attachments`) : 0,
+    attachmentBytes: hasMail ? one(`SELECT COALESCE(SUM(size), 0) n FROM attachments`) : 0,
     dbBytes: (page?.page_count ?? 0) * (size?.page_size ?? 0),
   };
 }
@@ -1705,6 +1380,17 @@ export interface AccountStatsRow {
 }
 
 export function listAccountStats(): AccountStatsRow[] {
+  // No mail tables on the server disk → per-account mail counts are all 0.
+  if (!tableExists("messages")) {
+    return db
+      .prepare(
+        `SELECT a.id, a.email, a.status, a.created_at, a.last_sync_at,
+                0 AS messages, 0 AS contacts, 0 AS attachments, 0 AS attachment_bytes
+           FROM accounts a
+          ORDER BY a.created_at DESC`,
+      )
+      .all() as AccountStatsRow[];
+  }
   return db
     .prepare(
       `SELECT a.id, a.email, a.status, a.created_at, a.last_sync_at,
@@ -1722,15 +1408,88 @@ export function listAccountStats(): AccountStatsRow[] {
  *  the account itself so it simply re-syncs from scratch on next sync. */
 export function clearAccountCache(accountId: string): void {
   db.transaction(() => {
-    // contacts cascade to threads/messages/contact_state/attachments; the rest
-    // are cleared explicitly so a full re-sync starts clean.
-    db.prepare(`DELETE FROM contacts WHERE account_id = ?`).run(accountId);
-    db.prepare(`DELETE FROM messages WHERE account_id = ?`).run(accountId);
-    db.prepare(`DELETE FROM threads WHERE account_id = ?`).run(accountId);
-    db.prepare(`DELETE FROM drafts WHERE account_id = ?`).run(accountId);
-    db.prepare(`DELETE FROM sync_state WHERE account_id = ?`).run(accountId);
+    // No mail tables on the server disk → nothing cached to clear there; just
+    // reset the sync marker. (When run against a :memory:/full DB the tables
+    // exist and are wiped as before.)
+    if (tableExists("contacts")) {
+      // contacts cascade to threads/messages/contact_state/attachments; the rest
+      // are cleared explicitly so a full re-sync starts clean.
+      db.prepare(`DELETE FROM contacts WHERE account_id = ?`).run(accountId);
+      db.prepare(`DELETE FROM messages WHERE account_id = ?`).run(accountId);
+      db.prepare(`DELETE FROM threads WHERE account_id = ?`).run(accountId);
+      db.prepare(`DELETE FROM drafts WHERE account_id = ?`).run(accountId);
+      db.prepare(`DELETE FROM sync_state WHERE account_id = ?`).run(accountId);
+    }
     db.prepare(`UPDATE accounts SET last_sync_at = NULL WHERE id = ?`).run(accountId);
   })();
+}
+
+/**
+ * User-initiated "fresh start" wipe of an account's own data — like
+ * clearAccountCache, but ALSO drops the "delete for me" tombstones so a MAXIMAL
+ * reset brings even previously-hidden mail back on the next sync. Crucially it
+ * KEEPS the account row itself (and thus the session, approval status, and stored
+ * credentials), so the user stays signed in. Prefs are reset separately by the
+ * caller. In zero-state the real mailbox + the browser store are the source of
+ * truth; this only clears whatever the server still holds for the account.
+ */
+export function wipeAccountData(accountId: string): void {
+  db.transaction(() => {
+    // The server disk holds no mail (only the durable account/avatar tables), so
+    // guard the mail deletes; the real reset happens in the browser's OPFS store.
+    if (tableExists("contacts")) {
+      db.prepare(`DELETE FROM contacts WHERE account_id = ?`).run(accountId);
+      db.prepare(`DELETE FROM messages WHERE account_id = ?`).run(accountId);
+      db.prepare(`DELETE FROM threads WHERE account_id = ?`).run(accountId);
+      db.prepare(`DELETE FROM drafts WHERE account_id = ?`).run(accountId);
+      db.prepare(`DELETE FROM sync_state WHERE account_id = ?`).run(accountId);
+      db.prepare(`DELETE FROM deleted_messages WHERE account_id = ?`).run(accountId);
+    }
+    // Reset BOTH cursors and the onboarding gate: clearing started_at lands the user
+    // back on the exact clean "start" screen a brand-new account sees, so a "fresh
+    // start" never immediately re-streams mail — it waits for an explicit restart.
+    db.prepare(`UPDATE accounts SET last_sync_at = NULL, started_at = NULL WHERE id = ?`).run(
+      accountId,
+    );
+  })();
+}
+
+/** Mark the account as "started" — the user pressed the invite on the empty Chats
+ *  screen. Set once (only when still NULL) so the original start time is preserved
+ *  across reloads; a later wipe is what resets it back to NULL. */
+export function markAccountStarted(id: string, now: number = Date.now()): void {
+  db.prepare(
+    `UPDATE accounts SET started_at = ? WHERE id = ? AND started_at IS NULL`,
+  ).run(now, id);
+}
+
+/** Bytes the server physically holds for ONE account AT REST — the honest "how
+ *  little we keep" number shown on the clean start screen. In zero-state the mail
+ *  lives in the browser, so this is just the durable account row (login + synced
+ *  prefs) plus the one public avatar row that is personally the user's own. */
+export function getAccountFootprint(account: AccountRow): number {
+  // Approximate the durable account row by the byte length of the values we store
+  // (the encrypted password placeholder, host/port, name, prefs JSON, timestamps).
+  const durable =
+    Buffer.byteLength(
+      JSON.stringify({
+        id: account.id,
+        email: account.email,
+        display_name: account.display_name,
+        imap_host: account.imap_host,
+        imap_port: account.imap_port,
+        app_password_enc: account.app_password_enc,
+        auth_type: account.auth_type,
+        status: account.status,
+        created_at: account.created_at,
+        last_sync_at: account.last_sync_at,
+        started_at: account.started_at,
+        prefs_json: account.prefs_json,
+      }),
+      "utf8",
+    );
+  const avatar = getAvatarMeta(account.email)?.bytes ?? 0;
+  return durable + avatar;
 }
 
 /** Permanently delete every suspended account (and its data). Returns the count. */
@@ -1742,4 +1501,92 @@ export function purgeSuspendedAccounts(): number {
 /** Compact the database file, reclaiming freed pages. Cannot run in a transaction. */
 export function vacuumDb(): void {
   db.exec(`VACUUM`);
+}
+
+// ── Server data inventory (admin "everything the server holds" view) ─────────
+
+export interface TableInfo {
+  name: string;
+  rows: number;
+  bytes: number; // on-disk size via dbstat, or 0 when the vtab isn't available
+  durable: boolean; // true for the two tables the server persists at rest
+}
+
+export interface ServerInventory {
+  tables: TableInfo[];
+  avatar: { total: number; bytes: number; bySource: { source: string; count: number }[] };
+  db: {
+    pageCount: number;
+    pageSize: number;
+    bytes: number;
+    freePages: number;
+    journalMode: string;
+  };
+}
+
+// The only two tables the server keeps at rest (see schema.ts) — everything else
+// that might appear (in a :memory: relay context) is mail and NOT durable.
+const DURABLE_TABLE_NAMES = new Set(["accounts", "avatar_cache"]);
+
+/** A full, honest inventory of what physically lives in the server DB: every
+ *  table with its row count + on-disk size, the avatar-cache breakdown, and the
+ *  file's page stats. On the server disk this is just accounts + avatar_cache —
+ *  which is the point worth showing. */
+export function getServerInventory(): ServerInventory {
+  const tableNames = (
+    db
+      .prepare(
+        `SELECT name FROM sqlite_master
+          WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+          ORDER BY name`,
+      )
+      .all() as { name: string }[]
+  ).map((r) => r.name);
+
+  // Per-table byte sizes via the dbstat virtual table (compiled into
+  // better-sqlite3). Guarded so a build lacking the vtab degrades to 0 sizes
+  // rather than throwing.
+  const sizes: Record<string, number> = {};
+  try {
+    const rows = db
+      .prepare(`SELECT name, SUM(pgsize) AS bytes FROM dbstat GROUP BY name`)
+      .all() as { name: string; bytes: number | null }[];
+    for (const r of rows) sizes[r.name] = r.bytes ?? 0;
+  } catch {
+    /* dbstat unavailable — sizes stay 0, row counts still shown */
+  }
+
+  const tables: TableInfo[] = tableNames.map((name) => ({
+    name,
+    rows:
+      (db.prepare(`SELECT COUNT(*) AS n FROM "${name}"`).get() as { n: number } | undefined)?.n ??
+      0,
+    bytes: sizes[name] ?? 0,
+    durable: DURABLE_TABLE_NAMES.has(name),
+  }));
+
+  const one = (sql: string): number =>
+    (db.prepare(sql).get() as { n: number } | undefined)?.n ?? 0;
+  const avatar = {
+    total: one(`SELECT COUNT(*) AS n FROM avatar_cache`),
+    bytes: one(`SELECT COALESCE(SUM(LENGTH(data)), 0) AS n FROM avatar_cache`),
+    bySource: db
+      .prepare(
+        `SELECT source, COUNT(*) AS count FROM avatar_cache GROUP BY source ORDER BY count DESC`,
+      )
+      .all() as { source: string; count: number }[],
+  };
+
+  const pageCount = (db.prepare(`PRAGMA page_count`).get() as { page_count: number }).page_count ?? 0;
+  const pageSize = (db.prepare(`PRAGMA page_size`).get() as { page_size: number }).page_size ?? 0;
+  const freePages =
+    (db.prepare(`PRAGMA freelist_count`).get() as { freelist_count: number }).freelist_count ?? 0;
+  const journalMode =
+    (db.prepare(`PRAGMA journal_mode`).get() as { journal_mode: string }).journal_mode ?? "";
+
+  return {
+    tables,
+    avatar,
+    db: { pageCount, pageSize, bytes: pageCount * pageSize, freePages, journalMode },
+  };
 }

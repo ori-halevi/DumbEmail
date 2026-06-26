@@ -1,0 +1,122 @@
+import { NextResponse } from "next/server";
+import type { NextRequest } from "next/server";
+import type Database from "better-sqlite3";
+import { requireActiveAccount } from "@/lib/auth/session";
+import { createMemoryDb, runWithDb } from "@/lib/db";
+import { composeNew } from "@/lib/smtp/send";
+import { messageDTO } from "@/lib/api/serialize";
+import type { AccountRow } from "@/lib/db/types";
+import { relayAccount, type ClientCredsPayload } from "@/lib/imap/relay-creds";
+import { accountRateLimit } from "@/lib/security/route-limit";
+import { stableId } from "@/lib/sync/stable-id";
+
+export const runtime = "nodejs";
+export const maxDuration = 60;
+
+const MAX_BODY = 100_000;
+const MAX_BODY_HTML = 1_000_000;
+const MAX_RECIPIENTS = 100;
+
+type Row = Record<string, unknown>;
+
+/**
+ * SPIKE (throwaway) — zero-state COMPOSE (open a new conversation). Runs the
+ * existing `composeNew` in a :memory: DB (SMTP send + create contact/thread/
+ * message), then re-keys the three new rows to the client's deterministic id
+ * scheme and returns them for the client to persist. Server stores nothing.
+ */
+export async function POST(req: NextRequest) {
+  const gate = await requireActiveAccount();
+  if (gate.error)
+    return NextResponse.json({ error: gate.error.message }, { status: gate.error.status });
+  const { account } = gate;
+
+  const body = (await req.json().catch(() => ({}))) as {
+    to?: { address: string; name: string | null }[];
+    cc?: { address: string; name: string | null }[];
+    subject?: string;
+    body?: string;
+    bodyHtml?: string | null;
+    fromAddress?: string;
+    creds?: ClientCredsPayload;
+  };
+  if (!body.to?.length || !body.body) {
+    return NextResponse.json({ error: "to/body required" }, { status: 400 });
+  }
+  const limited = accountRateLimit(account.id, "compose", { limit: 20, windowMs: 60_000 });
+  if (limited) return limited;
+  if (
+    body.body.length > MAX_BODY ||
+    (body.bodyHtml && body.bodyHtml.length > MAX_BODY_HTML) ||
+    body.to.length > MAX_RECIPIENTS ||
+    (body.cc && body.cc.length > MAX_RECIPIENTS)
+  ) {
+    return NextResponse.json({ error: "ההודעה ארוכה מדי." }, { status: 413 });
+  }
+
+  const resolved = relayAccount(account, body.creds);
+  if (resolved.res) return resolved.res;
+  const acct = resolved.acct;
+  const mem = createMemoryDb();
+  try {
+    hydrateAccountRow(mem, acct);
+
+    const { row, threadId, contactId } = await runWithDb(mem, () =>
+      composeNew(acct, {
+        to: body.to!.map((r) => ({ address: r.address, name: r.name ?? null })),
+        cc: body.cc?.map((r) => ({ address: r.address, name: r.name ?? null })),
+        subject: body.subject ?? "",
+        body: body.body!,
+        bodyHtml: body.bodyHtml ?? null,
+        fromAddress: body.fromAddress,
+      }),
+    );
+
+    // The three fresh rows carry random :memory: ids — re-key to the stable scheme
+    // and fix FK refs so they merge cleanly into the client's OPFS store.
+    const contactRow = mem.prepare(`SELECT * FROM contacts WHERE id = ?`).get(contactId) as Row;
+    const threadRow = mem.prepare(`SELECT * FROM threads WHERE id = ?`).get(threadId) as Row;
+    const msgRow = row as unknown as Row;
+
+    const cid = stableId(account.id, "contact", contactRow.email as string);
+    const tid = stableId(account.id, "thread", threadRow.thread_key as string);
+    const mid = stableId(
+      account.id,
+      "message",
+      (msgRow.message_id as string) || `${msgRow.mailbox}:${msgRow.imap_uid}`,
+    );
+    contactRow.id = cid;
+    threadRow.id = tid;
+    threadRow.contact_id = cid;
+    msgRow.id = mid;
+    msgRow.contact_id = cid;
+    msgRow.thread_id = tid;
+
+    return NextResponse.json({
+      ok: true,
+      threadId: tid,
+      contactId: cid,
+      message: messageDTO(msgRow as never),
+      raw: { contact: contactRow, thread: threadRow, message: msgRow },
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return NextResponse.json({ error: `relay-compose נכשל: ${msg}` }, { status: 502 });
+  } finally {
+    mem.close();
+  }
+}
+
+function hydrateAccountRow(mem: Database.Database, a: AccountRow): void {
+  mem
+    .prepare(
+      `INSERT INTO accounts
+         (id, email, display_name, imap_host, imap_port, app_password_enc,
+          auth_type, status, created_at, last_sync_at, prefs_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      a.id, a.email, a.display_name, a.imap_host, a.imap_port, a.app_password_enc,
+      a.auth_type, a.status, a.created_at, a.last_sync_at, a.prefs_json,
+    );
+}

@@ -4,7 +4,6 @@ import type {
   AttachmentMeta,
   ContactRow,
   ContactListRow,
-  GroupThreadRow,
   MessageRow,
   ThreadRow,
 } from "../db/types";
@@ -13,18 +12,18 @@ import { htmlReferencesCid, htmlToText, sanitizeEmailHtml } from "../mail/html";
 import { previewQuote, splitQuotedHtml, splitQuotedText } from "../mail/quote";
 import type { QuotePreview } from "../mail/quote";
 import { extractOtp, extractReceiptTotal, extractTracking, isVerified } from "../mail/inspect";
-import type { AccountStatsRow, AdminOverview } from "../db/queries";
+import type { AccountStatsRow, AdminOverview, AvatarMeta } from "../db/queries";
 import { getUnreadCount } from "../db/queries";
 import { isAccountUsable } from "../auth/admin";
 import type {
   AccountDTO,
+  AccountDataDTO,
   AdminAccountDTO,
   AdminOverviewDTO,
   AddressDTO,
   AttachmentDTO,
   CalendarEventDTO,
   ContactDTO,
-  GroupThreadDTO,
   MessageDTO,
   SessionAccountDTO,
   ThreadDTO,
@@ -66,6 +65,7 @@ export function accountDTO(a: AccountRow): AccountDTO {
     email: a.email,
     displayName: a.display_name,
     lastSyncAt: a.last_sync_at,
+    startedAt: a.started_at,
     status: a.status,
   };
 }
@@ -95,6 +95,34 @@ export function adminAccountDTO(a: AccountStatsRow): AdminAccountDTO {
   };
 }
 
+export function accountDataDTO(
+  a: AccountRow,
+  prefs: Record<string, unknown>,
+  avatar: AvatarMeta | undefined,
+  passwordStored: boolean,
+): AccountDataDTO {
+  return {
+    id: a.id,
+    email: a.email,
+    displayName: a.display_name,
+    status: a.status,
+    authType: a.auth_type,
+    createdAt: a.created_at,
+    lastSyncAt: a.last_sync_at,
+    imapHost: a.imap_host,
+    imapPort: a.imap_port,
+    passwordStored,
+    prefs,
+    avatar: {
+      cached: !!avatar,
+      source: avatar?.source ?? null,
+      contentType: avatar?.content_type ?? null,
+      bytes: avatar?.bytes ?? 0,
+      fetchedAt: avatar?.fetched_at ?? null,
+    },
+  };
+}
+
 export function adminOverviewDTO(o: AdminOverview): AdminOverviewDTO {
   return {
     totalUsers: o.totalUsers,
@@ -112,24 +140,6 @@ export function adminOverviewDTO(o: AdminOverview): AdminOverviewDTO {
 /** Normalize a stored alias to a non-empty trimmed string or null. */
 function cleanAlias(name: string | null | undefined): string | null {
   return name?.trim() || null;
-}
-
-export function groupThreadDTO(t: GroupThreadRow): GroupThreadDTO {
-  return {
-    threadId: t.id,
-    contactId: t.contact_id,
-    subject: t.subject,
-    customName: cleanAlias(t.custom_name),
-    snippet: t.snippet,
-    lastMessageAt: t.last_message_at,
-    unreadCount: t.unread_count,
-    participants: parseAddrs(t.participants_json),
-    muted: t.muted === 1,
-    archived: t.archived === 1,
-    // Default-active: absent (e.g. groups-in-common) reads as in-inbox, so a group
-    // is only ever hidden when we positively know it's out of the Inbox.
-    inInbox: t.in_inbox !== 0,
-  };
 }
 
 export function contactDTO(
@@ -255,6 +265,7 @@ export function messageDTO(m: MessageRow): MessageDTO {
     cc: parseAddrs(m.cc_json),
     subject: m.subject,
     date: m.date,
+    orderAt: m.internal_date ?? m.date,
     snippet: m.snippet,
     attachments,
     bodyText: body.text,
@@ -271,6 +282,16 @@ export function messageDTO(m: MessageRow): MessageDTO {
     otp: m.direction === "in" ? extractOtp(m.body_text || m.snippet || m.subject) : null,
     calendar: parseCalendar(m.calendar_json),
     rsvpStatus: m.rsvp_status,
+    // Read receipts (MDN): only meaningful on our own outgoing messages.
+    receiptRequested: m.direction === "out" && m.receipt_requested === 1,
+    readReceiptAt: m.direction === "out" ? m.read_receipt_at : null,
+    // A bounce (DSN) reported this sent message as undeliverable.
+    bounced: m.direction === "out" && m.send_state === "bounced",
+    // Why it bounced (parsed from the DSN), when we could extract it.
+    bounceReason: m.direction === "out" ? m.bounce_reason : null,
+    // This incoming message asked us for a read receipt, and whether we've sent one.
+    receiptRequestedByThem: m.direction === "in" && !!m.dn_to,
+    receiptSent: m.mdn_sent === 1,
     tracking: m.direction === "in" ? extractTracking(m.body_text || m.snippet || m.subject) : null,
     amount: m.direction === "in" ? extractReceiptTotal(m.body_text || m.snippet || m.subject) : null,
   };

@@ -1,37 +1,32 @@
 // Browser-side typed wrappers around the JSON API.
+//
+// Zero-state is the ONLY mode: every mail read/write happens in the browser's
+// OPFS store via the stateless relay (`local-first.ts` / `relayPost`). The only
+// calls that still hit a real server route are the ones that legitimately need
+// server state — auth/session, the admin approval panel, account preferences,
+// and link-preview fetching — none of which touch other people's mail.
 import type {
   AccountDTO,
+  AccountDataDTO,
   AdminAccountDTO,
+  AdminDataInventoryDTO,
   AdminOverviewDTO,
-  ContactDTO,
+  MyDataDTO,
   FolderMessageBodyDTO,
   FolderMessageDTO,
-  GroupThreadDTO,
   LinkPreviewDTO,
-  MediaItemDTO,
   MessageDTO,
-  SearchResultDTO,
   SessionAccountDTO,
-  SharedLinkDTO,
-  ThreadDTO,
 } from "../api/dto";
 import { reportOffline, reportOnline } from "./connection";
+import { relayPost } from "./relay";
+import { ApiError } from "./errors";
 
-/**
- * A failed HTTP response, carrying the status (and Retry-After when present) so
- * callers can react: 403 → the account is no longer usable, 429 → backed off.
- * Extends Error, so existing `catch (e) { e.message }` paths keep working.
- */
-export class ApiError extends Error {
-  status: number;
-  retryAfterSec?: number;
-  constructor(message: string, status: number, retryAfterSec?: number) {
-    super(message);
-    this.name = "ApiError";
-    this.status = status;
-    this.retryAfterSec = retryAfterSec;
-  }
-}
+// `ApiError` is the canonical client error type — it now lives in `./errors`
+// alongside the rest of the client error handling (classification, retry). It's
+// re-exported here so the many `import { api, ApiError } from "@/lib/client/api"`
+// call sites keep working unchanged.
+export { ApiError } from "./errors";
 
 // Once we've seen a 403 we bounce to /chats exactly once; the guard stops a
 // burst of in-flight requests from each kicking off their own navigation.
@@ -90,14 +85,25 @@ async function req<T>(
  *  re-renders the proper "waiting for approval" screen instead of leaving the SPA
  *  stuck on a stale inbox that re-fires 403s forever. */
 function toApiError(res: Response, data: unknown): ApiError {
-  const msg = (data as { error?: string }).error ?? `שגיאה (${res.status})`;
-  const raHeader = Number(res.headers.get("retry-after") ?? "");
-  const retryAfterSec = Number.isFinite(raHeader) && raHeader > 0 ? raHeader : undefined;
   if (res.status === 403 && typeof window !== "undefined" && !redirectingForAuth) {
     redirectingForAuth = true;
     window.location.assign("/chats");
   }
-  return new ApiError(msg, res.status, retryAfterSec);
+  // Understands both the structured wire ({ error, code, category, requestId })
+  // and the legacy { error } shape — classification falls back to the HTTP status.
+  return ApiError.fromResponse(res, data);
+}
+
+// Base64-encode a File for the relay JSON send path (chunked so large files
+// don't blow the call stack).
+async function fileToBase64(f: File): Promise<string> {
+  const bytes = new Uint8Array(await f.arrayBuffer());
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
 }
 
 export const api = {
@@ -116,36 +122,127 @@ export const api = {
       body: JSON.stringify(patch),
     }),
 
-  login: (email: string, password: string, imapHost?: string, imapPort?: number) =>
-    req<{ ok: true; account: AccountDTO }>("/api/auth/login", {
+  login: async (email: string, password: string, imapHost?: string, imapPort?: number) => {
+    const r = await req<{ ok: true; account: AccountDTO }>("/api/auth/login", {
       method: "POST",
+      // The server verifies the password against IMAP but persists only a
+      // placeholder; the browser keeps the real credentials for the relay.
       body: JSON.stringify({ email, password, imapHost, imapPort }),
-    }),
+    });
+    try {
+      const { storeCreds } = await import("./creds");
+      // Key by the account email so a second logged-in mailbox doesn't clobber
+      // the first — the relay then picks the set matching the active account.
+      storeCreds(r.account?.email ?? email, { password, imapHost, imapPort });
+    } catch {
+      /* storage unavailable — the relay can't authenticate without these */
+    }
+    // A successful login makes this mailbox the active one server-side, so point
+    // the local reads at it immediately — otherwise the first paint after a SECOND
+    // login could read the previously-active account's data until the first sync
+    // lands and re-anchors it.
+    try {
+      const { setActiveAccountEmail } = await import("./active-account");
+      setActiveAccountEmail(r.account?.email ?? email);
+    } catch {
+      /* storage unavailable — currentAccountId falls back to the sync heuristic */
+    }
+    return r;
+  },
 
   // Switch the active account (no password — credentials are already stored).
-  switchAccount: (accountId: string) =>
-    req<{ ok: true; account: AccountDTO }>("/api/auth/switch", {
+  switchAccount: async (accountId: string) => {
+    const r = await req<{ ok: true; account: AccountDTO }>("/api/auth/switch", {
       method: "POST",
       body: JSON.stringify({ accountId }),
-    }),
+    });
+    // Re-point local reads at the now-active mailbox BEFORE the caller reloads, so
+    // the rebooted app paints the right account from its first query (the switcher
+    // does a hard navigation right after this resolves). The post-reload sync also
+    // re-anchors it, but setting it here avoids a stale flash of the prior account.
+    try {
+      const { setActiveAccountEmail } = await import("./active-account");
+      setActiveAccountEmail(r.account.email);
+    } catch {
+      /* storage unavailable — currentAccountId falls back to the sync heuristic */
+    }
+    return r;
+  },
 
   // Default logs out only the active account (others stay); `all` logs out of
   // everything. `active` is the account that's active afterwards, or null.
-  logout: (all = false) =>
-    req<{ ok: true; active: AccountDTO | null }>("/api/auth/logout", {
-      method: "POST",
-      body: JSON.stringify({ all }),
-    }),
+  logout: async (all = false) => {
+    const r = await req<{ ok: true; active: AccountDTO | null; removed?: string | null }>(
+      "/api/auth/logout",
+      { method: "POST", body: JSON.stringify({ all }) },
+    );
+    try {
+      // Full logout wipes every stored credential. A single-account logout drops
+      // ONLY the mailbox that left (by the `removed` email the server reports),
+      // so the other still-logged-in accounts keep working through the relay.
+      if (all || !r.removed) {
+        const { clearCreds } = await import("./creds");
+        clearCreds();
+      } else {
+        const { removeCreds } = await import("./creds");
+        removeCreds(r.removed);
+      }
+      // Re-anchor the active mailbox to whichever account remains active (a single-
+      // account logout falls back to another logged-in mailbox), or clear it on a
+      // full logout so a later login starts clean.
+      const { setActiveAccountEmail } = await import("./active-account");
+      setActiveAccountEmail(r.active?.email ?? null);
+    } catch {
+      /* ignore */
+    }
+    return r;
+  },
 
   // "Right to be forgotten": permanently erase the active account and all of its
-  // cached data from the server, then log out. `active` is the account left
-  // active afterwards (another logged-in mailbox), or null when the user is fully
-  // out; `email` is the address that was wiped.
-  forget: () =>
-    req<{ ok: true; active: AccountDTO | null; email: string | null }>(
+  // server-side state, then log out. `active` is the account left active
+  // afterwards (another logged-in mailbox), or null when the user is fully out;
+  // `email` is the address that was wiped.
+  forget: async () => {
+    const r = await req<{ ok: true; active: AccountDTO | null; email: string | null }>(
       "/api/auth/forget",
       { method: "POST" },
-    ),
+    );
+    // "Right to be forgotten" must also erase the browser-held credentials of the
+    // wiped mailbox — otherwise the password lingers in localStorage.
+    try {
+      const { removeCreds, clearCreds } = await import("./creds");
+      if (r.email) removeCreds(r.email);
+      if (!r.active) clearCreds();
+      // Same re-anchor as logout: point at the mailbox left active, or clear it
+      // when the user is now fully signed out.
+      const { setActiveAccountEmail } = await import("./active-account");
+      setActiveAccountEmail(r.active?.email ?? null);
+    } catch {
+      /* ignore */
+    }
+    return r;
+  },
+
+  // "Fresh start": wipe all the account's SERVER data + reset prefs, WITHOUT
+  // logging out (the account row, session and stored credentials survive). The
+  // browser-side OPFS store + snapshots are cleared by the caller. Deliberately
+  // does NOT touch creds or the active-account anchor — staying connected is the
+  // whole point.
+  wipe: () => req<{ ok: true; account: AccountDTO }>("/api/account/wipe", { method: "POST" }),
+
+  // Flip the onboarding gate — the user pressed "start" on the empty Chats screen.
+  // Idempotent (stamps started_at only when still NULL). The caller refreshes the
+  // route afterward so the server layout re-renders into the real app and syncs.
+  markStarted: () =>
+    req<{ ok: true; account: AccountDTO }>("/api/account/started", { method: "POST" }),
+
+  // Bytes the server holds for this account at rest — the "we keep almost nothing"
+  // number on the clean start screen.
+  accountStorage: () => req<{ bytes: number }>("/api/account/storage"),
+
+  // "Everything the server keeps about me" — the data-transparency view (own
+  // account data + this browser's logged-in sessions). Self only.
+  accountData: () => req<MyDataDTO>("/api/account/data"),
 
   // ── User preferences (language, theme) — synced to the account in the DB ──
   getSettings: () => req<{ prefs: Record<string, unknown> }>("/api/settings"),
@@ -170,131 +267,165 @@ export const api = {
 
   adminStats: () => req<{ overview: AdminOverviewDTO }>("/api/admin/stats"),
 
+  // A physical inventory of the whole server DB (tables/sizes/config) — the admin
+  // "everything the server holds" view.
+  adminDataInventory: () =>
+    req<{ inventory: AdminDataInventoryDTO }>("/api/admin/data"),
+
+  // The full server-side record of one account (admin drill-down).
+  adminAccountData: (id: string) =>
+    req<{ data: AccountDataDTO }>(`/api/admin/accounts/${id}/data`),
+
   adminMaintenance: (input: AdminMaintenance) =>
     req<{ ok: true; removed?: number }>("/api/admin/maintenance", {
       method: "POST",
       body: JSON.stringify(input),
     }),
 
-  sync: () =>
-    req<{ ok: true; newCount: number }>("/api/sync", { method: "POST" }, 90_000),
+  // Sync through the stateless relay into OPFS (the server keeps nothing).
+  sync: async () => {
+    const { syncLocalFirst } = await import("./local-first");
+    return (await syncLocalFirst()) ?? { ok: true, newCount: 0 };
+  },
 
-  syncOlder: () =>
-    req<{ ok: true; newCount: number; done: boolean }>(
-      "/api/sync/older",
-      { method: "POST" },
-      90_000,
-    ),
+  syncOlder: async () => {
+    const { runClientBackfill } = await import("./sync");
+    const r = await runClientBackfill();
+    return { ok: true as const, newCount: r.newCount, done: r.done };
+  },
 
-  contacts: (q?: string) =>
-    req<{ contacts: ContactDTO[] }>(
-      `/api/contacts${q ? `?q=${encodeURIComponent(q)}` : ""}`,
-    ),
+  contacts: async (q?: string) => {
+    const { contactsLocalFirst } = await import("./local-first");
+    return { contacts: (await contactsLocalFirst(q)) ?? [] };
+  },
 
-  groups: () => req<{ groups: GroupThreadDTO[] }>("/api/groups"),
+  groups: async () => {
+    const { groupsLocalFirst } = await import("./local-first");
+    return { groups: (await groupsLocalFirst()) ?? [] };
+  },
 
   // Open a new conversation (1 recipient → 1:1, 2+ → group). Returns the new
   // thread/contact ids so the caller can navigate straight into the chat.
-  compose: (input: {
+  compose: async (input: {
     to: { address: string; name: string | null }[];
     cc?: { address: string; name: string | null }[];
     subject: string;
     body: string;
     bodyHtml?: string | null;
     fromAddress?: string;
-  }) =>
-    req<{ ok: true; threadId: string; contactId: string; message: MessageDTO }>(
-      "/api/compose",
-      { method: "POST", body: JSON.stringify(input) },
-    ),
+  }): Promise<{ ok: true; threadId: string; contactId: string; message: MessageDTO }> => {
+    const { composeLocalFirst } = await import("./local-first");
+    const r = await composeLocalFirst(input);
+    if (r) return r;
+    throw new Error("zero-state: compose failed");
+  },
 
-  identities: () => req<{ addresses: string[] }>("/api/identities"),
+  // Addresses the user can send "as" — for the composer's From picker. Derived
+  // from the local OPFS store (own address + any From seen on sent mail).
+  identities: async () => {
+    const { identitiesLocalFirst } = await import("./local-first");
+    return { addresses: (await identitiesLocalFirst()) ?? [] };
+  },
 
-  searchMessages: (q: string) =>
-    req<{ results: SearchResultDTO[] }>(`/api/search?q=${encodeURIComponent(q)}`),
+  searchMessages: async (q: string) => {
+    const { searchLocalFirst } = await import("./local-first");
+    return { results: (await searchLocalFirst(q)) ?? [] };
+  },
 
   // Search the whole mailbox on the server (IMAP), importing matches not yet
   // synced. Returns how many were imported and whether more remain.
-  searchRemote: (q: string, max?: number) =>
-    req<{ ok: true; imported: number; more: boolean }>(
-      "/api/search/remote",
-      { method: "POST", body: JSON.stringify({ q, max }) },
-      90_000,
-    ),
+  searchRemote: async (q: string, max?: number) => {
+    const { searchRemoteClient } = await import("./sync");
+    const r = await searchRemoteClient(q, max);
+    return { ok: true as const, imported: r.imported, more: r.more };
+  },
 
   // The starred (\Flagged) messages collection.
-  starred: () => req<{ starred: SearchResultDTO[] }>("/api/starred"),
+  starred: async () => {
+    const { starredLocalFirst } = await import("./local-first");
+    return { starred: (await starredLocalFirst()) ?? [] };
+  },
 
   // A live, read-only listing of a raw mail folder (Spam / Trash) from the server.
-  // `supported:false` → the account exposes no such folder. Allows the longer
-  // IMAP budget since it opens a fresh connection.
+  // `supported:false` → the account exposes no such folder.
   folder: (kind: "spam" | "trash") =>
-    req<{ supported: boolean; messages: FolderMessageDTO[] }>(
-      `/api/folders/${kind}`,
-      undefined,
-      60_000,
+    relayPost<{ supported: boolean; messages: FolderMessageDTO[] }>(
+      "/api/sync/relay-folder",
+      { op: "list", kind },
     ),
 
   // Act on one folder message by UID: "inbox" (un-junk / restore) or "delete"
-  // (Spam → Trash; Trash → permanent). A live IMAP move, so the longer budget.
+  // (Spam → Trash; Trash → permanent). A live IMAP move.
   folderAction: (kind: "spam" | "trash", uid: number, action: "inbox" | "delete") =>
-    req<{ ok: true }>(
-      `/api/folders/${kind}`,
-      { method: "POST", body: JSON.stringify({ uid, action }) },
-      60_000,
-    ),
+    relayPost<{ ok: true }>("/api/sync/relay-folder", { op: "act", kind, uid, action }),
 
   // Read one folder message's full (server-sanitized) body, live from the server.
   folderMessage: (kind: "spam" | "trash", uid: number) =>
-    req<{ message: FolderMessageBodyDTO | null }>(
-      `/api/folders/${kind}/${uid}`,
-      undefined,
-      60_000,
-    ),
+    relayPost<{ message: FolderMessageBodyDTO | null }>("/api/sync/relay-folder", {
+      op: "read",
+      kind,
+      uid,
+    }),
 
   // Open (creating on first use) the "Saved Messages" chat with yourself — the
   // contact whose address is your own. Returns its contact id to navigate into
   // its topic list.
-  savedMessages: () =>
-    req<{ contactId: string }>("/api/saved-messages", { method: "POST" }),
+  savedMessages: async () => {
+    const { savedMessagesLocalFirst } = await import("./local-first");
+    const r = await savedMessagesLocalFirst();
+    if (r) return r;
+    throw new Error("zero-state: saved messages unavailable");
+  },
 
-  threads: (contactId: string) =>
-    req<{ contact: ContactDTO; threads: ThreadDTO[] }>(
-      `/api/contacts/${contactId}/threads`,
-    ),
+  threads: async (contactId: string) => {
+    const { threadsLocalFirst } = await import("./local-first");
+    const local = await threadsLocalFirst(contactId);
+    if (local) return local;
+    throw new Error("zero-state: contact not found in local store");
+  },
 
-  media: (contactId: string) =>
-    req<{ media: MediaItemDTO[] }>(`/api/contacts/${contactId}/media`),
+  media: async (contactId: string) => {
+    const { contactMediaLocalFirst } = await import("./local-first");
+    return { media: (await contactMediaLocalFirst(contactId)) ?? [] };
+  },
 
   // Shared media + links of one thread (the group profile's media/links tabs),
   // scoped to that thread rather than a contact.
-  threadMedia: (threadId: string) =>
-    req<{ media: MediaItemDTO[]; links: SharedLinkDTO[] }>(
-      `/api/threads/${threadId}/media`,
-    ),
+  threadMedia: async (threadId: string) => {
+    const { threadMediaLocalFirst } = await import("./local-first");
+    return (await threadMediaLocalFirst(threadId)) ?? { media: [], links: [] };
+  },
 
   // Groups in common + shared links for the contact profile sheet.
-  contactProfile: (contactId: string) =>
-    req<{ groups: GroupThreadDTO[]; links: SharedLinkDTO[] }>(
-      `/api/contacts/${contactId}/profile`,
-    ),
+  contactProfile: async (contactId: string) => {
+    const { contactProfileLocalFirst } = await import("./local-first");
+    return (await contactProfileLocalFirst(contactId)) ?? { groups: [], links: [] };
+  },
 
   linkPreview: (url: string) =>
     req<{ preview: LinkPreviewDTO | null }>(
       `/api/link-preview?url=${encodeURIComponent(url)}`,
     ),
 
-  getDraft: (threadId: string) =>
-    req<{ html: string | null }>(`/api/threads/${threadId}/draft`),
-  saveDraft: (threadId: string, html: string) =>
-    req<{ ok: true }>(`/api/threads/${threadId}/draft`, {
-      method: "PUT",
-      body: JSON.stringify({ html }),
-    }),
-  deleteDraft: (threadId: string) =>
-    req<{ ok: true }>(`/api/threads/${threadId}/draft`, { method: "DELETE" }),
+  getDraft: async (threadId: string) => {
+    const { getDraftLocal } = await import("./local-first");
+    return getDraftLocal(threadId);
+  },
+  saveDraft: async (threadId: string, html: string) => {
+    const { saveDraftLocal } = await import("./local-first");
+    await saveDraftLocal(threadId, html);
+    return { ok: true as const };
+  },
+  deleteDraft: async (threadId: string) => {
+    const { deleteDraftLocal } = await import("./local-first");
+    await deleteDraftLocal(threadId);
+    return { ok: true as const };
+  },
 
-  contactState: (
+  // Local state for a 1:1 contact "chat" (the 🟡 layer). Pure-local fields
+  // (pin/mute/snooze/alias) hit OPFS directly; fields with an IMAP side
+  // (seen/archive) run over the contact's mail through the relay.
+  contactState: async (
     contactId: string,
     patch: {
       pinned?: boolean;
@@ -306,16 +437,19 @@ export const api = {
       // A user-chosen alias; "" or null clears it (back to the real name).
       customName?: string | null;
     },
-  ) =>
-    req<{ ok: true }>(`/api/contacts/${contactId}/state`, {
-      method: "POST",
-      body: JSON.stringify(patch),
-    }),
+  ): Promise<{ ok: true }> => {
+    const lf = await import("./local-first");
+    const r = await lf.contactStateLocal(contactId, patch);
+    if (patch.seen !== undefined) await lf.contactSeenLocalFirst(contactId, patch.seen);
+    if (patch.archived !== undefined) await lf.contactInboxLocalFirst(contactId, !patch.archived);
+    if (r) return { ok: true };
+    throw new Error("zero-state: contact state update failed");
+  },
 
   // Local state for a conversation/group (the 🟡 layer): the user-chosen alias
   // shown in place of the real subject ("" / null clears it), plus mute (silence
-  // notifications) and archive (hide from the list) — all local, nothing sent.
-  threadState: (
+  // notifications), archive (hide from the list), and silent members (auto-Bcc).
+  threadState: async (
     threadId: string,
     patch: {
       customName?: string | null;
@@ -326,42 +460,67 @@ export const api = {
       // Replace the thread's silent members (auto-Bcc'd on every send). [] clears.
       silentBcc?: { address: string; name: string | null }[] | null;
     },
-  ) =>
-    req<{ ok: true }>(`/api/threads/${threadId}/state`, {
-      method: "POST",
-      body: JSON.stringify(patch),
-    }),
+  ): Promise<{ ok: true }> => {
+    const lf = await import("./local-first");
+    const r = await lf.threadStateLocal(threadId, patch);
+    if (patch.seen !== undefined) await lf.threadSeenLocalFirst(threadId, patch.seen);
+    if (patch.archived !== undefined) await lf.threadInboxLocalFirst(threadId, !patch.archived);
+    if (r) return { ok: true };
+    throw new Error("zero-state: thread state update failed");
+  },
 
-  unsubscribe: (contactId: string) =>
-    req<{ ok: true; method: "mailto" | "http"; url?: string }>(
-      `/api/contacts/${contactId}/unsubscribe`,
-      { method: "POST" },
-    ),
+  unsubscribe: async (contactId: string) => {
+    const { unsubscribeLocalFirst } = await import("./local-first");
+    const r = await unsubscribeLocalFirst(contactId);
+    if (r) return r;
+    throw new Error("zero-state: no unsubscribe method for this sender");
+  },
 
-  setFlag: (messageId: string, flagged: boolean) =>
-    req<{ ok: true; message: MessageDTO }>(`/api/messages/${messageId}/flag`, {
-      method: "POST",
-      body: JSON.stringify({ flagged }),
-    }),
+  setFlag: async (messageId: string, flagged: boolean) => {
+    const { setFlagLocalFirst } = await import("./local-first");
+    const r = await setFlagLocalFirst(messageId, flagged);
+    if (r) return r;
+    throw new Error("zero-state: flag failed");
+  },
+
+  // Reply to a sender's read-receipt request with our own MDN (deliberate, opt-in).
+  sendReceipt: async (messageId: string) => {
+    const { sendReceiptLocalFirst } = await import("./local-first");
+    const r = await sendReceiptLocalFirst(messageId);
+    if (r) return r;
+    throw new Error("zero-state: send receipt failed");
+  },
 
   // "Delete for me" — removes the message from your own mailbox (Trash), best
   // effort on the server. The other side's copy is untouched.
-  deleteMessage: (messageId: string) =>
-    req<{ ok: true }>(`/api/messages/${messageId}`, { method: "DELETE" }),
+  deleteMessage: async (messageId: string) => {
+    const { deleteMessageLocalFirst } = await import("./local-first");
+    const r = await deleteMessageLocalFirst(messageId);
+    if (r) return r;
+    throw new Error("zero-state: delete failed");
+  },
 
   // Delete a whole topic OR group (both are threads) — moves your copies to your
   // Trash and removes it from the app. The other side keeps their copy.
-  deleteThread: (threadId: string) =>
-    req<{ ok: true }>(`/api/threads/${threadId}`, { method: "DELETE" }),
+  deleteThread: async (threadId: string) => {
+    const { deleteThreadLocalFirst } = await import("./local-first");
+    const r = await deleteThreadLocalFirst(threadId);
+    if (r) return r;
+    throw new Error("zero-state: delete thread failed");
+  },
 
   // Delete a whole contact and every 1:1 topic with them. Groups they only take
   // part in stay; the other side's copies are untouched.
-  deleteContact: (contactId: string) =>
-    req<{ ok: true }>(`/api/contacts/${contactId}`, { method: "DELETE" }),
+  deleteContact: async (contactId: string) => {
+    const { deleteContactLocalFirst } = await import("./local-first");
+    const r = await deleteContactLocalFirst(contactId);
+    if (r) return r;
+    throw new Error("zero-state: delete contact failed");
+  },
 
   // Forward messages to another contact/conversation. mode: "inline" (Fwd with
   // attribution + files), "plain" (content only, no credit), "eml" (.eml attached).
-  forward: (
+  forward: async (
     messageIds: string[],
     target: {
       to?: { address: string; name: string | null }[];
@@ -369,34 +528,36 @@ export const api = {
       threadId?: string;
     },
     mode: "inline" | "plain" | "eml",
-  ) =>
-    req<{ ok: true; threadId: string; contactId: string }>("/api/forward", {
-      method: "POST",
-      body: JSON.stringify({ messageIds, mode, ...target }),
-    }),
+  ) => {
+    const { forwardLocalFirst } = await import("./local-first");
+    const r = await forwardLocalFirst(messageIds, target, mode);
+    if (r) return r;
+    throw new Error("zero-state: forward failed");
+  },
 
   // The faithful original HTML (fidelity-sanitized) for the "show original" view.
-  messageSource: (messageId: string) =>
-    req<{ html: string }>(`/api/messages/${messageId}/source`),
+  messageSource: async (messageId: string) => {
+    const { messageSourceLocalFirst } = await import("./local-first");
+    const r = await messageSourceLocalFirst(messageId);
+    if (r) return r;
+    throw new Error("zero-state: no HTML source for this message");
+  },
 
-  rsvp: (messageId: string, status: "accepted" | "declined" | "tentative") =>
-    req<{ ok: true; status: string }>(`/api/messages/${messageId}/rsvp`, {
-      method: "POST",
-      body: JSON.stringify({ status }),
-    }),
+  rsvp: async (messageId: string, status: "accepted" | "declined" | "tentative") => {
+    const { rsvpLocalFirst } = await import("./local-first");
+    const r = await rsvpLocalFirst(messageId, status);
+    if (r) return r;
+    throw new Error("zero-state: RSVP failed");
+  },
 
-  messages: (threadId: string, withBodies = false) =>
-    req<{
-      thread: ThreadDTO;
-      contact: ContactDTO | null;
-      messages: MessageDTO[];
-      bodiesError?: boolean;
-    }>(
-      `/api/threads/${threadId}/messages${withBodies ? "?bodies=1" : ""}`,
-      undefined,
-      // Fetching bodies hits IMAP and can be slow on a cold mailbox.
-      withBodies ? 60_000 : DEFAULT_TIMEOUT_MS,
-    ),
+  // Open the thread via the relay (server-side messageDTO + IMAP body fetch),
+  // persisting bodies into OPFS.
+  messages: async (threadId: string, withBodies = false) => {
+    const { messagesLocalFirst } = await import("./local-first");
+    const local = await messagesLocalFirst(threadId, withBodies);
+    if (local) return local;
+    throw new Error("zero-state: thread not found in local store");
+  },
 
   send: async (input: {
     threadId: string;
@@ -410,53 +571,29 @@ export const api = {
     fromAddress?: string;
     files?: File[];
   }): Promise<{ ok: true; message: MessageDTO }> => {
-    // With attachments we must use multipart/form-data (and let the browser set
-    // the boundary); without, plain JSON keeps the common path simple.
-    if (input.files && input.files.length) {
-      const form = new FormData();
-      form.set("threadId", input.threadId);
-      form.set("contactId", input.contactId);
-      form.set("body", input.body);
-      if (input.bodyHtml) form.set("bodyHtml", input.bodyHtml);
-      if (input.replyToMessageId) form.set("replyToMessageId", input.replyToMessageId);
-      form.set("replyAll", String(input.replyAll ?? true));
-      if (input.toOverride) form.set("toOverride", JSON.stringify(input.toOverride));
-      form.set("includeHistory", String(input.includeHistory ?? false));
-      if (input.fromAddress) form.set("fromAddress", input.fromAddress);
-      for (const f of input.files) form.append("files", f);
-      let res: Response;
-      try {
-        // Generous ceiling — uploading attachments over mobile data is slow,
-        // but a truly stalled upload must still eventually reject.
-        res = await fetch("/api/send", {
-          method: "POST",
-          body: form,
-          signal: AbortSignal.timeout(120_000),
-        });
-      } catch (e) {
-        reportOffline();
-        throw e;
-      }
-      reportOnline();
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw toApiError(res, data);
-      }
-      return data as { ok: true; message: MessageDTO };
-    }
-    return req<{ ok: true; message: MessageDTO }>("/api/send", {
-      method: "POST",
-      body: JSON.stringify({
-        threadId: input.threadId,
-        contactId: input.contactId,
-        body: input.body,
-        bodyHtml: input.bodyHtml ?? null,
-        replyToMessageId: input.replyToMessageId,
-        replyAll: input.replyAll ?? true,
-        toOverride: input.toOverride,
-        includeHistory: input.includeHistory,
-        fromAddress: input.fromAddress,
-      }),
+    // Send via the relay (SMTP + append-to-Sent in RAM) and mirror the sent
+    // message into OPFS. Attachments are base64-encoded and ride along in JSON.
+    const attachments = await Promise.all(
+      (input.files ?? []).map(async (f) => ({
+        filename: f.name || "attachment",
+        contentType: f.type || "application/octet-stream",
+        dataBase64: await fileToBase64(f),
+      })),
+    );
+    const { sendLocalFirst } = await import("./local-first");
+    const r = await sendLocalFirst({
+      threadId: input.threadId,
+      contactId: input.contactId,
+      body: input.body,
+      bodyHtml: input.bodyHtml ?? null,
+      replyToMessageId: input.replyToMessageId,
+      replyAll: input.replyAll,
+      toOverride: input.toOverride,
+      includeHistory: input.includeHistory,
+      fromAddress: input.fromAddress,
+      attachments,
     });
+    if (r) return r;
+    throw new Error("zero-state: send failed");
   },
 };

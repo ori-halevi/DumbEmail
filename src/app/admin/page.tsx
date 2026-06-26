@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 import { getSessionAccount } from "@/lib/auth/session";
-import { isAdminEmail } from "@/lib/auth/admin";
+import { isActiveAdmin } from "@/lib/auth/admin";
 import { AdminScreen } from "@/components/screens/AdminScreen";
 
 export const runtime = "nodejs";
@@ -10,6 +10,6 @@ export default async function AdminPage() {
   const account = await getSessionAccount();
   if (!account) redirect("/login");
   // Non-admins never see the panel — bounce them back to their chats.
-  if (!isAdminEmail(account.email)) redirect("/chats");
+  if (!isActiveAdmin(account)) redirect("/chats");
   return <AdminScreen myEmail={account.email} />;
 }

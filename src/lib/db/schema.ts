@@ -1,7 +1,20 @@
-// SQLite schema for the DumbEmail cache. Applied idempotently on first open.
+// SQLite schema for DumbEmail. Applied idempotently on first open.
+//
+// The schema is split into TWO parts on purpose, because it serves three DBs with
+// very different privacy roles:
+//   • DURABLE_SCHEMA_SQL — the ONLY tables the server persists at rest
+//     (`accounts` + the public `avatar_cache`). The server disk DB gets ONLY this.
+//   • MAIL_SCHEMA_SQL — the real mailbox data (contacts/threads/messages/…). These
+//     live ONLY in the browser's OPFS store and the relay's ephemeral `:memory:`
+//     DB. They are NEVER created on the server disk, so even a stray write can't
+//     land mail on the server — the zero-state guarantee is structural, not just
+//     "we don't write to them".
+// SCHEMA_SQL (the concatenation) is the FULL schema, used by the OPFS worker and
+// `createMemoryDb()`. The server's `createDb()` uses DURABLE_SCHEMA_SQL alone.
 // Everything is scoped by account_id (the logged-in mailbox) for isolation.
 
-export const SCHEMA_SQL = `
+// ── Durable server-side tables (the only thing the server holds at rest) ──────
+export const DURABLE_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS accounts (
   id               TEXT PRIMARY KEY,
   email            TEXT NOT NULL UNIQUE,
@@ -13,9 +26,33 @@ CREATE TABLE IF NOT EXISTS accounts (
   auth_type        TEXT NOT NULL DEFAULT 'password',
   status           TEXT NOT NULL DEFAULT 'active',
   created_at       INTEGER NOT NULL,
-  last_sync_at     INTEGER
+  last_sync_at     INTEGER,
+  -- When the user first pressed "start" on the empty Chats screen (the onboarding
+  -- gate). NULL = a fresh mailbox that hasn't been started yet OR one just reset by
+  -- the "fresh start" wipe — in BOTH those states we show the inviting empty screen
+  -- and DON'T auto-stream mail. Set once on the first explicit start; from then on
+  -- the app auto-syncs normally. Reset to NULL by wipeAccountData so a wipe lands
+  -- the user back on the exact same clean start screen as a brand-new account.
+  started_at       INTEGER
 );
 
+-- Resolved contact photos (the 🟡 local-enrichment layer). NOT account-scoped:
+-- a photo depends only on the address/domain (BIMI logo, Gravatar, site favicon),
+-- so it's identical for every user and shared across the whole instance. data is
+-- NULL when source='none' (a cached negative, so we don't re-probe the network
+-- on every render). fetched_at drives TTL re-resolution. Non-private (public
+-- logos), so it's the one cache the server may keep.
+CREATE TABLE IF NOT EXISTS avatar_cache (
+  email        TEXT PRIMARY KEY,   -- lowercased address (Gravatar) or @domain key
+  source       TEXT NOT NULL,      -- 'bimi' | 'gravatar' | 'favicon' | 'none'
+  content_type TEXT,
+  data         BLOB,
+  fetched_at   INTEGER NOT NULL
+);
+`;
+
+// ── Mail / local tables — browser OPFS + relay :memory: ONLY, never server disk ─
+export const MAIL_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS contacts (
   id              TEXT PRIMARY KEY,
   account_id      TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -115,7 +152,13 @@ CREATE TABLE IF NOT EXISTS messages (
   to_json          TEXT,
   cc_json          TEXT,
   subject          TEXT,
-  date             INTEGER NOT NULL,
+  date             INTEGER NOT NULL, -- the sender's Date: header (claimed send time) — DISPLAY ONLY
+  -- The IMAP server's INTERNALDATE: when the message actually landed in the real
+  -- mailbox (exactly what Gmail shows). This — not the sender-controlled Date:
+  -- header — is the ground truth for ALL recency ordering, so a skewed/forged
+  -- clock can't push a chat to the wrong place. NULL on rows synced before this
+  -- column existed (callers fall back to the date column via COALESCE).
+  internal_date    INTEGER,
   direction        TEXT NOT NULL,
   snippet          TEXT,
   body_text        TEXT,
@@ -134,6 +177,16 @@ CREATE TABLE IF NOT EXISTS messages (
   gm_labels        TEXT,           -- Gmail X-GM-LABELS (JSON): real, server-side labels
   calendar_json    TEXT,           -- parsed iMIP invite {method,event} (RSVP card)
   rsvp_status      TEXT,           -- our reply: ACCEPTED|DECLINED|TENTATIVE
+  -- Read receipts (MDN / RFC 8098). On a message WE sent: receipt_requested=1 when
+  -- we added a Disposition-Notification-To header, and read_receipt_at is the time
+  -- the recipient's client confirmed they read it (the blue ✓✓). On a message we
+  -- RECEIVED: dn_to is the address it asked us to notify, if any (Phase 2 reply).
+  receipt_requested INTEGER NOT NULL DEFAULT 0,
+  read_receipt_at  INTEGER,
+  dn_to            TEXT,
+  -- Why a sent message bounced (parsed from the DSN's Diagnostic-Code/Status), when
+  -- send_state='bounced'. Short human text, e.g. "user unknown" / "mailbox full".
+  bounce_reason    TEXT,
   -- Currently in the Inbox? (Gmail: has \Inbox label; others: in INBOX mailbox.)
   -- The Inbox-vs-Archived split derives from this: a conversation is "active"
   -- iff any of its messages is in_inbox.
@@ -193,17 +246,22 @@ CREATE TABLE IF NOT EXISTS sync_state (
   last_sync_at     INTEGER,
   PRIMARY KEY(account_id, mailbox)
 );
-
--- Resolved contact photos (the 🟡 local-enrichment layer). NOT account-scoped:
--- a photo depends only on the address/domain (BIMI logo, Gravatar, site favicon),
--- so it's identical for every user and shared across the whole instance. data is
--- NULL when source='none' (a cached negative, so we don't re-probe the network
--- on every render). fetched_at drives TTL re-resolution.
-CREATE TABLE IF NOT EXISTS avatar_cache (
-  email        TEXT PRIMARY KEY,   -- lowercased address (Gravatar) or @domain key
-  source       TEXT NOT NULL,      -- 'bimi' | 'gravatar' | 'favicon' | 'none'
-  content_type TEXT,
-  data         BLOB,
-  fetched_at   INTEGER NOT NULL
-);
 `;
+
+// The mail tables, by name — used to (a) strip/verify them OFF the server disk DB
+// and (b) keep wipe lists honest. Order: children before parents (safe to DROP).
+export const MAIL_TABLES = [
+  "attachments",
+  "messages",
+  "deleted_messages",
+  "drafts",
+  "thread_state",
+  "threads",
+  "contact_state",
+  "contacts",
+  "sync_state",
+] as const;
+
+// The FULL schema (durable + mail) — for the browser OPFS worker and the relay's
+// in-`:memory:` DB, both of which hold the real mailbox data.
+export const SCHEMA_SQL = DURABLE_SCHEMA_SQL + "\n" + MAIL_SCHEMA_SQL;

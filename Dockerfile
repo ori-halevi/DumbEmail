@@ -22,8 +22,13 @@ RUN npm ci
 FROM node:22-bookworm-slim AS builder
 WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
-COPY --from=deps /app/node_modules ./node_modules
 COPY . .
+# Re-copy the clean Linux node_modules from `deps` AFTER `COPY . .`. If a stale or
+# missing .dockerignore on the deploy target lets the host's node_modules leak into
+# the build context, `COPY . .` would otherwise overwrite the Linux better-sqlite3
+# binary with a non-Linux one ("invalid ELF header" at build/runtime). Copying deps
+# last guarantees the native binary always matches the build platform.
+COPY --from=deps /app/node_modules ./node_modules
 # Next standalone needs a public/ dir to copy even when empty. Invoke the Next CLI
 # through `node` directly (not the node_modules/.bin/next symlink) so the build
 # never trips on a missing exec bit or a noexec build mount ("next: Permission

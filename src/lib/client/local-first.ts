@@ -1,0 +1,1104 @@
+// Local-first data source: serve production screens from the browser's OPFS DB
+// (synced through the stateless relay) instead of the server API. Gated by a flag
+// (localStorage "zeroState" = "1"); each entry point returns null/falls back so
+// the existing server path stays the default and nothing breaks when OFF.
+//
+// NOTE: the server's contactDTO lives in serialize.ts, which transitively imports
+// better-sqlite3 — not importable in the browser — so the small mapping is
+// replicated here (mirrors contactDTO in lib/api/serialize.ts).
+"use client";
+
+import type {
+  AddressDTO,
+  ContactDTO,
+  GroupThreadDTO,
+  MediaItemDTO,
+  MessageDTO,
+  SearchResultDTO,
+  SharedLinkDTO,
+  ThreadDTO,
+} from "../api/dto";
+import { displayNameFor, makeSnippet } from "../utils";
+import { parseListUnsubscribe } from "../mail/inspect";
+import { clientAll, clientExec, clientUpsert, clientBatch } from "./db/client-db";
+import {
+  getContactsLocal,
+  getContactLocal,
+  getGroupsLocal,
+  getThreadsForContactLocal,
+  getThreadRowLocal,
+  getThreadStateLocal,
+  getMessagesForThreadLocal,
+  searchMessagesLocal,
+  listFlaggedLocal,
+  getGroupsInCommonLocal,
+  getContactLinksLocal,
+  getThreadLinksLocal,
+  getActiveAccountId,
+  type ContactListRowLocal,
+  type GroupThreadRowLocal,
+  type ThreadRowLocal,
+  type SearchRowLocal,
+} from "./db/reads";
+import { runClientSync } from "./sync";
+import { relayPost } from "./relay";
+import { fetchAttachmentBlob } from "./attachments";
+
+function cleanAlias(name: unknown): string | null {
+  const s = typeof name === "string" ? name.trim() : "";
+  return s || null;
+}
+
+// Mirrors contactDTO() in lib/api/serialize.ts.
+function toContactDTO(c: ContactListRowLocal): ContactDTO {
+  return {
+    id: c.id,
+    email: c.email,
+    name: displayNameFor(c.name, c.email),
+    customName: cleanAlias(c.custom_name),
+    avatarColor: (c.avatar_color as string) ?? "#4363d8",
+    lastMessageAt: c.last_message_at,
+    lastSnippet: c.last_snippet,
+    messageCount: c.message_count,
+    threadCount: Number(c.thread_count ?? 0),
+    unreadCount: c.unread_count,
+    senderType: ((c.sender_type as "person" | "channel" | "bot" | null) ?? "person"),
+    pinned: c.pinned === 1,
+    muted: (c.muted as number) === 1,
+    archived: (c.archived as number) === 1,
+    snoozedUntil: (c.snoozed_until as number | null) ?? null,
+    canUnsubscribe: (c.has_unsubscribe as number) === 1,
+    hasDirect: (c.has_direct as number) !== 0,
+    inInbox: (c.in_inbox as number) !== 0,
+  };
+}
+
+/** Per-thread composer draft, stored locally (OPFS) in zero-state. */
+export async function getDraftLocal(threadId: string): Promise<{ html: string | null }> {
+  const accountId = await currentAccountId();
+  if (!accountId) return { html: null };
+  const rows = await clientAll<{ html: string }>(
+    `SELECT html FROM drafts WHERE account_id = ? AND thread_id = ?`,
+    [accountId, threadId],
+  );
+  return { html: rows[0]?.html ?? null };
+}
+export async function saveDraftLocal(threadId: string, html: string): Promise<void> {
+  const accountId = await currentAccountId();
+  if (!accountId) return;
+  await clientUpsert("drafts", [
+    { account_id: accountId, thread_id: threadId, html, updated_at: Date.now() },
+  ]);
+}
+export async function deleteDraftLocal(threadId: string): Promise<void> {
+  const accountId = await currentAccountId();
+  if (!accountId) return;
+  await clientExec(`DELETE FROM drafts WHERE account_id = ? AND thread_id = ?`, [accountId, threadId]);
+}
+
+function parseAddrs(json: unknown): AddressDTO[] {
+  if (typeof json !== "string" || !json) return [];
+  try {
+    const arr = JSON.parse(json);
+    return Array.isArray(arr) ? arr : [];
+  } catch {
+    return [];
+  }
+}
+
+// Mirrors groupThreadDTO() in lib/api/serialize.ts.
+function toGroupDTO(t: GroupThreadRowLocal): GroupThreadDTO {
+  return {
+    threadId: t.id,
+    contactId: t.contact_id,
+    subject: t.subject,
+    customName: cleanAlias(t.custom_name),
+    snippet: t.snippet,
+    lastMessageAt: t.last_message_at,
+    unreadCount: t.unread_count,
+    participants: parseAddrs(t.participants_json),
+    muted: t.muted === 1,
+    archived: t.archived === 1,
+    inInbox: t.in_inbox !== 0,
+  };
+}
+
+// Mirrors threadDTO() in lib/api/serialize.ts. The threads-list path carries no
+// thread_state join (same as the server's listThreadsByContact), so muted/
+// archived/customName/silentBcc default and inInbox reads active — exactly the
+// server's behavior for this view.
+function toThreadDTO(t: ThreadRowLocal): ThreadDTO {
+  return {
+    id: t.id,
+    contactId: t.contact_id,
+    subject: t.subject,
+    customName: cleanAlias(t.custom_name),
+    snippet: t.snippet,
+    lastMessageAt: t.last_message_at,
+    messageCount: t.message_count,
+    unreadCount: t.unread_count,
+    participants: parseAddrs(t.participants_json),
+    isGroup: t.is_group === 1,
+    muted: (t.muted as number) === 1,
+    archived: (t.archived as number) === 1,
+    inInbox: (t.in_inbox as number) !== 0,
+    silentBcc: parseAddrs(t.silent_bcc),
+  };
+}
+
+// The OPFS account whose data every local read must be scoped to. This MUST track
+// the account the server session is authenticated as — otherwise, with a second
+// mailbox added, reads resolve to the wrong account (the "thread not found in local
+// store" bug) and the relay (authed as the active account) is handed another
+// mailbox's rows.
+//
+// Resolution order:
+//   1. The recorded active mailbox (active-account.ts), resolved email→id. This is
+//      the authoritative choice and the ONLY correct one once >1 account is synced.
+//      If that mailbox isn't synced into THIS browser yet (a freshly added/switched
+//      account), we return null rather than fall back to a DIFFERENT account's data
+//      — null makes ensureAccountId() bootstrap a sync for it, and stops a read path
+//      from serving/relaying the wrong mailbox.
+//   2. Legacy fallback (no active mailbox recorded — a store from before this
+//      feature, until the first login/sync stamps it): the single most-recently
+//      synced account, the original heuristic. Correct for the single-account case
+//      and self-heals on the next sync, which records the active email.
+//
+// Delegates to getActiveAccountId() so reads and the sync-upload scope (sync.ts)
+// resolve the active account identically — they MUST agree, or the sync would
+// populate one account while reads point at another.
+async function currentAccountId(): Promise<string | null> {
+  return getActiveAccountId();
+}
+
+// Like currentAccountId, but bootstraps a first sync when no usable account id is
+// available — which now covers TWO cases, both reported by currentAccountId() as a
+// null id: (a) an empty store (first ever load), and (b) the server's active
+// mailbox is known but hasn't been synced into THIS browser yet (a freshly added
+// account, or a switch to one never opened here). In case (b) the sync fetches that
+// exact mailbox (the relay is authed as it) and records its email, so the re-read
+// resolves to it. A shared in-flight promise dedupes the parallel contacts+groups
+// first-load so they don't each kick off a sync.
+let bootstrapping: Promise<unknown> | null = null;
+async function ensureAccountId(): Promise<string | null> {
+  let id = await currentAccountId();
+  if (!id) {
+    // Don't swallow the sync error: a failed first sync (e.g. a zero-state account
+    // with no browser credentials) must surface to the UI as the REAL message,
+    // not collapse into a silent empty "no contacts". The shared in-flight promise
+    // still dedupes the parallel contacts+groups first load; the latch is cleared
+    // in finally so a later retry can start a fresh sync.
+    if (!bootstrapping) {
+      bootstrapping = runClientSync().finally(() => {
+        bootstrapping = null;
+      });
+    }
+    await bootstrapping;
+    id = await currentAccountId();
+  }
+  return id;
+}
+
+/** Run a sync through the stateless relay (refresh). Returns the API-shaped
+ *  result, or null to fall back to the server sync route. */
+export async function syncLocalFirst(): Promise<{ ok: true; newCount: number } | null> {
+  const r = await runClientSync();
+  return { ok: true, newCount: r.newCount };
+}
+
+/** Addresses the user can send "as" (the composer's From picker), from OPFS.
+ *  Mirrors listSendAsAddresses() in lib/db/queries.ts: the account's own address
+ *  plus every distinct From seen on mail we've sent. */
+export async function identitiesLocalFirst(): Promise<string[]> {
+  const accountId = await currentAccountId();
+  if (!accountId) return [];
+  const acct = await clientAll<{ email: string }>(
+    `SELECT email FROM accounts WHERE id = ?`,
+    [accountId],
+  );
+  const rows = await clientAll<{ e: string }>(
+    `SELECT DISTINCT lower(from_email) AS e FROM messages
+      WHERE account_id = ? AND direction = 'out' AND from_email IS NOT NULL`,
+    [accountId],
+  );
+  const set = new Set<string>();
+  const self = acct[0]?.email;
+  if (self) set.add(self.toLowerCase());
+  for (const r of rows) if (r.e) set.add(r.e);
+  return [...set];
+}
+
+/** Contacts from OPFS, self-bootstrapping a first sync if the store is empty.
+ *  Returns null when it can't serve locally, so the caller falls back to the API. */
+export async function contactsLocalFirst(q?: string): Promise<ContactDTO[] | null> {
+  const accountId = await ensureAccountId();
+  if (!accountId) return null;
+  const rows = await getContactsLocal(accountId, q);
+  return rows.map(toContactDTO);
+}
+
+/** One-tap unsubscribe: read the sender's latest List-Unsubscribe from OPFS; an
+ *  http target is opened by the client, a mailto is sent via the relay (SMTP). */
+export async function unsubscribeLocalFirst(
+  contactId: string,
+): Promise<{ ok: true; method: "mailto" | "http"; url?: string } | null> {
+  const accountId = await currentAccountId();
+  if (!accountId) return null;
+  const rows = await clientAll<{ list_unsubscribe: string | null }>(
+    `SELECT list_unsubscribe FROM messages
+      WHERE account_id = ? AND contact_id = ? AND list_unsubscribe IS NOT NULL
+      ORDER BY COALESCE(internal_date, date) DESC LIMIT 1`,
+    [accountId, contactId],
+  );
+  const targets = parseListUnsubscribe(rows[0]?.list_unsubscribe ?? null);
+  if (targets.mailto) {
+    const resp = await relayPost("/api/sync/relay-action", {
+      kind: "unsubscribe",
+      mailto: targets.mailto,
+    });
+    if (resp?.ok) return { ok: true, method: "mailto" };
+    if (targets.http) return { ok: true, method: "http", url: targets.http };
+    return null;
+  }
+  if (targets.http) return { ok: true, method: "http", url: targets.http };
+  return null;
+}
+
+/** RSVP to a meeting invite: the SMTP reply runs on the relay; the response is
+ *  recorded on the OPFS message. */
+export async function rsvpLocalFirst(
+  messageId: string,
+  status: "accepted" | "declined" | "tentative",
+): Promise<{ ok: true; status: string } | null> {
+  const accountId = await currentAccountId();
+  if (!accountId) return null;
+  const rows = await clientAll<{ calendar_json: string | null }>(
+    `SELECT calendar_json FROM messages WHERE account_id = ? AND id = ?`,
+    [accountId, messageId],
+  );
+  if (!rows[0]?.calendar_json) return null;
+  const resp = await relayPost("/api/sync/relay-action", {
+    kind: "rsvp",
+    calendarJson: rows[0].calendar_json,
+    status,
+  });
+  if (!resp?.ok) return null;
+  await clientExec(`UPDATE messages SET rsvp_status = ? WHERE account_id = ? AND id = ?`, [
+    resp.status,
+    accountId,
+    messageId,
+  ]);
+  return { ok: true, status: resp.status };
+}
+
+// Deterministic id matching the relay's rekey — so a locally-created row lands on
+// the SAME id sync would assign. This is the browser twin of the server's
+// src/lib/sync/stable-id.ts: identical algorithm (SHA-1 over parts joined by \x00,
+// truncated to STABLE_ID_LEN hex chars), but async via Web Crypto because the
+// browser has no node:crypto. The two MUST stay in lockstep — a shared test vector
+// in scripts/zerostate-selftest.ts asserts they produce the same output.
+const STABLE_ID_LEN = 32;
+async function stableId(...parts: (string | number | null | undefined)[]): Promise<string> {
+  const data = new TextEncoder().encode(parts.map((p) => String(p ?? "")).join("\x00"));
+  const buf = await crypto.subtle.digest("SHA-1", data);
+  return Array.from(new Uint8Array(buf))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("")
+    .slice(0, STABLE_ID_LEN);
+}
+
+/** Open (creating on first use) the self-chat ("Saved Messages") in OPFS, with the
+ *  SAME stable id a synced self-email would get, so they merge. */
+export async function savedMessagesLocalFirst(): Promise<{ contactId: string } | null> {
+  const accountId = await currentAccountId();
+  if (!accountId) return null;
+  const accs = await clientAll<{ email: string; display_name: string | null }>(
+    `SELECT email, display_name FROM accounts WHERE id = ?`,
+    [accountId],
+  );
+  const email = accs[0]?.email;
+  if (!email) return null;
+  const cid = await stableId(accountId, "contact", email);
+  const existing = await clientAll(`SELECT id FROM contacts WHERE account_id = ? AND id = ?`, [
+    accountId,
+    cid,
+  ]);
+  if (!existing.length) {
+    await clientUpsert("contacts", [
+      {
+        id: cid,
+        account_id: accountId,
+        email,
+        name: accs[0].display_name ?? email,
+        message_count: 0,
+        unread_count: 0,
+        sender_type: "person",
+      },
+    ]);
+  }
+  return { contactId: cid };
+}
+
+/** Rewrite the server-form inline-image URLs the relay-source sanitizer emits
+ *  (`/api/messages/{id}/attachments/{idx}?inline=1`) into blob URLs fetched from
+ *  IMAP via relay-attachment — the same swap resolveAttachmentBlobs does for the
+ *  normal message view. Without it those URLs 404 (no server attachment route in
+ *  zero-state) and inline cid: images render broken in "show original". */
+async function rewriteSourceInlineImages(
+  html: string,
+  messageId: string,
+  mailbox: string,
+  uid: number,
+): Promise<string> {
+  if (!mailbox || !uid) return html;
+  const re = new RegExp(`/api/messages/${messageId}/attachments/(\\d+)(\\?inline=1)?`, "g");
+  const indices = new Set<number>();
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(html))) indices.add(Number(m[1]));
+  if (!indices.size) return html;
+  const blobByIdx = new Map<number, string>();
+  await Promise.all(
+    [...indices].map(async (idx) => {
+      try {
+        const f = await fetchAttachmentBlob(mailbox, uid, idx);
+        if (f) blobByIdx.set(idx, f.url);
+      } catch {
+        /* leave the URL as-is on failure — a broken image beats a thrown render */
+      }
+    }),
+  );
+  return html.replace(re, (full, idx) => blobByIdx.get(Number(idx)) ?? full);
+}
+
+/** "Show original": ship the stored body_html to the relay for fidelity sanitize,
+ *  then swap its inline-image URLs to relay-fetched blobs so cid: images render. */
+export async function messageSourceLocalFirst(
+  messageId: string,
+): Promise<{ html: string } | null> {
+  const accountId = await currentAccountId();
+  if (!accountId) return null;
+  const rows = await clientAll<{
+    body_html: string | null;
+    attachments_json: string | null;
+    mailbox: string | null;
+    imap_uid: number | null;
+  }>(
+    `SELECT body_html, attachments_json, mailbox, imap_uid
+       FROM messages WHERE account_id = ? AND id = ?`,
+    [accountId, messageId],
+  );
+  const m = rows[0];
+  if (!m || !m.body_html) return null;
+  const resp = await relayPost("/api/sync/relay-source", {
+    messageId,
+    bodyHtml: m.body_html,
+    attachmentsJson: m.attachments_json,
+  });
+  if (typeof resp?.html !== "string") return null;
+  const html = await rewriteSourceInlineImages(
+    resp.html,
+    messageId,
+    m.mailbox ?? "",
+    Number(m.imap_uid ?? 0),
+  );
+  return { html };
+}
+
+// Mirrors the search/starred route mapping → SearchResultDTO.
+function toSearchDTO(m: SearchRowLocal): SearchResultDTO {
+  return {
+    messageId: m.id,
+    threadId: m.thread_id,
+    contactId: m.contact_id,
+    subject: m.subject,
+    snippet: m.snippet || makeSnippet(m.body_text ?? "") || null,
+    fromName: m.from_name,
+    fromEmail: m.from_email,
+    date: m.date,
+    direction: m.direction as SearchResultDTO["direction"],
+  };
+}
+
+/** Local message search from OPFS. Returns null to fall back to the server. */
+export async function searchLocalFirst(q: string): Promise<SearchResultDTO[] | null> {
+  const accountId = await currentAccountId();
+  if (!accountId) return null;
+  if (q.trim().length < 2) return [];
+  return (await searchMessagesLocal(accountId, q)).map(toSearchDTO);
+}
+
+/** Starred (\Flagged) messages from OPFS. */
+export async function starredLocalFirst(): Promise<SearchResultDTO[] | null> {
+  const accountId = await currentAccountId();
+  if (!accountId) return null;
+  return (await listFlaggedLocal(accountId)).map(toSearchDTO);
+}
+
+/** Contact profile sheet: groups-in-common + shared links, from OPFS. */
+export async function contactProfileLocalFirst(
+  contactId: string,
+): Promise<{ groups: GroupThreadDTO[]; links: SharedLinkDTO[] } | null> {
+  const accountId = await currentAccountId();
+  if (!accountId) return null;
+  const contact = await getContactLocal(accountId, contactId);
+  if (!contact) return null;
+  const groups = (await getGroupsInCommonLocal(accountId, contact.email)).map(toGroupDTO);
+  const links = await getContactLinksLocal(accountId, contactId);
+  return { groups, links };
+}
+
+/** Thread media tab: shared links from OPFS. (The attachment GALLERY needs part
+ *  bytes via the relay — deferred; returns [] for now so nothing crashes.) */
+export async function threadMediaLocalFirst(
+  threadId: string,
+): Promise<{ media: MediaItemDTO[]; links: SharedLinkDTO[] } | null> {
+  const accountId = await currentAccountId();
+  if (!accountId) return null;
+  const links = await getThreadLinksLocal(accountId, threadId);
+  return { media: [], links };
+}
+
+/** Contact media tab (attachment gallery) — deferred (needs part bytes via relay);
+ *  returns [] so the UI shows an empty gallery instead of 404ing. */
+export async function contactMediaLocalFirst(contactId: string): Promise<MediaItemDTO[] | null> {
+  void contactId;
+  const accountId = await currentAccountId();
+  if (!accountId) return null;
+  return [];
+}
+
+/** Group conversations from OPFS. Self-bootstraps a sync if the store is empty
+ *  (so the parallel first load with contacts doesn't fall back). */
+export async function groupsLocalFirst(): Promise<GroupThreadDTO[] | null> {
+  const accountId = await ensureAccountId();
+  if (!accountId) return null;
+  const rows = await getGroupsLocal(accountId);
+  return rows.map(toGroupDTO);
+}
+
+/** A contact's chat (header contact + its topic list) from OPFS. Returns null to
+ *  fall back to the server route. */
+export async function threadsLocalFirst(
+  contactId: string,
+): Promise<{ contact: ContactDTO; threads: ThreadDTO[] } | null> {
+  // ensureAccountId (not currentAccountId): opening a contact can be the FIRST
+  // thing that runs after a switch/add to a mailbox not yet in this browser, where
+  // currentAccountId() returns null until a sync lands. Bootstrap that sync here so
+  // the chat opens instead of surfacing a spurious "contact not found".
+  const accountId = await ensureAccountId();
+  if (!accountId) return null;
+  const c = await getContactLocal(accountId, contactId);
+  if (!c) return null;
+  const threads = (await getThreadsForContactLocal(accountId, contactId)).map(toThreadDTO);
+  return { contact: toContactDTO(c), threads };
+}
+
+type Row = Record<string, unknown>;
+
+/** Apply the LOCAL (🟡) fields of a contact-state patch straight to OPFS (instant,
+ *  no server). pinned/muted/snoozed/customName have no IMAP side. Returns
+ *  `imapPending` = true when the patch ALSO carries seen/archived, which need an
+ *  IMAP round-trip (NOT done locally — a local-only seen would be reverted by the
+ *  next reconcile). null → no OPFS account yet, caller falls back to server. */
+export async function contactStateLocal(
+  contactId: string,
+  patch: {
+    pinned?: boolean;
+    muted?: boolean;
+    archived?: boolean;
+    seen?: boolean;
+    snoozedUntil?: number | null;
+    customName?: string | null;
+  },
+): Promise<{ imapPending: boolean } | null> {
+  const accountId = await currentAccountId();
+  if (!accountId) return null;
+  const row: Row = { account_id: accountId, contact_id: contactId };
+  let hasLocal = false;
+  if (patch.pinned !== undefined) ((row.pinned = patch.pinned ? 1 : 0), (hasLocal = true));
+  if (patch.muted !== undefined) ((row.muted = patch.muted ? 1 : 0), (hasLocal = true));
+  if (patch.snoozedUntil !== undefined) ((row.snoozed_until = patch.snoozedUntil), (hasLocal = true));
+  if (patch.customName !== undefined) ((row.custom_name = cleanAlias(patch.customName)), (hasLocal = true));
+  if (hasLocal) await clientUpsert("contact_state", [row]);
+  return { imapPending: patch.seen !== undefined || patch.archived !== undefined };
+}
+
+/** Same for a thread/group: customName/muted/silentBcc are local; seen/archived
+ *  need IMAP (imapPending). */
+export async function threadStateLocal(
+  threadId: string,
+  patch: {
+    customName?: string | null;
+    muted?: boolean;
+    archived?: boolean;
+    seen?: boolean;
+    silentBcc?: { address: string; name: string | null }[] | null;
+  },
+): Promise<{ imapPending: boolean } | null> {
+  const accountId = await currentAccountId();
+  if (!accountId) return null;
+  const row: Row = { account_id: accountId, thread_id: threadId };
+  let hasLocal = false;
+  if (patch.customName !== undefined) ((row.custom_name = cleanAlias(patch.customName)), (hasLocal = true));
+  if (patch.muted !== undefined) ((row.muted = patch.muted ? 1 : 0), (hasLocal = true));
+  if (patch.silentBcc !== undefined)
+    ((row.silent_bcc = JSON.stringify(patch.silentBcc ?? [])), (hasLocal = true));
+  if (hasLocal) await clientUpsert("thread_state", [row]);
+  return { imapPending: patch.seen !== undefined || patch.archived !== undefined };
+}
+
+/** Forward messages via the relay; persist the resulting target rows into OPFS
+ *  and return the (stable) ids to navigate to. Null → fall back to the server. */
+export async function forwardLocalFirst(
+  messageIds: string[],
+  target: { to?: { address: string; name: string | null }[]; contactId?: string; threadId?: string },
+  mode: "inline" | "plain" | "eml",
+): Promise<{ ok: true; threadId: string; contactId: string } | null> {
+  const accountId = await currentAccountId();
+  if (!accountId) return null;
+  if (!messageIds.length) return null;
+  const ph = messageIds.map(() => "?").join(", ");
+  const sourceMessages = await clientAll<Row>(
+    `SELECT * FROM messages WHERE account_id = ? AND id IN (${ph})`,
+    [accountId, ...messageIds],
+  );
+  let targetContact: Row | null = null;
+  let targetThread: Row | null = null;
+  let targetMessages: Row[] = [];
+  if (target.threadId) {
+    targetThread = (await getThreadRowLocal(accountId, target.threadId)) ?? null;
+    targetMessages = (await getMessagesForThreadLocal(accountId, target.threadId)) as unknown as Row[];
+    if (targetThread) {
+      targetContact = ((await getContactLocal(accountId, String(targetThread.contact_id))) ?? null) as Row | null;
+    }
+  } else if (target.contactId) {
+    targetContact = ((await getContactLocal(accountId, target.contactId)) ?? null) as Row | null;
+    targetMessages = await clientAll<Row>(
+      `SELECT * FROM messages WHERE account_id = ? AND contact_id = ?`,
+      [accountId, target.contactId],
+    );
+  }
+  const resp = await relayPost("/api/sync/relay-forward",{
+      messageIds,
+      threadId: target.threadId,
+      contactId: target.contactId,
+      to: target.to,
+      mode,
+      sourceMessages,
+      targetContact,
+      targetThread,
+      targetMessages,
+    });
+  if (!resp?.ok) return null;
+  if (resp.raw?.contacts?.length) await clientUpsert("contacts", resp.raw.contacts);
+  if (resp.raw?.threads?.length) await clientUpsert("threads", resp.raw.threads);
+  if (resp.raw?.messages?.length) await clientUpsert("messages", resp.raw.messages);
+  return { ok: true, threadId: resp.threadId, contactId: resp.contactId };
+}
+
+/** Open a new conversation via the relay (SMTP + create rows in RAM), persist the
+ *  new contact/thread/message into OPFS, and return the API shape with stable ids
+ *  to navigate into. Null → fall back to the server route. */
+export async function composeLocalFirst(input: {
+  to: { address: string; name: string | null }[];
+  cc?: { address: string; name: string | null }[];
+  subject: string;
+  body: string;
+  bodyHtml?: string | null;
+  fromAddress?: string;
+}): Promise<{ ok: true; threadId: string; contactId: string; message: MessageDTO } | null> {
+  const accountId = await currentAccountId();
+  if (!accountId) return null;
+  const resp = await relayPost("/api/sync/relay-compose",input);
+  if (!resp?.ok) return null;
+  if (resp.raw?.contact) await clientUpsert("contacts", [resp.raw.contact]);
+  if (resp.raw?.thread) await clientUpsert("threads", [resp.raw.thread]);
+  if (resp.raw?.message) await clientUpsert("messages", [resp.raw.message]);
+  return { ok: true, threadId: resp.threadId, contactId: resp.contactId, message: resp.message };
+}
+
+/** Send a text reply via the relay (SMTP + append-to-Sent on the server, in RAM),
+ *  then persist the new message + refreshed thread into OPFS. Null → fall back to
+ *  the server route (also used for attachments, which this path doesn't handle). */
+export async function sendLocalFirst(input: {
+  threadId: string;
+  contactId: string;
+  body: string;
+  bodyHtml?: string | null;
+  replyToMessageId: string | null;
+  replyAll?: boolean;
+  toOverride?: { address: string; name: string | null }[];
+  includeHistory?: boolean;
+  fromAddress?: string;
+  attachments?: { filename: string; contentType: string; dataBase64: string }[];
+}): Promise<{ ok: true; message: MessageDTO } | null> {
+  const accountId = await currentAccountId();
+  if (!accountId) return null;
+  const thread = await getThreadRowLocal(accountId, input.threadId);
+  if (!thread) return null;
+  const contact = await getContactLocal(accountId, input.contactId);
+  const messages = await getMessagesForThreadLocal(accountId, input.threadId);
+  // Ship the thread's owner-local state (silent_bcc lives there, NOT on `threads`)
+  // so the relay can auto-Bcc persistent silent members on this send.
+  const threadState = await getThreadStateLocal(accountId, input.threadId);
+
+  const resp = await relayPost("/api/sync/relay-send",{ ...input, contact: contact ?? null, thread, threadState: threadState ?? null, messages });
+  if (!resp?.ok) return null;
+  // The mail is ALREADY delivered by the time the relay answers ok. So the local
+  // persist must never throw the send into "failed" — that would make the user
+  // re-send and double-deliver a real email (same law send.ts enforces server-side).
+  // On a persist hiccup we log and return ok anyway; the next sync reconciles the
+  // row into OPFS. Thread before message (parent first).
+  try {
+    if (resp.rawThread) await clientUpsert("threads", [resp.rawThread]);
+    if (resp.raw) await clientUpsert("messages", [resp.raw]);
+  } catch (e) {
+    console.error("[sendLocalFirst] persist failed (message WAS delivered):", e);
+  }
+  return { ok: true, message: resp.message };
+}
+
+/** Star / unstar a message: the IMAP \Flagged change runs on the relay; the
+ *  updated row is persisted to OPFS. Null → fall back to the server route. */
+export async function setFlagLocalFirst(
+  messageId: string,
+  flagged: boolean,
+): Promise<{ ok: true; message: MessageDTO } | null> {
+  const accountId = await currentAccountId();
+  if (!accountId) return null;
+  const rows = await clientAll<Row>(
+    `SELECT * FROM messages WHERE account_id = ? AND id = ?`,
+    [accountId, messageId],
+  );
+  const message = rows[0];
+  if (!message) return null;
+  const resp = await relayPost("/api/sync/relay-action",{ kind: "flag", messageId, flagged, message });
+  if (!resp?.ok) return null;
+  if (resp.raw) await clientUpsert("messages", [resp.raw]);
+  return { ok: true, message: resp.message };
+}
+
+/** Reply to a sender's read-receipt request with our own MDN. The SMTP send runs
+ *  on the relay; the row (now mdn_sent=1) is persisted so the affordance clears.
+ *  Only called from a deliberate user tap. Null → fall back to the server route. */
+export async function sendReceiptLocalFirst(
+  messageId: string,
+): Promise<{ ok: true; message: MessageDTO } | null> {
+  const accountId = await currentAccountId();
+  if (!accountId) return null;
+  const rows = await clientAll<Row>(
+    `SELECT * FROM messages WHERE account_id = ? AND id = ?`,
+    [accountId, messageId],
+  );
+  const message = rows[0];
+  if (!message) return null;
+  const resp = await relayPost("/api/sync/relay-action", {
+    kind: "sendReceipt",
+    messageId,
+    message,
+  });
+  if (!resp?.ok) return null;
+  if (resp.raw) await clientUpsert("messages", [resp.raw]);
+  return { ok: true, message: resp.message };
+}
+
+/** Mark a contact's whole chat read/unread: the \Seen change runs on the relay
+ *  (over the contact's messages), and the updated rows are persisted to OPFS. */
+export async function contactSeenLocalFirst(
+  contactId: string,
+  seen: boolean,
+): Promise<{ ok: true } | null> {
+  const accountId = await currentAccountId();
+  if (!accountId) return null;
+  const threads = await clientAll<Row>(
+    `SELECT * FROM threads WHERE account_id = ? AND contact_id = ?`,
+    [accountId, contactId],
+  );
+  const messages = await clientAll<Row>(
+    `SELECT * FROM messages WHERE account_id = ? AND contact_id = ?`,
+    [accountId, contactId],
+  );
+  const resp = await relayPost("/api/sync/relay-action",{ kind: "seenContact", contactId, seen, threads, messages });
+  if (!resp?.ok) return null;
+  if (Array.isArray(resp.rawMessages) && resp.rawMessages.length) {
+    await clientUpsert("messages", resp.rawMessages);
+  }
+  // Persist the recomputed unread_count aggregates so a list reload doesn't revert
+  // the badge to the stale OPFS value.
+  if (Array.isArray(resp.rawThreads) && resp.rawThreads.length) {
+    await clientUpsert("threads", resp.rawThreads);
+  }
+  if (resp.rawContact) await clientUpsert("contacts", [resp.rawContact]);
+  return { ok: true };
+}
+
+/** Mark a thread/topic read/unread via the relay; persist the updated rows. */
+export async function threadSeenLocalFirst(
+  threadId: string,
+  seen: boolean,
+): Promise<{ ok: true } | null> {
+  const accountId = await currentAccountId();
+  if (!accountId) return null;
+  const thread = await getThreadRowLocal(accountId, threadId);
+  if (!thread) return null;
+  const messages = await getMessagesForThreadLocal(accountId, threadId);
+  const resp = await relayPost("/api/sync/relay-action",{ kind: "seenThread", threadId, seen, thread, messages });
+  if (!resp?.ok) return null;
+  if (Array.isArray(resp.rawMessages) && resp.rawMessages.length) {
+    await clientUpsert("messages", resp.rawMessages);
+  }
+  // Persist the recomputed thread unread_count so a list reload keeps the badge.
+  if (resp.rawThread) await clientUpsert("threads", [resp.rawThread]);
+  return { ok: true };
+}
+
+/** Archive / un-archive a thread (IMAP inbox move on the relay); persist rows. */
+export async function threadInboxLocalFirst(
+  threadId: string,
+  inInbox: boolean,
+): Promise<{ ok: true } | null> {
+  const accountId = await currentAccountId();
+  if (!accountId) return null;
+  const thread = await getThreadRowLocal(accountId, threadId);
+  if (!thread) return null;
+  const messages = await getMessagesForThreadLocal(accountId, threadId);
+  const resp = await relayPost("/api/sync/relay-action",{ kind: "inboxThread", threadId, inInbox, thread, messages });
+  if (!resp?.ok) return null;
+  if (Array.isArray(resp.rawMessages) && resp.rawMessages.length) {
+    await clientUpsert("messages", resp.rawMessages);
+  }
+  return { ok: true };
+}
+
+/** Archive / un-archive a contact's 1:1 (IMAP inbox move on the relay). */
+export async function contactInboxLocalFirst(
+  contactId: string,
+  inInbox: boolean,
+): Promise<{ ok: true } | null> {
+  const accountId = await currentAccountId();
+  if (!accountId) return null;
+  const contact = await getContactLocal(accountId, contactId);
+  const threads = await clientAll<Row>(
+    `SELECT * FROM threads WHERE account_id = ? AND contact_id = ?`,
+    [accountId, contactId],
+  );
+  const messages = await clientAll<Row>(
+    `SELECT * FROM messages WHERE account_id = ? AND contact_id = ?`,
+    [accountId, contactId],
+  );
+  const resp = await relayPost("/api/sync/relay-action",{ kind: "inboxContact", contactId, inInbox, contact: contact ?? null, threads, messages });
+  if (!resp?.ok) return null;
+  if (Array.isArray(resp.rawMessages) && resp.rawMessages.length) {
+    await clientUpsert("messages", resp.rawMessages);
+  }
+  return { ok: true };
+}
+
+// Build (don't run) the tombstone INSERTs for a set of message ids, so callers can
+// fold them into a single all-or-nothing clientBatch alongside their deletes.
+function tombstoneStmts(
+  accountId: string,
+  messageIds: unknown[],
+  now: number,
+): { sql: string; params: unknown[] }[] {
+  const stmts: { sql: string; params: unknown[] }[] = [];
+  for (const id of messageIds) {
+    if (typeof id === "string" && id) {
+      stmts.push({
+        sql: `INSERT OR IGNORE INTO deleted_messages (account_id, message_id, deleted_at) VALUES (?, ?, ?)`,
+        params: [accountId, id, now],
+      });
+    }
+  }
+  return stmts;
+}
+
+// Mirror of recomputeContact()/deleteContactIfEmpty() for the OPFS layer: re-derive
+// a contact's 1:1 aggregates (NON-group threads only), then drop the contact + its
+// state if it no longer owns ANY thread. Folded into a delete batch so the contact
+// row never lingers with a stale snippet/badge after its last topic is removed.
+function recomputeContactStmts(
+  accountId: string,
+  contactId: string,
+): { sql: string; params: unknown[] }[] {
+  return [
+    {
+      sql: `UPDATE contacts SET
+              message_count   = (SELECT COUNT(*) FROM messages m JOIN threads t ON t.id = m.thread_id
+                                   WHERE m.contact_id = contacts.id AND t.is_group = 0),
+              unread_count    = (SELECT COUNT(*) FROM messages m JOIN threads t ON t.id = m.thread_id
+                                   WHERE m.contact_id = contacts.id AND t.is_group = 0 AND m.seen = 0),
+              last_message_at = (SELECT MAX(COALESCE(m.internal_date, m.date)) FROM messages m JOIN threads t ON t.id = m.thread_id
+                                   WHERE m.contact_id = contacts.id AND t.is_group = 0),
+              last_snippet    = (SELECT COALESCE(NULLIF(m.snippet, ''), m.subject) FROM messages m
+                                   JOIN threads t ON t.id = m.thread_id
+                                   WHERE m.contact_id = contacts.id AND t.is_group = 0
+                                   ORDER BY COALESCE(m.internal_date, m.date) DESC LIMIT 1)
+            WHERE account_id = ? AND id = ?`,
+      params: [accountId, contactId],
+    },
+    {
+      sql: `DELETE FROM contact_state WHERE account_id = ? AND contact_id = ?
+              AND NOT EXISTS (SELECT 1 FROM threads WHERE account_id = ? AND contact_id = ?)`,
+      params: [accountId, contactId, accountId, contactId],
+    },
+    {
+      sql: `DELETE FROM contacts WHERE account_id = ? AND id = ?
+              AND NOT EXISTS (SELECT 1 FROM threads WHERE account_id = ? AND contact_id = ?)`,
+      params: [accountId, contactId, accountId, contactId],
+    },
+  ];
+}
+
+/** Delete a whole topic/group (IMAP Trash on the relay), then drop it from OPFS
+ *  and tombstone its messages so reconcile can't resurrect them. */
+export async function deleteThreadLocalFirst(threadId: string): Promise<{ ok: true } | null> {
+  const accountId = await currentAccountId();
+  if (!accountId) return null;
+  const thread = await getThreadRowLocal(accountId, threadId);
+  if (!thread) return null;
+  const messages = await getMessagesForThreadLocal(accountId, threadId);
+  const resp = await relayPost("/api/sync/relay-action",{ kind: "deleteThread", threadId, thread, messages });
+  if (!resp?.ok) return null;
+  // One transaction: tombstone + drop messages/thread/state together, so a mid-way
+  // failure can't leave an orphaned empty thread row (the IMAP Trash-move already
+  // ran on the relay, so a partial local state would never self-heal). Then
+  // recompute the owning contact (and drop it if this was its last topic), exactly
+  // as deleteThreadCache does server-side — else the contact lingers with a stale
+  // snippet/badge bled in from the deleted thread.
+  const now = Date.now();
+  await clientBatch([
+    ...tombstoneStmts(accountId, messages.map((m) => m.message_id), now),
+    { sql: `DELETE FROM messages WHERE account_id = ? AND thread_id = ?`, params: [accountId, threadId] },
+    { sql: `DELETE FROM threads WHERE account_id = ? AND id = ?`, params: [accountId, threadId] },
+    { sql: `DELETE FROM thread_state WHERE account_id = ? AND thread_id = ?`, params: [accountId, threadId] },
+    ...(thread.contact_id
+      ? recomputeContactStmts(accountId, String(thread.contact_id))
+      : []),
+  ]);
+  return { ok: true };
+}
+
+/** Delete a whole contact + all its 1:1 topics (IMAP Trash on the relay), then
+ *  drop them from OPFS and tombstone the messages. */
+export async function deleteContactLocalFirst(contactId: string): Promise<{ ok: true } | null> {
+  const accountId = await currentAccountId();
+  if (!accountId) return null;
+  const contact = await getContactLocal(accountId, contactId);
+  // ONLY the contact's 1:1 (is_group=0) topics belong to them alone — a group they
+  // merely take part in belongs to everyone and must survive. The relay's
+  // deleteContact only Trash-moves the direct messages (getContactDirectMessageStubs),
+  // so deleting/tombstoning group rows locally would orphan a still-live group AND
+  // tombstone its Message-IDs, permanently barring it from re-syncing back. Match
+  // the server: scope every local delete to the direct threads.
+  const directThreads = await clientAll<Row>(
+    `SELECT * FROM threads WHERE account_id = ? AND contact_id = ? AND is_group = 0`,
+    [accountId, contactId],
+  );
+  const directThreadIds = directThreads.map((t) => String(t.id));
+  // Ship every thread/message for hydration accuracy (the relay re-filters to direct
+  // on its side), but only the direct messages are deleted/tombstoned locally.
+  const threads = await clientAll<Row>(
+    `SELECT * FROM threads WHERE account_id = ? AND contact_id = ?`,
+    [accountId, contactId],
+  );
+  const messages = await clientAll<Row>(
+    `SELECT * FROM messages WHERE account_id = ? AND contact_id = ?`,
+    [accountId, contactId],
+  );
+  const directMessages = messages.filter((m) =>
+    directThreadIds.includes(String(m.thread_id)),
+  );
+  const resp = await relayPost("/api/sync/relay-action",{ kind: "deleteContact", contactId, contact: contact ?? null, threads, messages });
+  if (!resp?.ok) return null;
+  // Atomic, same reasoning as deleteThreadLocalFirst. Drop only the direct threads
+  // and their messages; then recompute the contact and drop it iff it owns no
+  // remaining (group) threads — mirror of deleteContactCache + deleteContactIfEmpty.
+  const now = Date.now();
+  const idPh = directThreadIds.map(() => "?").join(", ");
+  await clientBatch([
+    ...tombstoneStmts(accountId, directMessages.map((m) => m.message_id), now),
+    ...(directThreadIds.length
+      ? [
+          {
+            sql: `DELETE FROM messages WHERE account_id = ? AND thread_id IN (${idPh})`,
+            params: [accountId, ...directThreadIds],
+          },
+          {
+            sql: `DELETE FROM thread_state WHERE account_id = ? AND thread_id IN (${idPh})`,
+            params: [accountId, ...directThreadIds],
+          },
+          {
+            sql: `DELETE FROM threads WHERE account_id = ? AND id IN (${idPh})`,
+            params: [accountId, ...directThreadIds],
+          },
+        ]
+      : []),
+    ...recomputeContactStmts(accountId, contactId),
+  ]);
+  return { ok: true };
+}
+
+/** "Delete for me" a message: the IMAP Trash-move runs on the relay; on success
+ *  the row is removed from OPFS and tombstoned so reconcile can't resurrect it.
+ *  Null → fall back to the server route. */
+export async function deleteMessageLocalFirst(
+  messageId: string,
+): Promise<{ ok: true } | null> {
+  const accountId = await currentAccountId();
+  if (!accountId) return null;
+  const rows = await clientAll<Row>(
+    `SELECT * FROM messages WHERE account_id = ? AND id = ?`,
+    [accountId, messageId],
+  );
+  const message = rows[0];
+  if (!message) return null;
+  const resp = await relayPost("/api/sync/relay-action",{ kind: "delete", messageId, message });
+  if (!resp?.ok) return null;
+  // Tombstone + delete together so we can never drop the row but lose the tombstone
+  // (which would let the next sync resurrect the message).
+  await clientBatch([
+    ...tombstoneStmts(accountId, [message.message_id], Date.now()),
+    { sql: `DELETE FROM messages WHERE account_id = ? AND id = ?`, params: [accountId, messageId] },
+  ]);
+  return { ok: true };
+}
+
+/** Open a thread: ship its rows to the relay (which fetches any missing bodies via
+ *  IMAP and serializes with the real server messageDTO — sanitize/quote stay on
+ *  the server), persist returned bodies, and return API-shaped DTOs. Null → fall
+ *  back to the server route. */
+export async function messagesLocalFirst(
+  threadId: string,
+  withBodies: boolean,
+): Promise<{
+  thread: ThreadDTO;
+  contact: ContactDTO | null;
+  messages: MessageDTO[];
+  bodiesError?: boolean;
+} | null> {
+  // ensureAccountId (not currentAccountId): a thread can be opened (deep link, route
+  // restore) right after a switch/add, before the chat-list bootstrap has synced the
+  // now-active mailbox — currentAccountId() would return null and throw the very
+  // "thread not found in local store" this fix targets. Bootstrap the sync first.
+  const accountId = await ensureAccountId();
+  if (!accountId) return null;
+  const thread = await getThreadRowLocal(accountId, threadId);
+  if (!thread) return null;
+  const contact = await getContactLocal(accountId, String(thread.contact_id));
+  const messages = await getMessagesForThreadLocal(accountId, threadId);
+  // Ship owner-local thread state so the relay's threadDTO carries silent_bcc back —
+  // else getThread reads NULL from the empty :memory: thread_state and the silent-
+  // member list (and indicator) is wiped on every open.
+  const threadState = await getThreadStateLocal(accountId, threadId);
+
+  const resp = await relayPost("/api/sync/relay-thread",{ threadId, withBodies, contact: contact ?? null, thread, threadState: threadState ?? null, messages });
+  if (!resp?.ok) return null;
+
+  // Persist any bodies the relay fetched (ids are the client's stable ids → in-place).
+  if (Array.isArray(resp.rawMessages) && resp.rawMessages.length) {
+    await clientUpsert("messages", resp.rawMessages);
+  }
+  // Make attachments + inline cid images load in zero-state: the messageDTO URLs
+  // point at the server (404s here), so swap them for blob URLs via the relay.
+  await resolveAttachmentBlobs(resp.messages ?? [], resp.rawMessages ?? []);
+  return {
+    thread: resp.thread,
+    contact: resp.contact ?? null,
+    messages: resp.messages,
+    bodiesError: resp.bodiesError,
+  };
+}
+
+// How many attachment parts to pull through the relay at once. Each relay-
+// attachment call opens a fresh IMAP connection, so an unbounded fan-out on a
+// thread full of images could trip the provider's simultaneous-connection cap
+// (Gmail ~15). A small pool keeps it fast without flooding upstream.
+const ATTACHMENT_FETCH_CONCURRENCY = 4;
+
+// Rewrite each message's attachment-chip URLs and inline `cid:` image URLs (in
+// body_html) from the server `/api/messages/{id}/attachments/{i}` form to blob
+// URLs fetched through the relay (which reads the part from IMAP). mailbox+uid
+// come from the raw rows. Eager (downloads parts on open) — fine for a spike;
+// inline-only/lazy is a later optimization. Fetches run through a bounded pool so
+// a thread with many parts doesn't open dozens of IMAP connections at once.
+//
+// Blob-URL lifecycle: each inline image / attachment chip is a full decoded part
+// held in memory behind an object URL. Without revocation, every thread open would
+// leak the previous thread's parts until a full reload — unbounded growth in a long
+// SPA session. We keep only the MOST-RECENTLY-resolved set alive (the chat pane
+// shows one thread at a time) and revoke the prior set once the new one is applied.
+let priorBlobUrls: string[] = [];
+async function resolveAttachmentBlobs(messages: MessageDTO[], raw: Row[]): Promise<void> {
+  const byId = new Map<string, Row>(raw.map((r) => [String(r.id), r]));
+
+  // Plan every (message, part-index) fetch up front so they share one pool.
+  interface Task { m: MessageDTO; mailbox: string; uid: number; idx: number }
+  const tasks: Task[] = [];
+  const blobByMsg = new Map<string, Map<number, string>>();
+  for (const m of messages) {
+    const row = byId.get(m.id);
+    const mailbox = row ? String(row.mailbox ?? "") : "";
+    const uid = row ? Number(row.imap_uid ?? 0) : 0;
+    if (!mailbox || !uid) continue;
+
+    const indices = new Set<number>();
+    for (const a of m.attachments ?? []) indices.add(a.index);
+    const urlRe = new RegExp(`/api/messages/${m.id}/attachments/(\\d+)`, "g");
+    const html = m.bodyHtml ?? "";
+    let mm: RegExpExecArray | null;
+    while ((mm = urlRe.exec(html))) indices.add(Number(mm[1]));
+    if (!indices.size) continue;
+
+    blobByMsg.set(m.id, new Map());
+    for (const idx of indices) tasks.push({ m, mailbox, uid, idx });
+  }
+  if (!tasks.length) {
+    // No parts this thread — still release the previous thread's blobs.
+    for (const u of priorBlobUrls) URL.revokeObjectURL(u);
+    priorBlobUrls = [];
+    return;
+  }
+
+  // Bounded-concurrency worker pool over the flat task list.
+  const createdUrls: string[] = [];
+  let next = 0;
+  async function worker(): Promise<void> {
+    while (next < tasks.length) {
+      const t = tasks[next++];
+      try {
+        const f = await fetchAttachmentBlob(t.mailbox, t.uid, t.idx);
+        if (f) {
+          blobByMsg.get(t.m.id)?.set(t.idx, f.url);
+          createdUrls.push(f.url);
+        }
+      } catch {
+        /* leave the URL as-is on failure */
+      }
+    }
+  }
+  await Promise.all(
+    Array.from({ length: Math.min(ATTACHMENT_FETCH_CONCURRENCY, tasks.length) }, worker),
+  );
+
+  // Apply the resolved blob URLs back onto each message's chips + inline images.
+  for (const m of messages) {
+    const blobByIdx = blobByMsg.get(m.id);
+    if (!blobByIdx || !blobByIdx.size) continue;
+    for (const a of m.attachments ?? []) {
+      const b = blobByIdx.get(a.index);
+      if (b) a.url = b;
+    }
+    if (m.bodyHtml) {
+      m.bodyHtml = m.bodyHtml.replace(
+        new RegExp(`/api/messages/${m.id}/attachments/(\\d+)(\\?inline=1)?`, "g"),
+        (full, idx) => blobByIdx.get(Number(idx)) ?? full,
+      );
+    }
+  }
+
+  // The new thread's blobs are now wired into the DTOs; release the previous
+  // thread's (no longer referenced by any rendered message) and track the new set.
+  for (const u of priorBlobUrls) URL.revokeObjectURL(u);
+  priorBlobUrls = createdUrls;
+}

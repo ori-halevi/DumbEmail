@@ -1,0 +1,224 @@
+/* Deterministic self-test of the zero-state CLIENT data layer. Runs the exact SQL
+ * the OPFS worker/reads/local-first use against the REAL schema (SCHEMA_SQL +
+ * ADDITIVE_COLUMNS) using better-sqlite3 (same SQLite dialect as sqlite-wasm), so
+ * column/syntax/FK/upsert bugs surface here instead of only in the browser.
+ *
+ * Run: npx tsx scripts/zerostate-selftest.ts
+ */
+import Database from "better-sqlite3";
+import { SCHEMA_SQL } from "../src/lib/db/schema";
+import { ADDITIVE_COLUMNS } from "../src/lib/db/migrations";
+import { stableId as serverStableId, STABLE_ID_LEN } from "../src/lib/sync/stable-id";
+
+let failures = 0;
+const ok = (name: string) => console.log(`  ✓ ${name}`);
+const fail = (name: string, e: unknown) => {
+  failures++;
+  console.log(`  ✗ ${name}\n      ${e instanceof Error ? e.message : String(e)}`);
+};
+function check(name: string, fn: () => void) {
+  try {
+    fn();
+    ok(name);
+  } catch (e) {
+    fail(name, e);
+  }
+}
+
+// ── Build a DB exactly like the worker (FK ON + schema + additive columns) ─────
+const db = new Database(":memory:");
+db.pragma("foreign_keys = ON");
+db.exec(SCHEMA_SQL);
+for (const { table, column, decl } of ADDITIVE_COLUMNS) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+  if (!cols.some((c) => c.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`);
+  }
+}
+
+// ── The worker's upsert (replicated) — ON CONFLICT DO UPDATE, never REPLACE ────
+const PRIMARY_KEYS: Record<string, string[]> = {
+  accounts: ["id"], contacts: ["id"], threads: ["id"], messages: ["id"],
+  attachments: ["id"], sync_state: ["account_id", "mailbox"],
+  contact_state: ["account_id", "contact_id"], thread_state: ["account_id", "thread_id"],
+  deleted_messages: ["account_id", "message_id"], drafts: ["account_id", "thread_id"],
+  avatar_cache: ["email"],
+};
+function upsert(table: string, rows: Record<string, unknown>[]) {
+  if (!rows.length) return;
+  const cols = Object.keys(rows[0]);
+  const pk = PRIMARY_KEYS[table];
+  const placeholders = cols.map(() => "?").join(", ");
+  let sql = `INSERT INTO ${table} (${cols.join(", ")}) VALUES (${placeholders})`;
+  const setCols = cols.filter((c) => !pk.includes(c));
+  sql += setCols.length
+    ? ` ON CONFLICT (${pk.join(", ")}) DO UPDATE SET ${setCols.map((c) => `${c} = excluded.${c}`).join(", ")}`
+    : ` ON CONFLICT (${pk.join(", ")}) DO NOTHING`;
+  const stmt = db.prepare(sql);
+  const tx = db.transaction((rs: Record<string, unknown>[]) => {
+    for (const r of rs) stmt.run(cols.map((c) => r[c] ?? null));
+  });
+  tx(rows);
+}
+
+const A = "acct1";
+const now = 1_700_000_000_000;
+
+console.log("Schema + worker upsert:");
+check("hydrate account", () =>
+  upsert("accounts", [{ id: A, email: "me@x.com", display_name: "Me", imap_host: "imap.x", imap_port: 993, app_password_enc: "enc", auth_type: "password", status: "active", created_at: now, last_sync_at: now, prefs_json: null }]),
+);
+check("upsert contact", () =>
+  upsert("contacts", [{ id: "c1", account_id: A, email: "bob@x.com", name: "Bob", avatar_color: "#abc", last_message_at: now, last_snippet: "hi", message_count: 2, unread_count: 1, sender_type: "person" }]),
+);
+check("upsert thread", () =>
+  upsert("threads", [{ id: "t1", account_id: A, contact_id: "c1", thread_key: "k1", subject: "Hello", snippet: "hi", last_message_at: now, message_count: 2, unread_count: 1, participants_json: '[{"address":"bob@x.com","name":"Bob"}]', is_group: 0, sender_type: "person" }]),
+);
+check("upsert messages", () =>
+  upsert("messages", [
+    { id: "m1", account_id: A, thread_id: "t1", contact_id: "c1", mailbox: "All", imap_uid: 10, message_id: "<m1@x>", from_email: "bob@x.com", from_name: "Bob", to_json: "[]", cc_json: "[]", subject: "Hello", date: now, direction: "in", snippet: "hi", body_text: "hi there", body_html: "<p>hi there</p>", has_body: 1, seen: 0, flagged: 0, has_attachments: 0, in_inbox: 1 },
+    { id: "m2", account_id: A, thread_id: "t1", contact_id: "c1", mailbox: "All", imap_uid: 11, message_id: "<m2@x>", from_email: "me@x.com", from_name: "Me", to_json: "[]", cc_json: "[]", subject: "Re: Hello", date: now + 1, direction: "out", snippet: "reply", body_text: "reply", body_html: "<p>reply</p>", has_body: 1, seen: 1, flagged: 0, has_attachments: 0, in_inbox: 1 },
+  ]),
+);
+
+console.log("Idempotency / in-place update (no cascade wipe):");
+check("re-upsert thread keeps its messages (no cascade delete)", () => {
+  upsert("threads", [{ id: "t1", account_id: A, contact_id: "c1", thread_key: "k1", subject: "Hello edited", snippet: "hi", last_message_at: now, message_count: 2, unread_count: 0, participants_json: "[]", is_group: 0, sender_type: "person" }]);
+  const n = (db.prepare(`SELECT COUNT(*) AS n FROM messages WHERE thread_id='t1'`).get() as { n: number }).n;
+  if (n !== 2) throw new Error(`messages lost after thread re-upsert: ${n}`);
+});
+check("partial contact_state upsert (pin only)", () => {
+  upsert("contact_state", [{ account_id: A, contact_id: "c1", pinned: 1 }]);
+  upsert("contact_state", [{ account_id: A, contact_id: "c1", muted: 1 }]);
+  const r = db.prepare(`SELECT pinned, muted FROM contact_state WHERE account_id=? AND contact_id=?`).get(A, "c1") as { pinned: number; muted: number };
+  if (r.pinned !== 1 || r.muted !== 1) throw new Error(`state merge wrong: ${JSON.stringify(r)}`);
+});
+
+// Column-aware insert (relay insertRow) — a contact row from getContactLocal
+// carries a joined `custom_name` that is NOT a contacts column; the relay must
+// drop it instead of throwing (this was the relay-thread/send 502).
+function insertRowColumnAware(table: string, row: Record<string, unknown>) {
+  const valid = new Set((db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name));
+  const cols = Object.keys(row).filter((c) => c !== "account_id" && valid.has(c));
+  if (valid.has("account_id")) cols.push("account_id");
+  const placeholders = cols.map(() => "?").join(", ");
+  db.prepare(`INSERT OR IGNORE INTO ${table} (${cols.join(", ")}) VALUES (${placeholders})`).run(
+    cols.map((c) => (c === "account_id" ? A : (row[c] ?? null))),
+  );
+}
+console.log("Column-aware relay insert (the 502 fix):");
+check("insert contact row that includes joined custom_name (must not throw)", () => {
+  // shape of getContactLocal: contacts.* + contact_state.custom_name
+  insertRowColumnAware("contacts", { id: "c2", account_id: A, email: "joined@x.com", name: "Joined", message_count: 0, unread_count: 0, custom_name: "My Alias" });
+  const r = db.prepare(`SELECT id FROM contacts WHERE id='c2'`).get();
+  if (!r) throw new Error("contact c2 not inserted");
+  db.prepare(`DELETE FROM contacts WHERE id='c2'`).run(); // cleanup so later counts hold
+});
+
+console.log("reads.ts queries (exact SQL):");
+const CONTACTS = `
+  SELECT c.*, cs.pinned, cs.muted, cs.archived, cs.snoozed_until, cs.custom_name,
+         EXISTS(SELECT 1 FROM messages m WHERE m.account_id = c.account_id AND m.contact_id = c.id AND m.list_unsubscribe IS NOT NULL) AS has_unsubscribe,
+         EXISTS(SELECT 1 FROM threads t WHERE t.account_id = c.account_id AND t.contact_id = c.id AND t.is_group = 0) AS has_direct,
+         EXISTS(SELECT 1 FROM messages m JOIN threads t ON t.id = m.thread_id WHERE m.account_id = c.account_id AND m.contact_id = c.id AND t.is_group = 0 AND m.in_inbox = 1) AS in_inbox,
+         (SELECT COUNT(*) FROM threads t WHERE t.account_id = c.account_id AND t.contact_id = c.id AND t.is_group = 0 AND t.message_count > 0) AS thread_count
+    FROM contacts c LEFT JOIN contact_state cs ON cs.account_id = c.account_id AND cs.contact_id = c.id
+   WHERE c.account_id = ? ORDER BY (c.last_message_at IS NULL), c.last_message_at DESC`;
+check("getContactsLocal", () => {
+  const rows = db.prepare(CONTACTS).all(A) as Record<string, unknown>[];
+  if (rows.length !== 1) throw new Error(`expected 1 contact, got ${rows.length}`);
+  if (Number(rows[0].thread_count) !== 1) throw new Error(`thread_count wrong: ${rows[0].thread_count}`);
+});
+check("getGroupsLocal", () => {
+  db.prepare(`SELECT t.id, t.contact_id, t.subject, t.snippet, t.last_message_at, t.unread_count, t.participants_json, ts.custom_name, ts.muted, ts.archived, EXISTS(SELECT 1 FROM messages m WHERE m.thread_id = t.id AND m.in_inbox = 1) AS in_inbox FROM threads t LEFT JOIN thread_state ts ON ts.account_id = t.account_id AND ts.thread_id = t.id WHERE t.account_id = ? AND t.is_group = 1 AND t.message_count > 0 ORDER BY (t.last_message_at IS NULL), t.last_message_at DESC`).all(A);
+});
+check("getThreadsForContactLocal", () => {
+  const rows = db.prepare(`SELECT * FROM threads WHERE account_id = ? AND contact_id = ? AND is_group = 0 AND message_count > 0 ORDER BY (last_message_at IS NULL), last_message_at DESC`).all(A, "c1");
+  if (rows.length !== 1) throw new Error(`expected 1 thread, got ${rows.length}`);
+});
+check("getMessagesForThreadLocal", () => {
+  const rows = db.prepare(`SELECT * FROM messages WHERE account_id = ? AND thread_id = ? ORDER BY COALESCE(internal_date, date) ASC`).all(A, "t1");
+  if (rows.length !== 2) throw new Error(`expected 2 messages, got ${rows.length}`);
+});
+check("getContactLocal", () => {
+  const r = db.prepare(`SELECT c.*, cs.custom_name FROM contacts c LEFT JOIN contact_state cs ON cs.account_id = c.account_id AND cs.contact_id = c.id WHERE c.account_id = ? AND c.id = ?`).get(A, "c1");
+  if (!r) throw new Error("contact not found");
+});
+check("getThreadRowLocal", () => {
+  if (!db.prepare(`SELECT * FROM threads WHERE account_id = ? AND id = ?`).get(A, "t1")) throw new Error("thread not found");
+});
+check("sync_state cursor query", () => {
+  upsert("sync_state", [{ account_id: A, mailbox: "All", uid_validity: 1, highest_uid: 11, oldest_uid: 1, fully_backfilled: 0, last_sync_at: now }]);
+  db.prepare(`SELECT * FROM sync_state`).all();
+});
+check("stubs query (sync upload)", () => {
+  db.prepare(`SELECT id, account_id, thread_id, contact_id, mailbox, imap_uid, message_id, date, direction, seen, flagged, in_inbox FROM messages ORDER BY COALESCE(internal_date, date) DESC LIMIT 400`).all();
+});
+
+console.log("local-first mutations (exact SQL):");
+check("mark seen UPDATE", () => {
+  db.prepare(`UPDATE messages SET seen = ?, flagged = ?, in_inbox = ? WHERE id = ?`).run(1, 0, 1, "m1");
+});
+check("delete IN clause", () => {
+  db.prepare(`DELETE FROM messages WHERE id IN (?)`).run("doesnotexist");
+});
+check("tombstone insert", () => {
+  db.prepare(`INSERT OR IGNORE INTO deleted_messages (account_id, message_id, deleted_at) VALUES (?, ?, ?)`).run(A, "<gone@x>", now);
+});
+check("delete thread cascade-free (manual)", () => {
+  db.prepare(`DELETE FROM messages WHERE account_id = ? AND thread_id = ?`).run(A, "t1");
+  db.prepare(`DELETE FROM threads WHERE account_id = ? AND id = ?`).run(A, "t1");
+  db.prepare(`DELETE FROM thread_state WHERE account_id = ? AND thread_id = ?`).run(A, "t1");
+});
+
+// ── Stable-id: server (node:crypto) and client (Web Crypto) MUST agree ─────────
+// The relay re-keys rows with src/lib/sync/stable-id.ts; the browser mints the same
+// ids for locally-created rows via an async Web Crypto twin in local-first.ts. If
+// the two ever diverge (different hash, different length), ON CONFLICT(id) merges
+// silently stop matching. Replicate the client's exact algorithm here and assert it
+// is byte-for-byte equal to the server's for a spread of natural keys.
+async function clientStableId(
+  ...parts: (string | number | null | undefined)[]
+): Promise<string> {
+  const data = new TextEncoder().encode(parts.map((p) => String(p ?? "")).join("\x00"));
+  const buf = await crypto.subtle.digest("SHA-1", data);
+  return Array.from(new Uint8Array(buf))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("")
+    .slice(0, STABLE_ID_LEN);
+}
+
+async function checkAsync(name: string, fn: () => Promise<void>) {
+  try {
+    await fn();
+    ok(name);
+  } catch (e) {
+    fail(name, e);
+  }
+}
+
+async function main() {
+  console.log("stable-id server↔client agreement:");
+  const vectors: (string | number | null | undefined)[][] = [
+    [A, "contact", "bob@x.com"],
+    [A, "thread", "k1"],
+    [A, "message", "<m1@x>"],
+    [A, "message", "All:10"], // mailbox:UID fallback (no Message-ID)
+    ["acct2", "contact", "BOB@X.COM"], // case-sensitivity is intentional
+    [A, "message", null], // null part coerces to ""
+  ];
+  for (const v of vectors) {
+    await checkAsync(`agree on [${v.map(String).join(", ")}]`, async () => {
+      const s = serverStableId(...v);
+      const c = await clientStableId(...v);
+      if (s !== c) throw new Error(`server=${s} client=${c}`);
+      if (s.length !== STABLE_ID_LEN) throw new Error(`length ${s.length} != ${STABLE_ID_LEN}`);
+    });
+  }
+
+  console.log("");
+  console.log(failures === 0 ? "ALL PASSED ✅" : `${failures} FAILURE(S) ❌`);
+  process.exit(failures === 0 ? 0 : 1);
+}
+
+void main();

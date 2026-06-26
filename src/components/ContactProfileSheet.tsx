@@ -212,7 +212,7 @@ export function ContactProfileSheet({
                 {(groups ?? []).slice(0, limit).map((g) => (
                   <li key={g.threadId}>
                     <Link
-                      href={`/chats/${g.contactId}/${g.threadId}`}
+                      href={`/chats/${g.contactId}/${g.threadId}?g=1`}
                       onClick={onClose}
                       className="flex items-center gap-3 rounded-lg px-3 py-2.5"
                       style={{ background: "var(--chat-bg)", border: "1px solid var(--border)" }}

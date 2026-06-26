@@ -4,6 +4,7 @@ import { getSessionAccount } from "@/lib/auth/session";
 import { isAccountUsable, isAdminEmail } from "@/lib/auth/admin";
 import { PendingNotice } from "@/components/PendingNotice";
 import { ChatsShell } from "@/components/screens/ChatsShell";
+import { StartScreen } from "@/components/screens/StartScreen";
 
 // Mirrors VIEWPORT_COOKIE / the boot script in components/util/useIsDesktop.ts +
 // app/layout.tsx. Kept as a literal here to avoid importing a "use client" module
@@ -21,6 +22,15 @@ export default async function ChatsLayout({ children }: { children: React.ReactN
   if (!account) redirect("/login");
   if (!isAccountUsable(account.status))
     return <PendingNotice status={account.status} email={account.email} />;
+
+  // Onboarding gate. A fresh mailbox — or one just reset by "fresh start" — has no
+  // started_at, so instead of auto-streaming mail we land on the clean, inviting
+  // start screen and wait for an explicit tap. Gated HERE (not in the page) so it
+  // covers mobile, the desktop shell, AND any deep /chats/* link in one place; the
+  // "start" button stamps started_at and router.refresh()es back through here into
+  // the real app, which then syncs as usual.
+  if (account.started_at == null)
+    return <StartScreen accountEmail={account.email} displayName={account.display_name} />;
 
   // Seed the desktop/mobile decision from the cookie the boot script stamped, so a
   // returning desktop user SSRs the multi-pane layout with no flash.

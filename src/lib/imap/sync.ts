@@ -3,7 +3,7 @@
 // new mail it also reconciles: refreshes read/flag state and drops messages
 // that were deleted on the server, so the cache doesn't drift from the mailbox.
 import type { ImapFlow, FetchMessageObject, FetchQueryObject } from "imapflow";
-import { simpleParser } from "mailparser";
+import { parseMail } from "../mail/parse";
 import type { AccountRow, AttachmentMeta, MessageRow } from "../db/types";
 import { connectForAccount, pickSyncMailboxes } from "./client";
 import { isGmail } from "./providers";
@@ -54,6 +54,9 @@ import {
   markAccountSynced,
   markAccountSyncError,
   markThreadRead,
+  markReadReceipt,
+  markBounced,
+  setBounceReason,
   messageIdExists,
   recomputeContact,
   recomputeThread,
@@ -100,6 +103,9 @@ function envelopeQuery(host: string): FetchQueryObject {
       "authentication-results",
       "auto-submitted",
       "precedence",
+      // A read-receipt request from the sender — stored so we can (Phase 2) offer
+      // to reply with an MDN. The MDN we RECEIVE back is detected via bodyStructure.
+      "disposition-notification-to",
     ],
   };
   if (isGmail(host)) {
@@ -116,11 +122,74 @@ function toAddrs(list: { name?: string; address?: string }[] | undefined): Addr[
   }));
 }
 
+// ── Sent-mirror matching helpers ─────────────────────────────────────────────
+// When the server's copy of a reply we already mirrored locally (uid 0) comes
+// back, we must re-point the mirror at its real UID/Message-ID. We CANNOT match
+// on the message's own Message-ID — providers (Gmail/Outlook/iCloud/Yahoo) rewrite
+// it on send. So we match on the signals that survive the round-trip: what we
+// replied TO (In-Reply-To) and WHO we sent to (recipient set). These are far
+// stronger than the old subject+time heuristic (a same-subject re-send minutes
+// apart routinely tripped it).
+function normMid(s: string | null | undefined): string | null {
+  if (!s) return null;
+  const t = s.replace(/[<>]/g, "").trim().toLowerCase();
+  return t || null;
+}
+function recipientSet(addrs: { address?: string | null }[] | null | undefined): string {
+  return (addrs ?? [])
+    .map((a) => (a.address ? a.address.trim().toLowerCase() : ""))
+    .filter(Boolean)
+    .sort()
+    .join(",");
+}
+function recipientSetFromJson(toJson: unknown, ccJson: unknown): string {
+  const parse = (v: unknown): { address?: string | null }[] => {
+    if (typeof v !== "string" || !v) return [];
+    try {
+      const a = JSON.parse(v);
+      return Array.isArray(a) ? a : [];
+    } catch {
+      return [];
+    }
+  };
+  return recipientSet([...parse(toJson), ...parse(ccJson)]);
+}
+
 function structureHasAttachments(node: unknown): boolean {
   if (!node || typeof node !== "object") return false;
   const n = node as { disposition?: string; childNodes?: unknown[] };
   if (n.disposition && n.disposition.toLowerCase() === "attachment") return true;
   if (Array.isArray(n.childNodes)) return n.childNodes.some(structureHasAttachments);
+  return false;
+}
+
+/**
+ * True if this message is an MDN (read receipt) — a multipart/report carrying a
+ * `message/disposition-notification` part (RFC 8098). That inner part is the
+ * definitive marker, so we detect it from the body structure rather than guessing
+ * from the subject. These are machinery, not chat messages: the caller suppresses
+ * them and instead flips the original message we sent to "read".
+ */
+function structureIsMdn(node: unknown): boolean {
+  if (!node || typeof node !== "object") return false;
+  const n = node as { type?: string; childNodes?: unknown[] };
+  if ((n.type ?? "").toLowerCase() === "message/disposition-notification") return true;
+  if (Array.isArray(n.childNodes)) return n.childNodes.some(structureIsMdn);
+  return false;
+}
+
+/**
+ * True if this message is a DSN (delivery status notification / "bounce") — a
+ * multipart/report carrying a `message/delivery-status` part (RFC 3464). The
+ * mirror of an MDN: instead of "read", it reports what happened to a message we
+ * sent (delivered / delayed / failed). We use it to flip our sent message to
+ * "bounced", then suppress the mailer-daemon mail itself.
+ */
+function structureIsDsn(node: unknown): boolean {
+  if (!node || typeof node !== "object") return false;
+  const n = node as { type?: string; childNodes?: unknown[] };
+  if ((n.type ?? "").toLowerCase() === "message/delivery-status") return true;
+  if (Array.isArray(n.childNodes)) return n.childNodes.some(structureIsDsn);
   return false;
 }
 
@@ -160,6 +229,7 @@ function ingestEnvelope(
   const listUnsubscribe = hdrs.get("list-unsubscribe") ?? null;
   const listId = hdrs.get("list-id") ?? null;
   const authResults = hdrs.get("authentication-results") ?? null;
+  const dnTo = hdrs.get("disposition-notification-to") ?? null;
   const autoSubmitted = hdrs.get("auto-submitted") ?? null;
   const precedence = hdrs.get("precedence") ?? null;
   const gmThrid = msg.threadId ?? null; // X-GM-THRID, when present
@@ -181,7 +251,32 @@ function ingestEnvelope(
   // Fall back to "now" rather than epoch 0 for a date-less message — a 1970 date
   // would sort it to the top of its thread and could be picked as the subject.
   const date = new Date(env.date ?? msg.internalDate ?? Date.now()).getTime();
+  // The IMAP server's INTERNALDATE: when this message actually landed in the real
+  // mailbox — exactly what Gmail shows, and the ground truth for ALL recency
+  // ordering. The `date` above is the sender-controlled Date: header (display only):
+  // a skewed/forged clock must never push a chat to the wrong place in the list.
+  const internalDate = msg.internalDate ? new Date(msg.internalDate).getTime() : null;
   const subject = env.subject ?? null;
+
+  // A read receipt (MDN) the recipient's client sent back: confirm the original
+  // message we sent as "read" and suppress the MDN itself — it's machinery, never
+  // a chat bubble. The original is named by In-Reply-To (RFC 8098 recommends it),
+  // with the References tail as a fallback. If we don't recognize the referenced
+  // id (not one of ours / receipt not requested), we still drop the noise.
+  if (direction === "in" && structureIsMdn(msg.bodyStructure)) {
+    const original = env.inReplyTo ?? references[references.length - 1] ?? null;
+    if (original) markReadReceipt(account.id, original, date);
+    return;
+  }
+
+  // A bounce (DSN): flip the message we sent to "not delivered". Tie it to the
+  // original by In-Reply-To / References (the bounce echoes them). Only suppress
+  // the mailer-daemon mail when we actually attributed it — an unattributable
+  // bounce falls through and is shown, so the user still learns something failed.
+  if (direction === "in" && structureIsDsn(msg.bodyStructure)) {
+    const original = env.inReplyTo ?? references[references.length - 1] ?? null;
+    if (original && markBounced(account.id, original)) return;
+  }
 
   const threadKey = threadKeyFor({
     messageId: env.messageId ?? null,
@@ -226,15 +321,38 @@ function ingestEnvelope(
       (m) => normalizeSubject(m.subject) === normalizeSubject(subject),
     );
     if (pending.length >= 1) {
-      // Multiple same-subject mirrors are common now (e.g. several reactions in
-      // one thread). Adopt the one closest in time to this server copy — but
-      // only if it's plausibly the same send, so an unrelated same-subject
-      // message from another client isn't swallowed.
-      const best = pending.reduce((a, b) =>
-        Math.abs(a.date - date) <= Math.abs(b.date - date) ? a : b,
-      );
-      if (Math.abs(best.date - date) < 10 * 60_000) {
-        adoptServerIdentity(best.id, messageId, mailbox, msg.uid, hasAttachments);
+      // Score each candidate by signals a provider does NOT rewrite (unlike the
+      // message's own Message-ID — the reason we can't just dedup on it):
+      //   • In-Reply-To — the parent we replied to; preserved verbatim. Decisive:
+      //     a DIFFERENT reply-target means a different send (strong negative).
+      //   • Recipient set (to+cc) — who we addressed; narrows composes that carry
+      //     no In-Reply-To, and contradicts an unrelated message to other people.
+      // Time is only a TIE-BREAKER now (the old standalone 10-minute window was far
+      // too loose — re-sending a same-subject message minutes apart is routine and
+      // got silently swallowed onto the wrong bubble).
+      const serverIrt = normMid(env.inReplyTo);
+      const serverRcpts = recipientSet([...(env.to ?? []), ...(env.cc ?? [])]);
+      const scored = pending.map((m) => {
+        const mIrt = normMid(m.in_reply_to);
+        const mRcpts = recipientSetFromJson(m.to_json, m.cc_json);
+        let score = 0;
+        // In-Reply-To dominates: a matching reply-target almost certainly means the
+        // same send even if the recipient list was tweaked (reply vs reply-all, a
+        // dropped cc), so +3 outweighs a single recipient mismatch (-2). A
+        // DIFFERENT reply-target is a strong "not this one" (-3).
+        if (serverIrt && mIrt) score += serverIrt === mIrt ? 3 : -3;
+        if (serverRcpts && mRcpts) score += serverRcpts === mRcpts ? 1 : -2;
+        return { m, score, dt: Math.abs(m.date - date) };
+      });
+      scored.sort((a, b) => b.score - a.score || a.dt - b.dt);
+      const top = scored[0];
+      // Adopt on a POSITIVE stable-signal match, or — only when neither side
+      // carries any comparable signal (degenerate/legacy mirrors) — a STRICT
+      // closest-in-time within 2 minutes. A contradicting signal (negative score)
+      // never adopts: it's genuinely a different message, inserted fresh below.
+      const TIE_WINDOW = 2 * 60_000;
+      if (top.score > 0 || (top.score === 0 && top.dt < TIE_WINDOW)) {
+        adoptServerIdentity(top.m.id, messageId, mailbox, msg.uid, hasAttachments);
         touched.contacts.add(contactId);
         touched.threads.add(threadId);
         return;
@@ -257,6 +375,7 @@ function ingestEnvelope(
     ccJson: cc.length ? JSON.stringify(cc) : null,
     subject,
     date,
+    internalDate,
     direction,
     snippet: null,
     seen: flags.has("\\Seen"),
@@ -268,6 +387,7 @@ function ingestEnvelope(
     authResults,
     gmThrid,
     gmLabels,
+    dnTo,
     inInbox,
   });
 
@@ -323,7 +443,52 @@ async function fetchRange(
       if (msg.uid > maxUid) maxUid = msg.uid;
     }
   });
+  // Second pass (outside the transaction — it's extra I/O): a bounce's "why" lives
+  // in its body, not the envelope. For each DSN we detected, fetch the source and
+  // parse the failure reason onto the sent message we already flagged as bounced.
+  // Bounded — bounces are rare — and the mailbox is still locked here.
+  const dsns = batch.filter((m) => structureIsDsn(m.bodyStructure));
+  for (const m of dsns) {
+    const original =
+      m.envelope?.inReplyTo ??
+      refsFromHeaders(m.headers as Buffer | undefined).slice(-1)[0] ??
+      null;
+    if (!original) continue;
+    try {
+      const full = await client.fetchOne(String(m.uid), { source: true }, { uid: true });
+      const reason = full && full.source ? parseBounceReason(full.source.toString("utf8")) : null;
+      if (reason) setBounceReason(account.id, original, reason);
+    } catch {
+      // Best-effort: the bubble already reads "not delivered" without a reason.
+    }
+  }
   return { minUid: minUid === Infinity ? 0 : minUid, maxUid, count: batch.length, capped };
+}
+
+/**
+ * Pull a short, human failure reason out of a bounce's raw MIME. The DSN's
+ * `message/delivery-status` part carries Diagnostic-Code / Status / Final-Recipient
+ * verbatim, so we scan the raw bytes directly (robust across MIME structures)
+ * rather than re-parsing the multipart tree. Returns null when nothing useful is
+ * present (the UI then just shows "not delivered").
+ */
+function parseBounceReason(raw: string): string | null {
+  if (!raw) return null;
+  const diag = /^Diagnostic-Code:\s*(.+(?:\r?\n[ \t]+.+)*)/im.exec(raw);
+  const status = /^Status:\s*(\d\.\d+\.\d+)/im.exec(raw);
+  const recip = /^Final-Recipient:\s*[^;\r\n]*;\s*([^\r\n]+)/im.exec(raw);
+  let reason = "";
+  if (diag) {
+    reason = diag[1].replace(/\s+/g, " ").trim();
+    // Drop a leading type token like "smtp; " before the human text.
+    const semi = reason.indexOf(";");
+    if (semi >= 0 && semi <= 8) reason = reason.slice(semi + 1).trim();
+  } else if (status) {
+    reason = `Status ${status[1]}`;
+  }
+  if (!reason) return null;
+  const who = recip ? recip[1].trim() : "";
+  return (who ? `${who}: ${reason}` : reason).slice(0, 300);
 }
 
 /**
@@ -353,6 +518,7 @@ async function reconcileMailbox(
   // windowed prune below + the Archive mailbox's own resync.)
   const gmail = isGmail(account.imap_host);
   const seenUids = new Set<number>();
+  let maxSeenUid = 0;
   const updates: { uid: number; seen: boolean; flagged: boolean }[] = [];
   const inboxUpdates: { id: string; inInbox: boolean; threadId: string; contactId: string }[] = [];
   for await (const msg of client.fetch(
@@ -362,6 +528,7 @@ async function reconcileMailbox(
   )) {
     const flags = msg.flags ?? new Set<string>();
     seenUids.add(msg.uid);
+    if (msg.uid > maxSeenUid) maxSeenUid = msg.uid;
     updates.push({ uid: msg.uid, seen: flags.has("\\Seen"), flagged: flags.has("\\Flagged") });
     if (gmail) {
       const inInbox = !!msg.labels?.has("\\Inbox");
@@ -426,8 +593,18 @@ async function reconcileMailbox(
           touched.contacts.add(m.contact_id);
         }
       }
-    } else {
-      // Fallback: at least prune within the recent window we did fetch.
+    } else if (
+      (client.mailbox ? client.mailbox.exists : 0) === 0 ||
+      (seenUids.size > 0 && maxSeenUid >= state.highest_uid)
+    ) {
+      // Fallback: prune within the recent window we did fetch — but ONLY when the
+      // mailbox is genuinely empty, OR the fetch demonstrably reached the TOP of the
+      // window (its highest UID ≥ our newest cached UID). A non-empty `seenUids`
+      // alone isn't enough: a connection that drops mid-stream after yielding the
+      // first few `low:*` UIDs leaves a partial set that still passes `size > 0`,
+      // and we'd then delete every newer cached row as "expunged" — silent data
+      // loss on a flaky link. Requiring the stream to have reached the top means a
+      // truncated response defers pruning to the authoritative deep sweep instead.
       for (const m of cached) {
         if (!seenUids.has(m.imap_uid)) {
           deleteMessageById(m.id);
@@ -897,7 +1074,10 @@ export async function listFolderMessages(
             subject: env?.subject ?? null,
             fromName: from?.name ?? null,
             fromEmail,
-            date: new Date(env?.date ?? msg.internalDate ?? Date.now()).getTime(),
+            // Order/show this live Spam/Trash peek by the server's real receive
+            // time (INTERNALDATE), not the sender's Date: header — forged spam
+            // clocks are the worst offenders for landing in the wrong slot.
+            date: new Date(msg.internalDate ?? env?.date ?? Date.now()).getTime(),
             seen: flags.has("\\Seen"),
             senderType: classifySender({
               fromEmail,
@@ -953,14 +1133,40 @@ export async function readFolderMessage(
       if (!mailbox) return null;
       const lock = await client.getMailboxLock(mailbox);
       try {
+        // Fetch the cheap metadata first so we can refuse to pull a pathologically
+        // large raw message (source + simpleParser ~double it in RAM) into the
+        // shared relay. Above the ceiling we return the headers with a placeholder
+        // body instead of OOM-ing / stalling the event loop.
+        const MAX_RENDER_BYTES = 30 * 1024 * 1024;
+        const meta = await client.fetchOne(
+          String(uid),
+          { uid: true, envelope: true, size: true, internalDate: true },
+          { uid: true },
+        );
+        if (!meta) return null;
+        const env = meta.envelope;
+        if (typeof meta.size === "number" && meta.size > MAX_RENDER_BYTES) {
+          const from0 = toAddrs(env?.from)[0] ?? null;
+          const placeholder = "[ההודעה גדולה מדי להצגה באפליקציה]";
+          return {
+            uid,
+            subject: env?.subject ?? null,
+            fromName: from0?.name ?? null,
+            fromEmail: from0?.address ? normalizeEmail(from0.address) : null,
+            to: toAddrs(env?.to),
+            date: new Date(env?.date ?? meta.internalDate ?? Date.now()).getTime(),
+            html: null,
+            sourceHtml: null,
+            text: placeholder,
+          };
+        }
         const full = await client.fetchOne(
           String(uid),
-          { uid: true, envelope: true, source: true, internalDate: true },
+          { uid: true, source: true },
           { uid: true },
         );
         if (!full || !full.source) return null;
-        const parsed = await simpleParser(full.source);
-        const env = full.envelope;
+        const parsed = await parseMail(full.source);
         const from = toAddrs(env?.from)[0] ?? null;
         const rawHtml = typeof parsed.html === "string" ? parsed.html : null;
         const text = parsed.text ?? (rawHtml ? htmlToText(rawHtml) : "");
@@ -974,7 +1180,7 @@ export async function readFolderMessage(
           fromName: from?.name ?? null,
           fromEmail: from?.address ? normalizeEmail(from.address) : null,
           to: toAddrs(env?.to),
-          date: new Date(env?.date ?? full.internalDate ?? Date.now()).getTime(),
+          date: new Date(env?.date ?? meta.internalDate ?? Date.now()).getTime(),
           html,
           sourceHtml,
           text: text || null,
@@ -1342,6 +1548,12 @@ export async function openThread(
   const unseen = getUnseenThreadMessages(account.id, threadId);
   let bodiesFetched = 0;
   let bodiesError = false;
+  // `source: true` pulls the ENTIRE raw RFC822 message into a Buffer and
+  // simpleParser roughly doubles it in memory, so a single pathologically large
+  // message (a 200 MB attachment is within many providers' limits) would OOM or
+  // stall the shared relay event loop. Above this ceiling we keep a placeholder
+  // body instead of downloading + parsing the source.
+  const MAX_RENDER_BYTES = 30 * 1024 * 1024;
 
   if (missing.length > 0 || unseen.length > 0) {
     try {
@@ -1356,13 +1568,28 @@ export async function openThread(
             const lock = await client.getMailboxLock(mailbox);
             try {
               for (const m of missing.filter((x) => x.mailbox === mailbox)) {
+                // Probe the advertised size first (cheap — no body download). Skip
+                // rendering anything over the ceiling so we never pull a giant raw
+                // message into RAM. Persist a placeholder so we don't re-probe it
+                // on every thread open and the bubble doesn't stay stuck on "…".
+                const probe = await client.fetchOne(
+                  String(m.imap_uid),
+                  { size: true },
+                  { uid: true },
+                );
+                if (probe && typeof probe.size === "number" && probe.size > MAX_RENDER_BYTES) {
+                  const placeholder = "[ההודעה גדולה מדי להצגה באפליקציה]";
+                  setMessageBody(m.id, placeholder, null, makeSnippet(placeholder), null, false, null);
+                  bodiesFetched++;
+                  continue;
+                }
                 const full = await client.fetchOne(
                   String(m.imap_uid),
                   { source: true },
                   { uid: true },
                 );
                 if (!full || !full.source) continue;
-                const parsed = await simpleParser(full.source);
+                const parsed = await parseMail(full.source);
                 const text = parsed.text ?? (parsed.html ? htmlToText(parsed.html) : "");
                 const html = typeof parsed.html === "string" ? parsed.html : null;
 

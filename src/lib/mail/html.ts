@@ -150,7 +150,9 @@ function colorStyle(attrs: string): string {
   const parts: string[] = [];
   if (color) parts.push(`color:${color}`);
   if (background) parts.push(`background-color:${background}`);
-  return parts.length ? ` style="${parts.join(";")}"` : "";
+  // escapeAttr the assembled value (as we do for href/src/alt) so a stray quote in
+  // a value can never terminate the style="" attribute early and inject markup.
+  return parts.length ? ` style="${escapeAttr(parts.join(";"))}"` : "";
 }
 
 /** Allow http(s)/mailto/tel and relative links; reject javascript:, data:, etc. */
@@ -241,7 +243,10 @@ function fidelityStyle(attrs: string): string {
     if (/^\d{1,5}$/.test(raw)) push(dim, `${raw}px`);
     else if (/^\d{1,5}%$/.test(raw)) push(dim, raw);
   }
-  return decls.length ? ` style="${decls.join(";")}"` : "";
+  // escapeAttr the assembled value: safeCssValue permits quotes (legit in
+  // font-family lists), so escape them here to guarantee a value can never break
+  // out of the style="" attribute and inject a new attribute.
+  return decls.length ? ` style="${escapeAttr(decls.join(";"))}"` : "";
 }
 
 // colspan/rowspan have no CSS equivalent, so keep them as (integer-validated)

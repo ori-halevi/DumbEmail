@@ -55,6 +55,7 @@ export function ContactsScreen({
   isAdmin,
   lastSyncAt,
   paneMode = false,
+  activeContactId,
 }: {
   accountEmail: string;
   displayName: string | null;
@@ -63,6 +64,10 @@ export function ContactsScreen({
   // When rendered as the full-list pane of the desktop shell, fill the pane
   // instead of centering as a phone-width column. Mobile leaves this false.
   paneMode?: boolean;
+  // The contact whose conversation is open in the adjacent pane (desktop only).
+  // Its row gets the persistent "active" highlight so the open chat stays
+  // anchored. Undefined on mobile and at the bare list, where nothing is open.
+  activeContactId?: string;
 }) {
   const router = useRouter();
   const { prefs, locale, t } = usePrefs();
@@ -285,6 +290,21 @@ export function ContactsScreen({
       setDrag(Math.max(-w, Math.min(w, dx * resist)));
     }
   }
+  // Switch to `next` with the slide-in flourish: the incoming tab enters from the
+  // edge the gesture was heading toward (`dx < 0` → from the inline-end). Shared by
+  // the touch swipe (below) and the desktop trackpad swipe (wheel handler).
+  const slideToTab = useCallbackRef((next: TabKey, dx: number) => {
+    const w = listRef.current?.clientWidth ?? 320;
+    const enterFrom = dx < 0 ? w : -w;
+    selectTab(next);
+    setSliding(false);
+    setDrag(enterFrom);
+    requestAnimationFrame(() => {
+      setSliding(true);
+      setDrag(0);
+    });
+  });
+
   function onSwipeEnd() {
     const s = swipeRef.current;
     swipeRef.current = null;
@@ -294,19 +314,130 @@ export function ContactsScreen({
     const dx = dragXRef.current;
     const next = Math.abs(dx) >= trigger ? tabAfterDrag(dx) : null;
     if (next) {
-      // Slide the incoming tab in from the edge the drag was heading toward.
-      const enterFrom = dx < 0 ? w : -w;
-      selectTab(next);
-      setSliding(false);
-      setDrag(enterFrom);
-      requestAnimationFrame(() => {
-        setSliding(true);
-        setDrag(0);
-      });
+      slideToTab(next, dx);
     } else if (dx !== 0) {
       // Below the threshold — spring back to where we started.
       setSliding(true);
       setDrag(0);
+    }
+  }
+
+  // Desktop: a horizontal trackpad swipe over the list steps between tabs, the
+  // mouse-world twin of the touch swipe. We listen natively (non-passive) so we can
+  // preventDefault and suppress the browser's horizontal back-swipe; an accumulator
+  // + short cooldown stop inertial momentum from skipping several tabs at once.
+  const wheelRef = useRef({ accum: 0, last: 0, cooling: false });
+  useEffect(() => {
+    const el = listRef.current;
+    if (!el || search || booting || selectMode) return; // mirror the touch gating
+    const st = wheelRef.current;
+    function onWheel(e: WheelEvent) {
+      // Only a clearly horizontal gesture counts; vertical scrolling is left alone.
+      if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
+      e.preventDefault();
+      const now = Date.now();
+      if (now - st.last > 160) st.accum = 0; // separate flicks don't add up
+      st.last = now;
+      if (st.cooling) return;
+      st.accum += e.deltaX;
+      if (Math.abs(st.accum) < 90) return;
+      // Wheel delta is opposite to a finger drag: swiping content toward the next
+      // tab reports deltaX one way, which equals a touch dx of the other sign.
+      const dx = -st.accum;
+      const next = tabAfterDrag(dx);
+      st.accum = 0;
+      if (!next) return;
+      slideToTab(next, dx);
+      st.cooling = true;
+      setTimeout(() => {
+        st.cooling = false;
+      }, 420);
+    }
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+    // tabAfterDrag depends on tab/isRTL (in deps) so the captured closure stays
+    // current; slideToTab is a stable callback ref.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, isRTL, search, booting, selectMode]);
+
+  // Desktop: click-and-drag the list left/right with the MOUSE to step between
+  // tabs — the same rubber-band gesture as a finger swipe. Handled via pointer
+  // events filtered to `mouse` so the existing touch path (and pens) are untouched.
+  // The gesture only "arms" once it's clearly horizontal, so a plain click still
+  // navigates; a completed drag suppresses the trailing click so it never opens the
+  // row it ended on.
+  const mouseDragRef = useRef<{
+    x: number;
+    y: number;
+    mode: "none" | "swipe" | "scroll";
+    pointerId: number;
+  } | null>(null);
+  const suppressClickRef = useRef(false);
+
+  function onMouseSwipeStart(e: React.PointerEvent) {
+    if (e.pointerType !== "mouse" || e.button !== 0) return;
+    if (search || booting || selectMode) return;
+    suppressClickRef.current = false; // a fresh press starts clean
+    mouseDragRef.current = { x: e.clientX, y: e.clientY, mode: "none", pointerId: e.pointerId };
+  }
+  function onMouseSwipeMove(e: React.PointerEvent) {
+    const s = mouseDragRef.current;
+    if (!s || e.pointerType !== "mouse") return;
+    const dx = e.clientX - s.x;
+    const dy = e.clientY - s.y;
+    if (s.mode === "none" && (Math.abs(dx) > 6 || Math.abs(dy) > 6)) {
+      // Lock in: a clearly horizontal drag is a tab swipe; otherwise we bow out and
+      // leave the press alone (text selection / nothing).
+      s.mode = Math.abs(dx) > Math.abs(dy) * 1.3 ? "swipe" : "scroll";
+      if (s.mode === "swipe") {
+        setSliding(false);
+        document.body.classList.add("dragging-x");
+        try {
+          (e.currentTarget as Element).setPointerCapture(s.pointerId);
+        } catch {
+          /* capture unsupported — moves still arrive while the button is held */
+        }
+      }
+    }
+    if (s.mode === "swipe") {
+      e.preventDefault();
+      const w = listRef.current?.clientWidth ?? 320;
+      // Rubber-band at the ends (no tab that way), exactly like the touch swipe.
+      const resist = tabAfterDrag(dx) ? 1 : 0.25;
+      setDrag(Math.max(-w, Math.min(w, dx * resist)));
+    }
+  }
+  function onMouseSwipeEnd(e: React.PointerEvent) {
+    const s = mouseDragRef.current;
+    if (!s || e.pointerType !== "mouse") return;
+    mouseDragRef.current = null;
+    try {
+      (e.currentTarget as Element).releasePointerCapture(s.pointerId);
+    } catch {
+      /* already released */
+    }
+    if (s.mode !== "swipe") return;
+    document.body.classList.remove("dragging-x");
+    // A drag just happened — swallow the click it would otherwise fire on release.
+    suppressClickRef.current = true;
+    const w = listRef.current?.clientWidth ?? 320;
+    const trigger = Math.max(56, w * 0.22);
+    const dx = dragXRef.current;
+    const next = Math.abs(dx) >= trigger ? tabAfterDrag(dx) : null;
+    if (next) {
+      slideToTab(next, dx);
+    } else if (dx !== 0) {
+      setSliding(true);
+      setDrag(0);
+    }
+  }
+  // Eat the single click that trails a completed drag (capture phase, so it never
+  // reaches a row's <Link>). A stale flag is cleared on the next press, above.
+  function onListClickCapture(e: React.MouseEvent) {
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      e.preventDefault();
+      e.stopPropagation();
     }
   }
 
@@ -616,8 +747,11 @@ export function ContactsScreen({
     const q = search.trim().toLowerCase();
     // No search → hide archived; searching → span all groups so an archived one
     // can always be found (and re-opened to un-archive). Match name or alias.
-    if (!q) return liveGroups;
-    return groups.filter((g) => groupMatchesQuery(g, q));
+    const base = q ? groups.filter((g) => groupMatchesQuery(g, q)) : liveGroups;
+    // Strictly newest-first (groups have no pin). Sorting explicitly — not relying
+    // on the server order — keeps a just-bumped group at the top after an optimistic
+    // update, without a reload. Matches the contacts list.
+    return [...base].sort((a, b) => (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0));
   }, [groups, liveGroups, search]);
 
   const filtered = useMemo(() => {
@@ -631,8 +765,15 @@ export function ContactsScreen({
     if (q) {
       list = list.filter((c) => contactMatchesQuery(c, q));
     }
-    // Pinned first; a stable sort keeps recency order within each group.
-    return [...list].sort((a, b) => Number(b.pinned) - Number(a.pinned));
+    // Pinned first, then strictly newest-first by last message (WhatsApp/Telegram
+    // order). Sorting explicitly on lastMessageAt — rather than leaning on the
+    // server's order via a stable sort — means an optimistic local update (e.g. a
+    // reply that just bumped a long-dormant chat) jumps the row to the top
+    // immediately, without waiting for a reload. Mirrors ContactsRail.
+    return [...list].sort(
+      (a, b) =>
+        Number(b.pinned) - Number(a.pinned) || (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0),
+    );
   }, [contacts, visibleBase, search, tab, selfLc]);
 
   // As soon as the search box looks like an email that isn't already a contact,
@@ -1019,10 +1160,12 @@ export function ContactsScreen({
         </div>
       </div>
 
-      {/* Tabs — the same mailbox, split into people / channels / bots */}
+      {/* Tabs — the same mailbox, split into people / channels / bots. A modern
+          segmented pill row: scrollbar hidden, active pill carries the accent
+          fill + a soft lift, counts ride as inverted chips. */}
       <div
         ref={tabRowRef}
-        className="flex gap-1 overflow-x-auto px-2 pb-1.5"
+        className="no-scrollbar flex gap-1.5 overflow-x-auto px-2.5 pb-2 pt-0.5"
         style={{ background: "var(--chat-header)", borderBottom: "1px solid var(--border)" }}
       >
         {TABS.map((tabDef) => {
@@ -1033,15 +1176,26 @@ export function ContactsScreen({
               key={tabDef.key}
               onClick={() => selectTab(tabDef.key)}
               aria-pressed={active}
-              className="flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-[0.8125rem] font-medium"
+              className="flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[0.8125rem] font-medium transition-all duration-150 hover:bg-black/5 active:scale-95"
               style={{
                 background: active ? "var(--accent)" : "transparent",
                 color: active ? "#fff" : "var(--muted)",
+                boxShadow: active
+                  ? "0 1px 3px color-mix(in srgb, var(--accent) 45%, transparent)"
+                  : undefined,
               }}
             >
               {t(tabDef.labelKey)}
               {count > 0 && (
-                <span className="text-[0.6875rem]" style={{ opacity: 0.85 }}>
+                <span
+                  className="flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1.5 text-[0.625rem] font-bold tabular-nums leading-none"
+                  style={{
+                    background: active
+                      ? "rgba(255,255,255,0.24)"
+                      : "color-mix(in srgb, var(--muted) 16%, transparent)",
+                    color: active ? "#fff" : "var(--muted)",
+                  }}
+                >
                   {count}
                 </span>
               )}
@@ -1062,11 +1216,22 @@ export function ContactsScreen({
       <div className="relative flex min-h-0 flex-1 flex-col">
       <div
         ref={listRef}
-        className="scroll-area flex-1 overflow-y-auto"
+        className="scroll-area swipe-grab flex-1 overflow-y-auto"
         onTouchStart={onSwipeStart}
         onTouchMove={onSwipeMove}
         onTouchEnd={onSwipeEnd}
         onTouchCancel={onSwipeEnd}
+        onPointerDown={onMouseSwipeStart}
+        onPointerMove={onMouseSwipeMove}
+        onPointerUp={onMouseSwipeEnd}
+        onPointerCancel={onMouseSwipeEnd}
+        onClickCapture={onListClickCapture}
+        onDragStart={(e) => {
+          // While the mouse is held over the list, suppress the browser's native
+          // link/image drag (the rows are <a>s) so it can't spawn a drag ghost that
+          // fights the tab swipe. The list has no real drag-and-drop of its own.
+          if (mouseDragRef.current) e.preventDefault();
+        }}
       >
         <div
           className="flex min-h-full flex-col"
@@ -1228,6 +1393,7 @@ export function ContactsScreen({
                       <GroupThreadRow
                         key={g.threadId}
                         group={g}
+                        active={g.contactId === activeContactId}
                         onMenu={() => setMenuGroup(g)}
                         selectionMode={selectMode}
                         selected={selectedIds.has(g.threadId)}
@@ -1253,6 +1419,7 @@ export function ContactsScreen({
                         <ContactRow
                           key={c.id}
                           contact={c}
+                          active={c.id === activeContactId}
                           onMenu={() => setMenuContact(c)}
                           selectionMode={selectMode}
                           selected={selectedIds.has(c.id)}
@@ -2202,7 +2369,7 @@ function ArchivedOverlay({
   const groupRow = (g: GroupThreadDTO) => (
     <ArchivedRow
       key={g.threadId}
-      href={`/chats/${g.contactId}/${g.threadId}`}
+      href={`/chats/${g.contactId}/${g.threadId}?g=1`}
       name={g.customName || g.subject?.trim() || t("chats.groupChat")}
       sub={t("chats.participants", { count: g.participants.length + 1 })}
       group
@@ -2389,7 +2556,7 @@ function MessageResultRow({
   return (
     <li>
       <Link
-        href={`/chats/${result.contactId}/${result.threadId}`}
+        href={`/chats/${result.contactId}/${result.threadId}?m=${encodeURIComponent(result.messageId)}`}
         className="flex items-center gap-3 px-3 py-2.5 active:bg-black/5"
         style={{ borderBottom: "1px solid var(--border)" }}
       >
@@ -2430,6 +2597,7 @@ function MessageResultRow({
 
 function ContactRow({
   contact,
+  active = false,
   onMenu,
   selectionMode,
   selected,
@@ -2437,6 +2605,8 @@ function ContactRow({
   onLongPress,
 }: {
   contact: ContactDTO;
+  // Desktop: this contact's chat is open in the adjacent pane → highlight the row.
+  active?: boolean;
   onMenu: () => void;
   selectionMode: boolean;
   selected: boolean;
@@ -2453,11 +2623,12 @@ function ContactRow({
   const press = useLongPress(onLongPress, { onTap: selectionMode ? onToggle : undefined });
   return (
     <li
-      className="flex select-none items-stretch [-webkit-touch-callout:none]"
+      className={`flex select-none items-stretch [-webkit-touch-callout:none]${active && !selectionMode ? " nav-active" : ""}`}
       style={{
         borderBottom: "1px solid var(--border)",
         background: selectionMode && selected ? "var(--chat-header)" : undefined,
       }}
+      aria-current={active ? "true" : undefined}
       aria-pressed={selectionMode ? selected : undefined}
       {...press}
     >
@@ -2570,6 +2741,7 @@ function ContactRow({
 // with a roster of participants, opening straight into the chat.
 function GroupThreadRow({
   group,
+  active = false,
   onMenu,
   selectionMode,
   selected,
@@ -2577,6 +2749,8 @@ function GroupThreadRow({
   onLongPress,
 }: {
   group: GroupThreadDTO;
+  // Desktop: this group's chat is open in the adjacent pane → highlight the row.
+  active?: boolean;
   onMenu: () => void;
   selectionMode: boolean;
   selected: boolean;
@@ -2597,11 +2771,12 @@ function GroupThreadRow({
   const press = useLongPress(onLongPress, { onTap: selectionMode ? onToggle : undefined });
   return (
     <li
-      className="flex select-none items-stretch [-webkit-touch-callout:none]"
+      className={`flex select-none items-stretch [-webkit-touch-callout:none]${active && !selectionMode ? " nav-active" : ""}`}
       style={{
         borderBottom: "1px solid var(--border)",
         background: selectionMode && selected ? "var(--chat-header)" : undefined,
       }}
+      aria-current={active ? "true" : undefined}
       aria-pressed={selectionMode ? selected : undefined}
       {...press}
     >
@@ -2621,7 +2796,7 @@ function GroupThreadRow({
         </span>
       )}
       <Link
-        href={`/chats/${group.contactId}/${group.threadId}`}
+        href={`/chats/${group.contactId}/${group.threadId}?g=1`}
         className="row-hover flex min-w-0 flex-1 items-center gap-3 py-2.5 px-3 active:bg-black/5"
       >
         <div

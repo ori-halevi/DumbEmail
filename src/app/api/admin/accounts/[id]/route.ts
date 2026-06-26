@@ -1,16 +1,52 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getSessionAccount } from "@/lib/auth/session";
-import { isAdminEmail } from "@/lib/auth/admin";
+import { isActiveAdmin } from "@/lib/auth/admin";
 import {
   deleteAccount,
   getAccountById,
+  getAccountPrefs,
+  getAvatarMeta,
   listAccountStats,
   setAccountStatus,
 } from "@/lib/db/queries";
-import { adminAccountDTO } from "@/lib/api/serialize";
+import { adminAccountDTO, accountDataDTO } from "@/lib/api/serialize";
+import { decrypt } from "@/lib/crypto";
+import { ZERO_STATE_PLACEHOLDER } from "@/lib/imap/relay-creds";
 
 export const runtime = "nodejs";
+
+// Admin drill-down: the full server-side record of ONE account (no secret) — the
+// same data-transparency shape the user sees for themselves. Admin-only.
+export async function GET(
+  _req: Request,
+  { params }: { params: Promise<{ id: string }> },
+) {
+  const account = await getSessionAccount();
+  if (!account) return NextResponse.json({ error: "לא מחובר" }, { status: 401 });
+  if (!isActiveAdmin(account))
+    return NextResponse.json({ error: "אין הרשאה" }, { status: 403 });
+
+  const { id } = await params;
+  const target = getAccountById(id);
+  if (!target) return NextResponse.json({ error: "חשבון לא נמצא" }, { status: 404 });
+
+  let passwordStored = true;
+  try {
+    passwordStored = decrypt(target.app_password_enc) !== ZERO_STATE_PLACEHOLDER;
+  } catch {
+    passwordStored = true;
+  }
+
+  return NextResponse.json({
+    data: accountDataDTO(
+      target,
+      getAccountPrefs(target.id),
+      getAvatarMeta(target.email),
+      passwordStored,
+    ),
+  });
+}
 
 // Approve / suspend / re-pend an account. Admin-only (ADMIN_EMAILS).
 const schema = z.object({
@@ -23,7 +59,7 @@ export async function POST(
 ) {
   const account = await getSessionAccount();
   if (!account) return NextResponse.json({ error: "לא מחובר" }, { status: 401 });
-  if (!isAdminEmail(account.email))
+  if (!isActiveAdmin(account))
     return NextResponse.json({ error: "אין הרשאה" }, { status: 403 });
 
   const { id } = await params;
@@ -54,7 +90,7 @@ export async function DELETE(
 ) {
   const account = await getSessionAccount();
   if (!account) return NextResponse.json({ error: "לא מחובר" }, { status: 401 });
-  if (!isAdminEmail(account.email))
+  if (!isActiveAdmin(account))
     return NextResponse.json({ error: "אין הרשאה" }, { status: 403 });
 
   const { id } = await params;

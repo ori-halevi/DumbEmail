@@ -65,8 +65,18 @@ export default async function RootLayout({ children }: { children: React.ReactNo
     ...DEFAULT_PREFS,
     ...parsePrefsCookie(cookieStore.get(PREFS_COOKIE)?.value),
   };
-  const accept = (await headers()).get("accept-language");
+  const hdrs = await headers();
+  const accept = hdrs.get("accept-language");
   const initialLocale = resolveLocale(initialPrefs.lang, localeFromAcceptLanguage(accept));
+  // CSP nonce minted per-request by middleware. The boot script is inline, so under
+  // the nonce-based policy it only runs if it carries this exact nonce. (Next stamps
+  // its own scripts automatically from the same request-side CSP header.)
+  const nonce = hdrs.get("x-nonce") ?? undefined;
+  // Mirror the boot script's de_vw stamp on the server so returning users' <html>
+  // matches before hydration (no mismatch). First visit has no cookie yet — the
+  // boot script then sets it client-side, which suppressHydrationWarning covers
+  // (along with the legacy localStorage theme path above).
+  const initialVw = cookieStore.get("de_vw")?.value === "d" ? "d" : "m";
 
   return (
     <html
@@ -75,9 +85,20 @@ export default async function RootLayout({ children }: { children: React.ReactNo
       className={heebo.variable}
       data-theme={initialPrefs.theme}
       data-wallpaper={initialPrefs.chatWallpaper}
+      data-vw={initialVw}
+      suppressHydrationWarning
     >
       <head>
-        <script dangerouslySetInnerHTML={{ __html: bootScript }} />
+        {/* Browsers wipe the `nonce` attribute from the DOM after applying the CSP
+            (anti-exfiltration), so React reads it back as "" during hydration and
+            flags a mismatch against the real nonce in the payload. Benign — the
+            script already ran with its nonce. suppressHydrationWarning on <html>
+            doesn't cascade here, so silence it on the element itself. */}
+        <script
+          nonce={nonce}
+          dangerouslySetInnerHTML={{ __html: bootScript }}
+          suppressHydrationWarning
+        />
       </head>
       <body>
         <Providers initialPrefs={initialPrefs} initialLocale={initialLocale}>

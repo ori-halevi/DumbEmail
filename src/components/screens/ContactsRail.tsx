@@ -32,9 +32,13 @@ type RailItem = {
 export function ContactsRail({
   accountEmail,
   selectedContactId,
+  onExpand,
 }: {
   accountEmail: string;
   selectedContactId?: string;
+  // Desktop shell: when given, the top button expands the rail back to the full
+  // list in place (toggling the persisted layout) instead of navigating to /chats.
+  onExpand?: () => void;
 }) {
   const t = useT();
   const selfLc = accountEmail.trim().toLowerCase();
@@ -95,7 +99,7 @@ export function ContactsRail({
       .filter((g) => g.inInbox)
       .map((g) => ({
         key: g.threadId,
-        href: `/chats/${g.contactId}/${g.threadId}`,
+        href: `/chats/${g.contactId}/${g.threadId}?g=1`,
         contactId: g.contactId,
         name: g.customName || g.subject || t("common.noSubject"),
         unread: g.unreadCount,
@@ -131,16 +135,30 @@ export function ContactsRail({
       style={{ background: "var(--chat-panel)" }}
       aria-label={t("desktop.allChats")}
     >
-      {/* Back to the full list (search / tabs / folders / compose live there). */}
-      <Link
-        href="/chats"
-        title={t("desktop.allChats")}
-        aria-label={t("desktop.allChats")}
-        className="mb-1 flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-black/5"
-        style={{ color: "var(--muted)" }}
-      >
-        <PanelLeftOpen className="h-5 w-5" />
-      </Link>
+      {/* Expand back to the full list (search / tabs / folders / compose live
+          there). In the shell this folds the column open in place; without an
+          onExpand handler it falls back to navigating to the full-list route. */}
+      {onExpand ? (
+        <button
+          onClick={onExpand}
+          title={t("desktop.expandList")}
+          aria-label={t("desktop.expandList")}
+          className="mb-1 flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-black/5"
+          style={{ color: "var(--muted)" }}
+        >
+          <PanelLeftOpen className="h-5 w-5" />
+        </button>
+      ) : (
+        <Link
+          href="/chats"
+          title={t("desktop.allChats")}
+          aria-label={t("desktop.allChats")}
+          className="mb-1 flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-black/5"
+          style={{ color: "var(--muted)" }}
+        >
+          <PanelLeftOpen className="h-5 w-5" />
+        </Link>
+      )}
 
       {items.map((it) => {
         const active = it.contactId === selectedContactId;

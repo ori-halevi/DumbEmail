@@ -79,9 +79,34 @@ async function fetchImage(
     }
     const contentType = (res.headers.get("content-type") || "").split(";")[0].trim();
     if (!contentType.startsWith("image/")) return null;
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.byteLength === 0 || buf.byteLength > MAX_BYTES) return null;
-    return { contentType, data: buf };
+    // Reject via the declared size first, then stream-read under a hard cap so a
+    // lying/chunked response (e.g. a hostile BIMI `l=` host streaming gigabytes)
+    // can't balloon memory before the size check — `arrayBuffer()` would buffer
+    // the WHOLE body first. The 4s timeout alone doesn't bound a fast pipe.
+    const declared = Number(res.headers.get("content-length") ?? "");
+    if (Number.isFinite(declared) && declared > MAX_BYTES) return null;
+    const reader = res.body?.getReader();
+    if (!reader) {
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.byteLength === 0 || buf.byteLength > MAX_BYTES) return null;
+      return { contentType, data: buf };
+    }
+    const chunks: Buffer[] = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > MAX_BYTES) {
+          ctrl.abort(); // stop the download; we're over the cap
+          return null;
+        }
+        chunks.push(Buffer.from(value));
+      }
+    }
+    if (total === 0) return null;
+    return { contentType, data: Buffer.concat(chunks) };
   } catch {
     ctx.transient = true; // network error or timeout/abort — worth retrying
     return null;

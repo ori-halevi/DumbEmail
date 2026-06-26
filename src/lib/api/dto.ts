@@ -5,6 +5,9 @@ export interface AccountDTO {
   email: string;
   displayName: string | null;
   lastSyncAt: number | null;
+  // ms the user first pressed "start" on the empty Chats screen, or null for a
+  // fresh / freshly-wiped mailbox (→ the onboarding invite, no auto-sync yet).
+  startedAt: number | null;
   status: string;
 }
 
@@ -43,6 +46,52 @@ export interface AdminOverviewDTO {
   attachments: number;
   attachmentBytes: number;
   dbBytes: number;
+}
+
+/** Everything the server persists about ONE account — the data-transparency view.
+ *  Returned to the user for their own account, and to an admin for any account.
+ *  Carries NO secret: the app password is never included (only whether one is
+ *  stored at rest, which in zero-state is false). */
+export interface AccountDataDTO {
+  id: string;
+  email: string;
+  displayName: string | null;
+  status: string;
+  authType: string;
+  createdAt: number;
+  lastSyncAt: number | null;
+  imapHost: string;
+  imapPort: number;
+  // False in zero-state: the server holds only a placeholder, the real password
+  // lives in the browser. True only if a real secret is encrypted at rest.
+  passwordStored: boolean;
+  // The full UI preferences object synced to this account (theme, language, …).
+  prefs: Record<string, unknown>;
+  // The one public avatar row that's personally the account's own (its address).
+  avatar: {
+    cached: boolean;
+    source: string | null;
+    contentType: string | null;
+    bytes: number;
+    fetchedAt: number | null;
+  };
+}
+
+/** The self-view payload: the account's own data plus the browser's logged-in
+ *  sessions (also the user's own data). */
+export interface MyDataDTO {
+  data: AccountDataDTO;
+  session: { accounts: { email: string; status: string }[]; activeEmail: string };
+}
+
+/** A complete picture of what physically lives in the server database — the admin
+ *  "everything the server holds" view. */
+export interface AdminDataInventoryDTO {
+  tables: { name: string; rows: number; bytes: number; durable: boolean }[];
+  avatar: { total: number; bytes: number; bySource: { source: string; count: number }[] };
+  db: { pageCount: number; pageSize: number; bytes: number; freePages: number; journalMode: string };
+  // Operator feature flags (booleans only — never the secret values behind them).
+  config: { key: string; on: boolean }[];
 }
 
 export interface ContactDTO {
@@ -121,13 +170,6 @@ export interface SharedLinkDTO {
   messageId: string;
   threadId: string;
   date: number;
-}
-
-/** Aggregated "classic contact info" — groups in common + shared links. Media is
- *  fetched separately via the media endpoint. */
-export interface ContactProfileDTO {
-  groups: GroupThreadDTO[];
-  links: SharedLinkDTO[];
 }
 
 export interface AttachmentDTO {
@@ -226,7 +268,11 @@ export interface MessageDTO {
   to: AddressDTO[];
   cc: AddressDTO[];
   subject: string | null;
-  date: number;
+  date: number; // sender's Date: header (claimed send time) — for DISPLAY
+  // Ordering ground truth: the IMAP INTERNALDATE (real mailbox receive time, what
+  // Gmail shows), falling back to `date` when unknown. Sort message lists by THIS,
+  // never by `date` — a skewed/forged sender clock must not reorder the chat.
+  orderAt: number;
   snippet: string | null;
   attachments: AttachmentDTO[];
   // Visible (quote-trimmed) plain text — used for display fallback and previews.
@@ -254,6 +300,19 @@ export interface MessageDTO {
   calendar: CalendarEventDTO | null;
   // Our RSVP, once sent: ACCEPTED | DECLINED | TENTATIVE.
   rsvpStatus: string | null;
+  // Read receipts (MDN / RFC 8098), only on our own outgoing messages:
+  // we asked for a receipt on this one…
+  receiptRequested?: boolean;
+  // …and when the recipient's client confirmed they read it (epoch ms), else null.
+  readReceiptAt?: number | null;
+  // A delivery-status bounce (DSN) reported this sent message as undeliverable.
+  bounced?: boolean;
+  // The parsed human reason for the bounce (e.g. "user unknown"), when available.
+  bounceReason?: string | null;
+  // An incoming message that asked US for a read receipt (Disposition-Notification-To),
+  // and whether we've already replied with our own MDN.
+  receiptRequestedByThem?: boolean;
+  receiptSent?: boolean;
   // A detected package tracking number → "track" card (null if none).
   tracking: TrackingDTO | null;
   // A detected payment total from a receipt (formatted string, e.g. "$24.90").

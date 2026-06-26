@@ -173,6 +173,51 @@ html {
   }
 }
 
+/* Resizable pane seam. The hairline is the 1px parent; this strip is the wider
+   grab target laid over it. On hover (real pointer only) it lights up with the
+   accent so the seam reads as draggable; while a drag is in flight the body gets
+   `col-resizing` to hold the resize cursor and suppress text selection app-wide. */
+.pane-divider {
+  transition: background 0.12s ease;
+}
+@media (hover: hover) and (pointer: fine) {
+  .pane-divider:hover {
+    background: color-mix(in srgb, var(--accent) 55%, transparent);
+  }
+}
+body.col-resizing {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+body.col-resizing * {
+  cursor: col-resize !important;
+}
+
+/* Mouse drag-to-switch-tabs over the chat list. A grab cursor hints the
+   draggability on a real pointer; while a horizontal drag is live the body holds a
+   grabbing cursor and kills text selection. Touch keeps its own swipe path. */
+@media (hover: hover) and (pointer: fine) {
+  .swipe-grab {
+    cursor: grab;
+  }
+}
+body.dragging-x,
+body.dragging-x * {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
+
+/* Active conversation row in the desktop nav columns — a leading accent bar plus a
+   tinted background, so the open chat/topic stays visually anchored while you read
+   it. Inert on mobile (the shell never sets `activeContactId`). */
+.nav-active {
+  background: color-mix(in srgb, var(--accent) 12%, var(--chat-panel)) !important;
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+[dir="rtl"] .nav-active {
+  box-shadow: inset -3px 0 0 var(--accent);
+}
+
 /* ── Chat wallpaper ──────────────────────────────────────────────────────────
    Lays the selected `--wallpaper` over whatever --chat-bg the surface already
    has. Applied to the messages canvas (ChatScreen) and the new-chat overlay. The
@@ -225,6 +270,55 @@ html {
     radial-gradient(55% 50% at 100% 100%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 72%);
   --wallpaper-size: cover;
 }
+/* Colourful full-bleed washes (size: cover). Soft, low-opacity colour stops keep
+   them legible on every theme — dark backgrounds and the one light theme alike. */
+[data-wallpaper="aurora"] {
+  --wallpaper:
+    radial-gradient(50% 42% at 15% 8%, color-mix(in srgb, #4ade80 30%, transparent), transparent 70%),
+    radial-gradient(46% 46% at 88% 18%, color-mix(in srgb, #38bdf8 26%, transparent), transparent 70%),
+    radial-gradient(58% 52% at 60% 102%, color-mix(in srgb, #a855f7 26%, transparent), transparent 72%);
+  --wallpaper-size: cover;
+}
+[data-wallpaper="sunset"] {
+  --wallpaper:
+    radial-gradient(58% 46% at 8% 100%, color-mix(in srgb, #fb7185 30%, transparent), transparent 72%),
+    radial-gradient(52% 46% at 92% 88%, color-mix(in srgb, #fbbf24 26%, transparent), transparent 70%),
+    radial-gradient(62% 52% at 50% -4%, color-mix(in srgb, #f97316 24%, transparent), transparent 72%);
+  --wallpaper-size: cover;
+}
+[data-wallpaper="ocean"] {
+  --wallpaper:
+    radial-gradient(60% 50% at 18% -2%, color-mix(in srgb, #22d3ee 26%, transparent), transparent 72%),
+    radial-gradient(56% 56% at 102% 58%, color-mix(in srgb, #3b82f6 26%, transparent), transparent 72%),
+    radial-gradient(52% 50% at 38% 102%, color-mix(in srgb, #0ea5e9 22%, transparent), transparent 72%);
+  --wallpaper-size: cover;
+}
+[data-wallpaper="mesh"] {
+  --wallpaper:
+    radial-gradient(46% 46% at 0% 0%, color-mix(in srgb, var(--accent) 30%, transparent), transparent 70%),
+    radial-gradient(46% 46% at 100% 0%, color-mix(in srgb, #f472b6 22%, transparent), transparent 70%),
+    radial-gradient(52% 52% at 100% 100%, color-mix(in srgb, var(--accent) 24%, transparent), transparent 72%),
+    radial-gradient(52% 52% at 0% 100%, color-mix(in srgb, #34d399 20%, transparent), transparent 72%);
+  --wallpaper-size: cover;
+}
+/* Colourful tiled patterns. */
+[data-wallpaper="confetti"] {
+  --wallpaper:
+    radial-gradient(circle at 15% 20%, color-mix(in srgb, #f87171 60%, transparent) 3px, transparent 4px),
+    radial-gradient(circle at 70% 32%, color-mix(in srgb, #fbbf24 60%, transparent) 3px, transparent 4px),
+    radial-gradient(circle at 42% 68%, color-mix(in srgb, #34d399 60%, transparent) 3px, transparent 4px),
+    radial-gradient(circle at 88% 82%, color-mix(in srgb, #60a5fa 60%, transparent) 3px, transparent 4px),
+    radial-gradient(circle at 25% 92%, color-mix(in srgb, #c084fc 60%, transparent) 3px, transparent 4px);
+  --wallpaper-size: 92px 92px;
+}
+[data-wallpaper="zigzag"] {
+  --wallpaper:
+    linear-gradient(135deg, color-mix(in srgb, var(--fg) 6%, transparent) 25%, transparent 25%) -10px 0,
+    linear-gradient(225deg, color-mix(in srgb, var(--fg) 6%, transparent) 25%, transparent 25%) -10px 0,
+    linear-gradient(315deg, color-mix(in srgb, var(--fg) 6%, transparent) 25%, transparent 25%),
+    linear-gradient(45deg, color-mix(in srgb, var(--fg) 6%, transparent) 25%, transparent 25%);
+  --wallpaper-size: 20px 20px;
+}
 
 /* Thin, unobtrusive scrollbars */
 .scroll-area {
@@ -237,6 +331,18 @@ html {
 .scroll-area::-webkit-scrollbar-thumb {
   background: var(--border);
   border-radius: 3px;
+}
+
+/* Fully hidden scrollbar (keeps scrolling) — for short, self-evident strips like
+   the chat-filter tab row, where a visible bar only adds clutter. */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
 }
 
 /* A friendly name that reveals its full address/identity on hover (mouse) or
@@ -387,6 +493,26 @@ html {
 }
 .bubble-enter {
   animation: bubble-in 0.22s ease-out both;
+}
+
+/* A brief tinted pulse on the message a mailbox-search hit jumps to, so the eye
+   lands on the right bubble after the scroll. Applied/removed imperatively. */
+@keyframes search-flash {
+  0% {
+    background-color: color-mix(in srgb, var(--accent) 35%, transparent);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+.search-flash {
+  animation: search-flash 1.6s ease-out both;
+  border-radius: 0.75rem;
+}
+@media (prefers-reduced-motion: reduce) {
+  .search-flash {
+    animation: none;
+  }
 }
 
 /* The app-name "logo" in the main header doubles as the sync button. While a sync

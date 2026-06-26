@@ -1,0 +1,53 @@
+// Additive column migrations, as plain data so BOTH sides can apply them:
+//   • the server (better-sqlite3) — for existing on-disk DBs created before a
+//     column existed (see db/index.ts migrate()), and
+//   • the browser (sqlite-wasm/OPFS) — a fresh client DB applies SCHEMA_SQL then
+//     these, so its schema matches the server's exactly (the relay ships rows via
+//     SELECT *, which would fail to upsert against a missing column).
+//
+// Browser-safe: pure data, no imports. One source of truth for the column set.
+//
+// APPEND-ONLY. Both appliers (server migrate(), worker doInit()) skip a column that
+// already exists, so adding entries is safe and idempotent. But NEVER remove or edit
+// an entry: returning OPFS DBs already carry the old column (with its old type), and
+// nothing ever drops it. Renaming a column or changing `decl` leaves old clients on
+// the old shape, and the relay's `SELECT *` upsert then mismatches → broken sync. A
+// real structural change needs a versioned, explicit migration (drop/rebuild), not an
+// edit here.
+export interface AdditiveColumn {
+  table: string;
+  column: string;
+  decl: string;
+}
+
+export const ADDITIVE_COLUMNS: AdditiveColumn[] = [
+  { table: "threads", column: "participants_json", decl: "TEXT" },
+  { table: "threads", column: "is_group", decl: "INTEGER NOT NULL DEFAULT 0" },
+  { table: "accounts", column: "auth_type", decl: "TEXT NOT NULL DEFAULT 'password'" },
+  { table: "threads", column: "sender_type", decl: "TEXT" },
+  { table: "contacts", column: "sender_type", decl: "TEXT" },
+  { table: "messages", column: "bcc_json", decl: "TEXT" },
+  { table: "messages", column: "send_state", decl: "TEXT" },
+  { table: "messages", column: "list_unsubscribe", decl: "TEXT" },
+  { table: "messages", column: "list_id", decl: "TEXT" },
+  { table: "messages", column: "auth_results", decl: "TEXT" },
+  { table: "messages", column: "gm_thrid", decl: "TEXT" },
+  { table: "messages", column: "gm_labels", decl: "TEXT" },
+  { table: "messages", column: "calendar_json", decl: "TEXT" },
+  { table: "messages", column: "rsvp_status", decl: "TEXT" },
+  { table: "messages", column: "receipt_requested", decl: "INTEGER NOT NULL DEFAULT 0" },
+  { table: "messages", column: "read_receipt_at", decl: "INTEGER" },
+  { table: "messages", column: "dn_to", decl: "TEXT" },
+  { table: "messages", column: "bounce_reason", decl: "TEXT" },
+  { table: "messages", column: "mdn_sent", decl: "INTEGER NOT NULL DEFAULT 0" },
+  { table: "accounts", column: "prefs_json", decl: "TEXT" },
+  { table: "contact_state", column: "custom_name", decl: "TEXT" },
+  { table: "thread_state", column: "custom_name", decl: "TEXT" },
+  { table: "thread_state", column: "silent_bcc", decl: "TEXT" },
+  { table: "messages", column: "in_inbox", decl: "INTEGER NOT NULL DEFAULT 1" },
+  // IMAP INTERNALDATE = real mailbox receive time; the ground truth for ordering.
+  { table: "messages", column: "internal_date", decl: "INTEGER" },
+  // Onboarding gate: when the user first pressed "start" on the empty Chats screen.
+  // NULL for a fresh OR freshly-wiped mailbox (→ show the invite, don't auto-sync).
+  { table: "accounts", column: "started_at", decl: "INTEGER" },
+];

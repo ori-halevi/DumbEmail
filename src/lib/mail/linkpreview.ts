@@ -78,12 +78,17 @@ async function readLimited(res: Response, max: number): Promise<string> {
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    total += value.byteLength;
-    out += decoder.decode(value, { stream: true });
-    if (total >= max) {
+    // Cap on the chunk BEFORE buffering it: a hostile server can send the whole
+    // body as one giant chunk, which the old "decode then check" order would
+    // buffer in full before the size check ever fired. Decode only up to the
+    // remaining budget, then stop.
+    if (total + value.byteLength >= max) {
+      out += decoder.decode(value.subarray(0, max - total));
       await reader.cancel().catch(() => {});
       break;
     }
+    total += value.byteLength;
+    out += decoder.decode(value, { stream: true });
   }
   return out;
 }
@@ -103,9 +108,9 @@ export async function fetchLinkPreview(rawUrl: string): Promise<LinkPreview | nu
   if (hit && Date.now() - hit.at < TTL) return hit.value;
 
   let preview: LinkPreview | null = null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
     // safeFetch resolves DNS + re-checks each redirect hop against private ranges.
     const res = await safeFetch(key, {
       signal: controller.signal,
@@ -114,14 +119,18 @@ export async function fetchLinkPreview(rawUrl: string): Promise<LinkPreview | nu
         Accept: "text/html,application/xhtml+xml",
       },
     });
-    clearTimeout(timer);
     if (res.ok && (res.headers.get("content-type") ?? "").includes("text/html")) {
+      // Read the body UNDER the same abort timer: a server that sends headers fast
+      // then dribbles the body one byte at a time would otherwise hang here forever
+      // (the size cap only fires once MAX_BYTES arrives, which never happens).
       const result = extractPreview(await readLimited(res, MAX_BYTES), key);
       // Only worth a card if it has at least a title or image.
       if (result.title || result.image) preview = result;
     }
   } catch {
     preview = null;
+  } finally {
+    clearTimeout(timer);
   }
   cache.set(key, { value: preview, at: Date.now() });
   return preview;

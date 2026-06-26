@@ -29,5 +29,11 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: true, active: null });
   }
   const next = await removeAccountFromSession(current.id);
-  return NextResponse.json({ ok: true, active: next ? accountDTO(next) : null });
+  // `removed` lets a zero-state client drop exactly the logged-out mailbox's
+  // browser-held credentials (keyed by email) while keeping the others'.
+  return NextResponse.json({
+    ok: true,
+    active: next ? accountDTO(next) : null,
+    removed: current.email,
+  });
 }

@@ -17,6 +17,8 @@ import {
   Mail,
   HardDrive,
   ShieldCheck,
+  Server,
+  ChevronDown,
   type LucideIcon,
 } from "lucide-react";
 import { Header } from "@/components/Header";
@@ -25,15 +27,17 @@ import { usePrefs } from "@/components/prefs/PrefsProvider";
 import type { MessageKey } from "@/lib/i18n";
 import { api, type AdminStatus } from "@/lib/client/api";
 import { formatNumber } from "@/lib/client/format";
-import type { AdminAccountDTO, AdminOverviewDTO } from "@/lib/api/dto";
+import type { AccountDataDTO, AdminAccountDTO, AdminDataInventoryDTO, AdminOverviewDTO } from "@/lib/api/dto";
+import { AccountDataView } from "@/components/AccountDataView";
 
-type TabId = "overview" | "users" | "activity" | "storage" | "maintenance";
+type TabId = "overview" | "users" | "activity" | "storage" | "data" | "maintenance";
 
 const TABS: { id: TabId; labelKey: MessageKey; Icon: LucideIcon }[] = [
   { id: "overview", labelKey: "admin.tab.overview", Icon: LayoutDashboard },
   { id: "users", labelKey: "admin.tab.users", Icon: Users },
   { id: "activity", labelKey: "admin.tab.activity", Icon: Activity },
   { id: "storage", labelKey: "admin.tab.storage", Icon: Database },
+  { id: "data", labelKey: "admin.tab.data", Icon: Server },
   { id: "maintenance", labelKey: "admin.tab.maintenance", Icon: Wrench },
 ];
 
@@ -67,6 +71,7 @@ export function AdminScreen({ myEmail }: { myEmail: string }) {
   const [tab, setTab] = useState<TabId>("overview");
   const [accounts, setAccounts] = useState<AdminAccountDTO[]>([]);
   const [overview, setOverview] = useState<AdminOverviewDTO | null>(null);
+  const [inventory, setInventory] = useState<AdminDataInventoryDTO | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -92,9 +97,14 @@ export function AdminScreen({ myEmail }: { myEmail: string }) {
   const load = useCallback(async () => {
     setError(null);
     try {
-      const [{ accounts }, { overview }] = await Promise.all([api.adminAccounts(), api.adminStats()]);
+      const [{ accounts }, { overview }, { inventory }] = await Promise.all([
+        api.adminAccounts(),
+        api.adminStats(),
+        api.adminDataInventory(),
+      ]);
       setAccounts(accounts);
       setOverview(overview);
+      setInventory(inventory);
     } catch (err) {
       setError(err instanceof Error ? err.message : t("common.loadFailed"));
     } finally {
@@ -181,6 +191,7 @@ export function AdminScreen({ myEmail }: { myEmail: string }) {
             {tab === "users" && <UsersSection accounts={accounts} myEmail={myEmail} onChanged={load} when={when} />}
             {tab === "activity" && <ActivitySection accounts={accounts} when={when} />}
             {tab === "storage" && <StorageSection accounts={accounts} dbBytes={overview?.dbBytes ?? 0} />}
+            {tab === "data" && <DataSection inventory={inventory} accounts={accounts} when={when} />}
             {tab === "maintenance" && <MaintenanceSection accounts={accounts} onChanged={load} />}
           </>
         )}
@@ -425,6 +436,191 @@ function StorageSection({ accounts, dbBytes }: { accounts: AdminAccountDTO[]; db
           </table>
         </div>
       )}
+    </div>
+  );
+}
+
+// ── Data (everything physically stored in the server DB) ─────────────────────
+
+function DataSection({
+  inventory,
+  accounts,
+  when,
+}: {
+  inventory: AdminDataInventoryDTO | null;
+  accounts: AdminAccountDTO[];
+  when: (ms: number | null) => string;
+}) {
+  const { t } = usePrefs();
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [records, setRecords] = useState<Record<string, AccountDataDTO>>({});
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [recErr, setRecErr] = useState<string | null>(null);
+
+  async function toggle(id: string) {
+    if (openId === id) {
+      setOpenId(null);
+      return;
+    }
+    setOpenId(id);
+    setRecErr(null);
+    if (records[id]) return;
+    setBusyId(id);
+    try {
+      const { data } = await api.adminAccountData(id);
+      setRecords((r) => ({ ...r, [id]: data }));
+    } catch (err) {
+      setRecErr(err instanceof Error ? err.message : t("common.loadFailed"));
+      setOpenId(null);
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  if (!inventory) return null;
+  const { db, avatar, tables, config } = inventory;
+
+  return (
+    <div className="flex flex-col gap-3">
+      <p className="text-sm" style={{ color: "var(--muted)" }}>{t("admin.data.intro")}</p>
+
+      {/* Database file */}
+      <div className="rounded-xl p-3" style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}>
+        <div className="mb-2 flex items-center gap-2 text-[0.875rem] font-semibold">
+          <HardDrive className="h-4 w-4" style={{ color: "var(--accent)" }} />
+          {t("admin.data.db")}
+        </div>
+        <div className="flex items-center justify-between text-[0.8125rem]">
+          <span style={{ color: "var(--muted)" }}>{t("admin.ov.dbSize")}</span>
+          <span className="font-bold tabular-nums">{formatBytes(db.bytes)}</span>
+        </div>
+        <div className="mt-1 flex items-center justify-between text-[0.75rem]" style={{ color: "var(--muted)" }}>
+          <span>{t("admin.data.pages", { used: formatNumber(db.pageCount), free: formatNumber(db.freePages) })}</span>
+          <span>{t("admin.data.journal")}: {db.journalMode.toUpperCase()}</span>
+        </div>
+      </div>
+
+      {/* Tables */}
+      <div className="overflow-hidden rounded-xl" style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}>
+        <div className="px-3 py-2 text-[0.875rem] font-semibold">{t("admin.data.tables")}</div>
+        <table className="w-full text-[0.8125rem]">
+          <thead>
+            <tr style={{ color: "var(--muted)", borderTop: "1px solid var(--border)" }}>
+              <th className="px-3 py-2 text-start font-semibold">{t("admin.data.tbl.name")}</th>
+              <th className="px-2 py-2 text-end font-semibold">{t("admin.data.tbl.rows")}</th>
+              <th className="px-3 py-2 text-end font-semibold">{t("admin.data.tbl.size")}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {tables.map((tb) => (
+              <tr key={tb.name} style={{ borderTop: "1px solid var(--border)" }}>
+                <td className="px-3 py-2" dir="ltr">
+                  <span className="font-medium">{tb.name}</span>
+                  <span
+                    className="ms-2 rounded-full px-1.5 py-0.5 text-[0.625rem] font-semibold"
+                    style={
+                      tb.durable
+                        ? { background: "#dcfce7", color: "#15803d" }
+                        : { background: "#fef3c7", color: "#b45309" }
+                    }
+                  >
+                    {t(tb.durable ? "admin.data.durable" : "admin.data.ephemeral")}
+                  </span>
+                </td>
+                <td className="px-2 py-2 text-end tabular-nums">{formatNumber(tb.rows)}</td>
+                <td className="px-3 py-2 text-end tabular-nums">{tb.bytes ? formatBytes(tb.bytes) : "—"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Avatar cache */}
+      <div className="rounded-xl p-3" style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}>
+        <div className="mb-1.5 flex items-center gap-2 text-[0.875rem] font-semibold">
+          <Database className="h-4 w-4" style={{ color: "var(--accent)" }} />
+          {t("admin.data.avatars")}
+        </div>
+        <p className="text-[0.8125rem]" style={{ color: "var(--muted)" }}>
+          {t("admin.data.avatarsTotal", { count: formatNumber(avatar.total), size: formatBytes(avatar.bytes) })}
+        </p>
+        {avatar.bySource.length > 0 && (
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {avatar.bySource.map((s) => (
+              <span
+                key={s.source}
+                className="rounded-full px-2 py-0.5 text-[0.6875rem]"
+                style={{ background: "var(--chat-bg)", border: "1px solid var(--border)", color: "var(--muted)" }}
+                dir="ltr"
+              >
+                {s.source}: {formatNumber(s.count)}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Server configuration */}
+      <div className="rounded-xl p-3" style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}>
+        <div className="mb-2 flex items-center gap-2 text-[0.875rem] font-semibold">
+          <ShieldCheck className="h-4 w-4" style={{ color: "var(--accent)" }} />
+          {t("admin.data.config")}
+        </div>
+        <ul className="flex flex-col gap-1.5">
+          {config.map((c) => (
+            <li key={c.key} className="flex items-center justify-between text-[0.8125rem]">
+              <span>{t(c.key as MessageKey)}</span>
+              <span
+                className="rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold"
+                style={c.on ? { background: "#dcfce7", color: "#15803d" } : { background: "var(--chat-bg)", color: "var(--muted)", border: "1px solid var(--border)" }}
+              >
+                {t(c.on ? "admin.data.on" : "admin.data.off")}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </div>
+
+      {/* Per-account records (drill-down) */}
+      <div className="rounded-xl p-3" style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}>
+        <div className="mb-1 flex items-center gap-2 text-[0.875rem] font-semibold">
+          <Users className="h-4 w-4" style={{ color: "var(--accent)" }} />
+          {t("admin.data.accounts")}
+        </div>
+        <p className="mb-2 text-[0.75rem]" style={{ color: "var(--muted)" }}>{t("admin.data.accountsIntro")}</p>
+        {recErr && (
+          <div className="mb-2 rounded-lg px-3 py-2 text-sm" style={{ background: "#fee2e2", color: "#b91c1c" }}>{recErr}</div>
+        )}
+        <ul className="flex flex-col gap-2">
+          {accounts.map((a) => {
+            const open = openId === a.id;
+            return (
+              <li key={a.id} className="overflow-hidden rounded-lg" style={{ border: "1px solid var(--border)", background: "var(--chat-bg)" }}>
+                <button
+                  onClick={() => toggle(a.id)}
+                  className="flex w-full items-center gap-2 px-3 py-2.5 text-start"
+                >
+                  <span className="min-w-0 flex-1 truncate text-[0.8125rem] font-medium" dir="ltr">{a.email}</span>
+                  <span className="shrink-0 text-[0.6875rem]" style={{ color: "var(--muted)" }}>{when(a.createdAt)}</span>
+                  {busyId === a.id ? (
+                    <Loader2 className="h-4 w-4 shrink-0 animate-spin" style={{ color: "var(--muted)" }} />
+                  ) : (
+                    <ChevronDown
+                      className="h-4 w-4 shrink-0 transition-transform"
+                      style={{ color: "var(--muted)", transform: open ? "rotate(180deg)" : undefined }}
+                    />
+                  )}
+                </button>
+                {open && records[a.id] && (
+                  <div style={{ borderTop: "1px solid var(--border)" }}>
+                    <AccountDataView data={records[a.id]} />
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      </div>
     </div>
   );
 }

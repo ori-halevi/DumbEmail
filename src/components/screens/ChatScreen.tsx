@@ -25,6 +25,7 @@ import {
   ShieldCheck,
   Copy,
   Check,
+  CheckCheck,
   EyeOff,
   Eye,
   UserPlus,
@@ -269,6 +270,11 @@ export function ChatScreen({
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+  // Jump-to-message: when we arrive from a mailbox-search hit (…?m=<id>), this
+  // holds the target message id until the thread has rendered it, and suppresses
+  // the open-time scroll-to-bottom so we land ON the match instead of the latest.
+  const jumpTargetRef = useRef<string | null>(null);
+  const suppressAutoScrollRef = useRef(false);
   // Fit the chat to the space above the keyboard so opening it doesn't pan the
   // view (background + bubbles) off-screen — see the hook for the why.
   const screenRef = useRef<HTMLDivElement>(null);
@@ -299,8 +305,46 @@ export function ChatScreen({
   useScreenBack();
 
   function scrollToBottom(behavior: ScrollBehavior = "auto") {
+    // While a search jump is pending, the open-time auto-scrolls would yank the
+    // view to the latest message and bury the match — hold them until we've landed.
+    if (suppressAutoScrollRef.current) return;
     requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ behavior, block: "end" }));
   }
+
+  // Read the search-jump target once on mount and arm the scroll suppression. A
+  // safety timer releases it if the target never materializes (e.g. it lives in an
+  // older, not-yet-loaded slice of history), so normal autoscroll isn't stuck off.
+  useEffect(() => {
+    const mid = new URLSearchParams(window.location.search).get("m");
+    if (!mid) return;
+    jumpTargetRef.current = mid;
+    suppressAutoScrollRef.current = true;
+    // Strip the param so a refresh / Back doesn't re-trigger the jump.
+    window.history.replaceState(null, "", window.location.pathname);
+    const giveUp = setTimeout(() => {
+      jumpTargetRef.current = null;
+      suppressAutoScrollRef.current = false;
+    }, 4000);
+    return () => clearTimeout(giveUp);
+  }, []);
+
+  // Once the thread has rendered the target message, scroll to it and flash it.
+  useEffect(() => {
+    const mid = jumpTargetRef.current;
+    if (!mid || loading) return;
+    if (!messages.some((m) => m.id === mid)) return; // not in the loaded window yet
+    jumpTargetRef.current = null;
+    requestAnimationFrame(() => {
+      const el = scrollRef.current?.querySelector(`[data-mid="${CSS.escape(mid)}"]`);
+      el?.scrollIntoView({ behavior: "smooth", block: "center" });
+      el?.classList.add("search-flash");
+      setTimeout(() => el?.classList.remove("search-flash"), 1600);
+    });
+    // Re-enable autoscroll shortly after, once the open-time scroll calls have run.
+    setTimeout(() => {
+      suppressAutoScrollRef.current = false;
+    }, 1200);
+  }, [loading, messages]);
 
   function isNearBottom(): boolean {
     const el = scrollRef.current;
@@ -317,7 +361,7 @@ export function ChatScreen({
       for (const m of incoming) map.set(m.id, m);
       // Honor just-deleted ids — a poll mid-delete must not re-add them.
       for (const id of deletedIdsRef.current) map.delete(id);
-      return [...map.values()].sort((a, b) => a.date - b.date || a.id.localeCompare(b.id));
+      return [...map.values()].sort((a, b) => a.orderAt - b.orderAt || a.id.localeCompare(b.id));
     });
   }
 
@@ -341,6 +385,7 @@ export function ChatScreen({
       cc: [],
       subject: thread?.subject ?? null,
       date: Date.now(),
+      orderAt: Date.now(), // sent now → orders at the bottom (newest) like a real arrival
       snippet: bodyText.slice(0, 100),
       attachments: [],
       bodyText,
@@ -369,7 +414,7 @@ export function ChatScreen({
       const map = new Map<string, MessageDTO>();
       for (const m of prev) if (m.id !== tempId) map.set(m.id, m);
       map.set(message.id, message);
-      return [...map.values()].sort((a, b) => a.date - b.date || a.id.localeCompare(b.id));
+      return [...map.values()].sort((a, b) => a.orderAt - b.orderAt || a.id.localeCompare(b.id));
     });
   }
 
@@ -1182,6 +1227,22 @@ export function ChatScreen({
     }
   }
 
+  // Reply to a sender's read-receipt request with our OWN MDN — only ever on this
+  // deliberate tap (the pref gates whether the affordance even shows). Optimistic:
+  // hide the affordance immediately; revert + surface on failure.
+  async function sendReceipt(m: MessageDTO) {
+    const tid = threadId;
+    mergeIn([{ ...m, receiptSent: true }]);
+    try {
+      await api.sendReceipt(m.id);
+      setSyncNote(t("chat.receiptSentNote"));
+    } catch (e) {
+      if (threadIdRef.current !== tid) return;
+      mergeIn([{ ...m, receiptSent: false }]);
+      setError(e instanceof Error ? e.message : t("chat.receiptFailed"));
+    }
+  }
+
   const participants = thread?.participants ?? [];
   // Silent members of this conversation (🟡 local layer): people auto-Bcc'd on
   // every message you send here. They never enter `participants` (the visible
@@ -1956,6 +2017,13 @@ export function ChatScreen({
                     onReply={() => setReplyTo(m)}
                     onToggleFlag={() => toggleFlag(m)}
                     onRsvp={(status) => respondRsvp(m, status)}
+                    askReceipt={
+                      prefs.sendReceipts === "ask" &&
+                      m.direction === "in" &&
+                      !!m.receiptRequestedByThem &&
+                      !m.receiptSent
+                    }
+                    onSendReceipt={() => sendReceipt(m)}
                     reactions={reactionsByParent.get(m.id)}
                     onReact={(emoji) => react(m, emoji)}
                     onRetry={() => retrySend(m.id)}
@@ -3570,6 +3638,8 @@ function Bubble({
   onReply,
   onToggleFlag,
   onRsvp,
+  askReceipt,
+  onSendReceipt,
   reactions,
   onReact,
   onRetry,
@@ -3601,6 +3671,10 @@ function Bubble({
   onReply: () => void;
   onToggleFlag: () => void;
   onRsvp: (status: "accepted" | "declined" | "tentative") => void;
+  // This incoming message asked us for a read receipt and the user opted into
+  // "ask" mode → offer a one-tap "confirm read" affordance (sends our own MDN).
+  askReceipt?: boolean;
+  onSendReceipt?: () => void;
   reactions?: { emoji: string; count: number; mine: boolean }[];
   onReact: (emoji: string) => void;
   onRetry: () => void;
@@ -3637,6 +3711,8 @@ function Bubble({
   const linkUrl = message.bodyHtml ? null : firstUrl(text);
 
   const [reactOpen, setReactOpen] = useState(false);
+  // Expand a bounced message's parsed failure reason on tap (no hover on touch).
+  const [bounceOpen, setBounceOpen] = useState(false);
   // Float the emoji picker via a portal + viewport clamp so it never hides off
   // the screen edges (it used to be an absolute child of the clipping scroll area).
   const { anchorRef, floatingRef, coords, mounted } = useFloating<HTMLButtonElement>(
@@ -3958,6 +4034,25 @@ function Bubble({
           </div>
         )}
 
+        {/* The sender asked for a read receipt and the user opted into "ask" mode:
+            a one-tap confirm. Sending an MDN reveals that you read it, so it's
+            never automatic — this button IS the consent. */}
+        {askReceipt && (
+          <div className="mt-1">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onSendReceipt?.();
+              }}
+              className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[0.7rem] font-medium"
+              style={{ border: "1px solid var(--border)", color: "var(--accent)" }}
+            >
+              <Check className="h-3.5 w-3.5" /> {t("chat.confirmRead")}
+            </button>
+          </div>
+        )}
+
         <div className="mt-0.5 flex items-center justify-end gap-1.5">
           {!pending && !selectionMode && (
             <button
@@ -4103,9 +4198,51 @@ function Bubble({
             >
               <AlertCircle className="h-3 w-3" /> {t("chat.retry")}
             </button>
+          ) : out && message.bounced ? (
+            // A bounce (DSN) said this never reached its recipient — an honest,
+            // server-confirmed failure (not the optimistic "failed" retry state).
+            // Tap to reveal the parsed reason (e.g. "user unknown"), when we have it.
+            <button
+              type="button"
+              onClick={
+                message.bounceReason
+                  ? (e) => {
+                      e.stopPropagation();
+                      setBounceOpen((v) => !v);
+                    }
+                  : undefined
+              }
+              className="flex items-start gap-0.5 text-start text-[0.625rem] font-semibold"
+              style={{ color: "#dc2626" }}
+              title={message.bounceReason || t("chat.notDeliveredTitle")}
+              aria-label={message.bounceReason || t("chat.notDelivered")}
+            >
+              <AlertCircle className="mt-[1px] h-3 w-3 shrink-0" />
+              <span className={bounceOpen ? "" : "max-w-[160px] truncate"}>
+                {message.bounceReason && bounceOpen
+                  ? message.bounceReason
+                  : t("chat.notDelivered")}
+              </span>
+            </button>
           ) : (
-            <span className="text-[0.625rem]" style={{ color: "var(--muted)" }}>
+            <span className="flex items-center gap-1 text-[0.625rem]" style={{ color: "var(--muted)" }}>
               {formatTime(message.date)}
+              {/* Read receipts (MDN): a settled outgoing message shows a single ✓
+                  ("sent"); once the recipient's client confirms it, a blue ✓✓
+                  ("read", with the time). Incoming bubbles carry no tick. */}
+              {out &&
+                (message.readReceiptAt ? (
+                  <CheckCheck
+                    className="h-3.5 w-3.5"
+                    style={{ color: "var(--accent)" }}
+                    aria-label={t("chat.readAt", { time: formatTime(message.readReceiptAt) })}
+                  />
+                ) : (
+                  <Check
+                    className="h-3.5 w-3.5"
+                    aria-label={t("chat.sent")}
+                  />
+                ))}
             </span>
           )}
         </div>

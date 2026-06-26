@@ -10,6 +10,12 @@ export type WallpaperKey =
   | "classic"
   | "none"
   | "glow"
+  | "aurora"
+  | "sunset"
+  | "ocean"
+  | "mesh"
+  | "confetti"
+  | "zigzag"
   | "grid"
   | "diagonal"
   | "bubbles";
@@ -21,14 +27,21 @@ export type WallpaperMeta = {
   // i18n label key: `wallpaper.<key>` (see dictionaries).
 };
 
-// Order shown in the picker — the default (glow) first, then classic / plain.
+// Order shown in the picker — the colourful washes first (they read best in the
+// scrolling preview gallery), then the subtle textures, then plain.
 export const WALLPAPERS: WallpaperMeta[] = [
   { key: "glow" },
+  { key: "aurora" },
+  { key: "sunset" },
+  { key: "ocean" },
+  { key: "mesh" },
   { key: "classic" },
-  { key: "none" },
+  { key: "confetti" },
+  { key: "zigzag" },
   { key: "grid" },
   { key: "diagonal" },
   { key: "bubbles" },
+  { key: "none" },
 ];
 
 export function isWallpaperKey(v: unknown): v is WallpaperKey {

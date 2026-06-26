@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getSessionAccount } from "@/lib/auth/session";
-import { isAdminEmail } from "@/lib/auth/admin";
+import { isActiveAdmin } from "@/lib/auth/admin";
 import {
   clearAccountCache,
   getAccountById,
@@ -22,7 +22,7 @@ const schema = z.discriminatedUnion("action", [
 export async function POST(req: Request) {
   const account = await getSessionAccount();
   if (!account) return NextResponse.json({ error: "לא מחובר" }, { status: 401 });
-  if (!isAdminEmail(account.email))
+  if (!isActiveAdmin(account))
     return NextResponse.json({ error: "אין הרשאה" }, { status: 403 });
 
   const parsed = schema.safeParse(await req.json().catch(() => null));

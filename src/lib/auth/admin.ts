@@ -17,6 +17,24 @@ export function isAdminEmail(email: string | null | undefined): boolean {
 }
 
 /**
+ * Admin authorization gate: an admin EMAIL whose account is also currently usable
+ * (active/error — see isAccountUsable). Being in ADMIN_EMAILS is necessary but not
+ * sufficient: a SUSPENDED admin loses admin powers, otherwise suspension would be
+ * meaningless among admins (a suspended admin could simply suspend whoever
+ * suspended them, and the env-derived email grant could never be revoked). The
+ * self-suspend guard in the [id] route still prevents an admin from locking
+ * *themselves* out. Use this — never bare isAdminEmail — to GATE admin actions;
+ * isAdminEmail stays for non-authorization checks (e.g. bootstrap auto-approval on
+ * first login, where the account has no settled status yet).
+ */
+export function isActiveAdmin(
+  account: { email?: string | null; status?: string | null } | null | undefined,
+): boolean {
+  if (!account?.email || !account.status) return false;
+  return isAdminEmail(account.email) && isAccountUsable(account.status);
+}
+
+/**
  * Did the operator configure ANY admin email? When approval is required but this
  * is false, nobody could ever approve anyone (and /admin is unreachable) — a
  * fresh deploy that forgot ADMIN_EMAILS would be permanently bricked. The login

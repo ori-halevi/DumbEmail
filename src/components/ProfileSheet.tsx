@@ -6,6 +6,7 @@ import { Settings, ShieldCheck, Star, LogOut, Plus, Globe, Check } from "lucide-
 import { Avatar } from "@/components/Avatar";
 import { AccountRow } from "@/components/AccountRow";
 import { BottomSheet, SheetRow } from "@/components/ui/BottomSheet";
+import { Flag } from "@/components/ui/Flag";
 import { LogoutDialog } from "@/components/LogoutDialog";
 import { usePrefs } from "@/components/prefs/PrefsProvider";
 import { api } from "@/lib/client/api";
@@ -15,6 +16,13 @@ import type { LangPref } from "@/lib/prefs/prefs";
 import { avatarColor, displayNameFor } from "@/lib/utils";
 
 const LANGS: LangPref[] = ["system", "he", "en"];
+
+// A leading flag per language (null → globe for "system").
+const LANG_FLAG: Record<LangPref, "il" | "us" | null> = {
+  system: null,
+  he: "il",
+  en: "us",
+};
 
 // The profile menu — opened by tapping the avatar in the header. A WhatsApp-style
 // account card on top, then the multi-account switcher (all logged-in accounts +
@@ -157,7 +165,13 @@ export function ProfileSheet({
       <ul className="py-1">
         <li>
           <SheetRow
-            icon={<Globe className="h-5 w-5" />}
+            icon={
+              LANG_FLAG[prefs.lang] ? (
+                <Flag code={LANG_FLAG[prefs.lang]!} className="h-[18px] w-6" />
+              ) : (
+                <Globe className="h-5 w-5" />
+              )
+            }
             label={t("settings.language")}
             sub={t(`lang.${prefs.lang}`)}
             onClick={() => setLangOpen(true)}
@@ -218,23 +232,34 @@ export function ProfileSheet({
     </BottomSheet>
     {langOpen && (
       <BottomSheet onClose={() => setLangOpen(false)} title={t("settings.language")}>
-        <ul>
-          {LANGS.map((l) => (
-            <li key={l}>
-              <SheetRow
-                label={t(`lang.${l}`)}
-                trailing={
-                  prefs.lang === l ? (
-                    <Check className="h-5 w-5" style={{ color: "var(--accent)" }} />
-                  ) : undefined
-                }
-                onClick={() => {
-                  setLang(l);
-                  setLangOpen(false);
-                }}
-              />
-            </li>
-          ))}
+        <ul className="mx-3 mb-2 overflow-hidden rounded-2xl" style={{ background: "var(--chat-bg)" }}>
+          {LANGS.map((l, i) => {
+            const selected = prefs.lang === l;
+            const flag = LANG_FLAG[l];
+            return (
+              <li key={l} style={i > 0 ? { borderTop: "1px solid var(--border)" } : undefined}>
+                <SheetRow
+                  icon={
+                    flag ? (
+                      <Flag code={flag} className="h-[18px] w-6" />
+                    ) : (
+                      <Globe className="h-5 w-5" style={{ color: "var(--muted)" }} />
+                    )
+                  }
+                  label={t(`lang.${l}`)}
+                  trailing={
+                    selected ? (
+                      <Check className="h-5 w-5" style={{ color: "var(--accent)" }} />
+                    ) : undefined
+                  }
+                  onClick={() => {
+                    setLang(l);
+                    setLangOpen(false);
+                  }}
+                />
+              </li>
+            );
+          })}
         </ul>
       </BottomSheet>
     )}
