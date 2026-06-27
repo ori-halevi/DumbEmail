@@ -8,12 +8,18 @@ build
 data
 
 # Secrets & local env — provided at runtime via env_file, never copied in.
-.env
-.env*.local
+# Match ALL env files (.env, .env.production, .env.example, …) so no secret can
+# ever be baked into an image layer, regardless of which one sits in the context.
+.env*
+
+# Host-only deploy/run scripts (Windows) — never belong in a Linux image.
+*.ps1
+*.bat
 
 # VCS / editor / OS noise
 .git
 .gitignore
+.gitattributes
 .vscode
 .idea
 .DS_Store

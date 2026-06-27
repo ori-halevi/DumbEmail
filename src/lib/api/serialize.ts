@@ -12,7 +12,7 @@ import { htmlReferencesCid, htmlToText, sanitizeEmailHtml } from "../mail/html";
 import { previewQuote, splitQuotedHtml, splitQuotedText } from "../mail/quote";
 import type { QuotePreview } from "../mail/quote";
 import { extractOtp, extractReceiptTotal, extractTracking, isVerified } from "../mail/inspect";
-import type { AccountStatsRow, AdminOverview, AvatarMeta } from "../db/queries";
+import type { AccountStatsRow, AdminOverview } from "../db/queries";
 import { getUnreadCount } from "../db/queries";
 import { isAccountUsable } from "../auth/admin";
 import type {
@@ -88,17 +88,12 @@ export function adminAccountDTO(a: AccountStatsRow): AdminAccountDTO {
     status: a.status,
     createdAt: a.created_at,
     lastSyncAt: a.last_sync_at,
-    messages: a.messages,
-    contacts: a.contacts,
-    attachments: a.attachments,
-    attachmentBytes: a.attachment_bytes,
   };
 }
 
 export function accountDataDTO(
   a: AccountRow,
   prefs: Record<string, unknown>,
-  avatar: AvatarMeta | undefined,
   passwordStored: boolean,
 ): AccountDataDTO {
   return {
@@ -109,17 +104,12 @@ export function accountDataDTO(
     authType: a.auth_type,
     createdAt: a.created_at,
     lastSyncAt: a.last_sync_at,
+    startedAt: a.started_at,
     imapHost: a.imap_host,
     imapPort: a.imap_port,
     passwordStored,
+    passwordEnc: a.app_password_enc ?? null,
     prefs,
-    avatar: {
-      cached: !!avatar,
-      source: avatar?.source ?? null,
-      contentType: avatar?.content_type ?? null,
-      bytes: avatar?.bytes ?? 0,
-      fetchedAt: avatar?.fetched_at ?? null,
-    },
   };
 }
 
@@ -129,10 +119,8 @@ export function adminOverviewDTO(o: AdminOverview): AdminOverviewDTO {
     active: o.active,
     pending: o.pending,
     suspended: o.suspended,
-    messages: o.messages,
-    contacts: o.contacts,
-    attachments: o.attachments,
-    attachmentBytes: o.attachmentBytes,
+    avatarCount: o.avatarCount,
+    avatarBytes: o.avatarBytes,
     dbBytes: o.dbBytes,
   };
 }

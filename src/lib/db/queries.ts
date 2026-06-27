@@ -1,6 +1,8 @@
 // Data-access layer over the SQLite cache. All reads/writes go through here.
 import crypto from "node:crypto";
+import { statSync } from "node:fs";
 import { db } from "./index";
+import { env } from "../env";
 import type {
   AccountRow,
   AttachmentRow,
@@ -168,32 +170,6 @@ export function deleteAvatarFor(email: string): void {
   db.prepare(`DELETE FROM avatar_cache WHERE email = ?`).run(normalizeEmail(email));
 }
 
-/** Metadata (no blob) of a single cached avatar — for the data-transparency view,
- *  where we show the user/admin WHAT is cached without shipping the image bytes. */
-export interface AvatarMeta {
-  source: string;
-  content_type: string | null;
-  bytes: number;
-  fetched_at: number;
-}
-export function getAvatarMeta(email: string): AvatarMeta | undefined {
-  const row = db
-    .prepare(
-      `SELECT source, content_type, fetched_at, LENGTH(data) AS bytes
-         FROM avatar_cache WHERE email = ?`,
-    )
-    .get(normalizeEmail(email)) as
-    | { source: string; content_type: string | null; fetched_at: number; bytes: number | null }
-    | undefined;
-  if (!row) return undefined;
-  return {
-    source: row.source,
-    content_type: row.content_type,
-    bytes: row.bytes ?? 0,
-    fetched_at: row.fetched_at,
-  };
-}
-
 /** Read the account's stored UI preferences (language/theme/…), or {} if none. */
 export function getAccountPrefs(id: string): Record<string, unknown> {
   const row = db.prepare(`SELECT prefs_json FROM accounts WHERE id = ?`).get(id) as
@@ -283,13 +259,23 @@ export function getFreshAvatar(email: string): AvatarCacheRow | undefined {
   return Date.now() - row.fetched_at > ttl ? undefined : row;
 }
 
-/** Store a resolved photo, or a negative (`source='none'`, data null). */
+/** Store a resolved DOMAIN logo, or a negative (`source='none'`, data null).
+ *
+ *  PRIVACY INVARIANT: the server cache holds ONLY public, domain-keyed assets —
+ *  never a personal address. The key MUST be an `@domain` (the avatar route keys
+ *  domain logos as `@${domain}` and resolves personal photos ephemerally without
+ *  ever calling this). We assert rather than trust the caller, so no future code
+ *  path can quietly land a contact's address on the server disk. */
 export function putAvatar(
-  email: string,
+  key: string,
   source: string,
   contentType: string | null,
   data: Buffer | null,
 ): void {
+  const email = normalizeEmail(key);
+  if (!email.startsWith("@")) {
+    throw new Error(`putAvatar refuses a non-domain key (privacy invariant): ${email}`);
+  }
   db.prepare(
     `INSERT INTO avatar_cache (email, source, content_type, data, fetched_at)
        VALUES (?, ?, ?, ?, ?)
@@ -298,7 +284,7 @@ export function putAvatar(
        content_type = excluded.content_type,
        data = excluded.data,
        fetched_at = excluded.fetched_at`,
-  ).run(normalizeEmail(email), source, contentType, data, Date.now());
+  ).run(email, source, contentType, data, Date.now());
 }
 
 /** Every IMAP UID we already hold for a mailbox — to skip re-importing on a
@@ -1336,32 +1322,27 @@ export interface AdminOverview {
   active: number;
   pending: number;
   suspended: number;
-  messages: number;
-  contacts: number;
-  attachments: number;
-  attachmentBytes: number;
+  // Real, live server-side facts (the server holds no mail — so no mail counts).
+  avatarCount: number; // public domain logos cached
+  avatarBytes: number;
   dbBytes: number;
 }
 
-/** System-wide counters for the admin Overview tab. */
+/** System-wide counters for the admin Overview tab. All real & live: the server
+ *  holds no mail, so there are deliberately no message/contact/attachment counts
+ *  (they would always be 0). */
 export function getAdminOverview(): AdminOverview {
   const one = (sql: string): number =>
     ((db.prepare(sql).get() as { n: number } | undefined)?.n ?? 0);
   const page = db.prepare(`PRAGMA page_count`).get() as { page_count: number };
   const size = db.prepare(`PRAGMA page_size`).get() as { page_size: number };
-  // Mail counts are 0 on the server (no mail tables on disk) — and that's the
-  // truth worth showing: the server holds no mail. Guarded so the query doesn't
-  // throw "no such table".
-  const hasMail = tableExists("messages");
   return {
     totalUsers: one(`SELECT COUNT(*) n FROM accounts`),
     active: one(`SELECT COUNT(*) n FROM accounts WHERE status = 'active'`),
     pending: one(`SELECT COUNT(*) n FROM accounts WHERE status = 'pending'`),
     suspended: one(`SELECT COUNT(*) n FROM accounts WHERE status = 'suspended'`),
-    messages: hasMail ? one(`SELECT COUNT(*) n FROM messages`) : 0,
-    contacts: hasMail ? one(`SELECT COUNT(*) n FROM contacts`) : 0,
-    attachments: hasMail ? one(`SELECT COUNT(*) n FROM attachments`) : 0,
-    attachmentBytes: hasMail ? one(`SELECT COALESCE(SUM(size), 0) n FROM attachments`) : 0,
+    avatarCount: one(`SELECT COUNT(*) n FROM avatar_cache`),
+    avatarBytes: one(`SELECT COALESCE(SUM(LENGTH(data)), 0) n FROM avatar_cache`),
     dbBytes: (page?.page_count ?? 0) * (size?.page_size ?? 0),
   };
 }
@@ -1373,31 +1354,14 @@ export interface AccountStatsRow {
   status: string;
   created_at: number;
   last_sync_at: number | null;
-  messages: number;
-  contacts: number;
-  attachments: number;
-  attachment_bytes: number;
 }
 
+/** Per-account rows for the admin Users/Activity tabs. Just the durable account
+ *  facts — there is no mail on the server, so no per-account mail counts. */
 export function listAccountStats(): AccountStatsRow[] {
-  // No mail tables on the server disk → per-account mail counts are all 0.
-  if (!tableExists("messages")) {
-    return db
-      .prepare(
-        `SELECT a.id, a.email, a.status, a.created_at, a.last_sync_at,
-                0 AS messages, 0 AS contacts, 0 AS attachments, 0 AS attachment_bytes
-           FROM accounts a
-          ORDER BY a.created_at DESC`,
-      )
-      .all() as AccountStatsRow[];
-  }
   return db
     .prepare(
-      `SELECT a.id, a.email, a.status, a.created_at, a.last_sync_at,
-              (SELECT COUNT(*)            FROM messages    m  WHERE m.account_id  = a.id) AS messages,
-              (SELECT COUNT(*)            FROM contacts    c  WHERE c.account_id  = a.id) AS contacts,
-              (SELECT COUNT(*)            FROM attachments at WHERE at.account_id = a.id) AS attachments,
-              (SELECT COALESCE(SUM(size),0) FROM attachments at WHERE at.account_id = a.id) AS attachment_bytes
+      `SELECT a.id, a.email, a.status, a.created_at, a.last_sync_at
          FROM accounts a
         ORDER BY a.created_at DESC`,
     )
@@ -1465,8 +1429,10 @@ export function markAccountStarted(id: string, now: number = Date.now()): void {
 
 /** Bytes the server physically holds for ONE account AT REST — the honest "how
  *  little we keep" number shown on the clean start screen. In zero-state the mail
- *  lives in the browser, so this is just the durable account row (login + synced
- *  prefs) plus the one public avatar row that is personally the user's own. */
+ *  lives in the browser, so this is JUST the durable account row (login + synced
+ *  prefs). No avatar is counted: the server stores no personal photo (contact
+ *  photos live only in the browser; the server's avatar_cache holds public domain
+ *  logos that belong to no single account). */
 export function getAccountFootprint(account: AccountRow): number {
   // Approximate the durable account row by the byte length of the values we store
   // (the encrypted password placeholder, host/port, name, prefs JSON, timestamps).
@@ -1488,8 +1454,7 @@ export function getAccountFootprint(account: AccountRow): number {
       }),
       "utf8",
     );
-  const avatar = getAvatarMeta(account.email)?.bytes ?? 0;
-  return durable + avatar;
+  return durable;
 }
 
 /** Permanently delete every suspended account (and its data). Returns the count. */
@@ -1509,16 +1474,24 @@ export interface TableInfo {
   name: string;
   rows: number;
   bytes: number; // on-disk size via dbstat, or 0 when the vtab isn't available
+  columns: number; // number of columns (schema shape)
   durable: boolean; // true for the two tables the server persists at rest
 }
 
 export interface ServerInventory {
   tables: TableInfo[];
-  avatar: { total: number; bytes: number; bySource: { source: string; count: number }[] };
+  avatar: {
+    total: number;
+    bytes: number;
+    bySource: { source: string; count: number }[];
+    newest: number | null; // most recent fetched_at (cache freshness)
+    oldest: number | null;
+  };
   db: {
     pageCount: number;
     pageSize: number;
     bytes: number;
+    walBytes: number; // size of the -wal file on disk right now (live)
     freePages: number;
     journalMode: string;
   };
@@ -1562,11 +1535,15 @@ export function getServerInventory(): ServerInventory {
       (db.prepare(`SELECT COUNT(*) AS n FROM "${name}"`).get() as { n: number } | undefined)?.n ??
       0,
     bytes: sizes[name] ?? 0,
+    columns: (db.prepare(`PRAGMA table_info("${name}")`).all() as unknown[]).length,
     durable: DURABLE_TABLE_NAMES.has(name),
   }));
 
   const one = (sql: string): number =>
     (db.prepare(sql).get() as { n: number } | undefined)?.n ?? 0;
+  const span = db
+    .prepare(`SELECT MAX(fetched_at) AS newest, MIN(fetched_at) AS oldest FROM avatar_cache`)
+    .get() as { newest: number | null; oldest: number | null };
   const avatar = {
     total: one(`SELECT COUNT(*) AS n FROM avatar_cache`),
     bytes: one(`SELECT COALESCE(SUM(LENGTH(data)), 0) AS n FROM avatar_cache`),
@@ -1575,6 +1552,8 @@ export function getServerInventory(): ServerInventory {
         `SELECT source, COUNT(*) AS count FROM avatar_cache GROUP BY source ORDER BY count DESC`,
       )
       .all() as { source: string; count: number }[],
+    newest: span?.newest ?? null,
+    oldest: span?.oldest ?? null,
   };
 
   const pageCount = (db.prepare(`PRAGMA page_count`).get() as { page_count: number }).page_count ?? 0;
@@ -1583,10 +1562,17 @@ export function getServerInventory(): ServerInventory {
     (db.prepare(`PRAGMA freelist_count`).get() as { freelist_count: number }).freelist_count ?? 0;
   const journalMode =
     (db.prepare(`PRAGMA journal_mode`).get() as { journal_mode: string }).journal_mode ?? "";
+  // Live size of the write-ahead log file on disk (grows between checkpoints).
+  let walBytes = 0;
+  try {
+    walBytes = statSync(`${env.databasePath}-wal`).size;
+  } catch {
+    /* no -wal file (not in WAL mode, or freshly checkpointed) */
+  }
 
   return {
     tables,
     avatar,
-    db: { pageCount, pageSize, bytes: pageCount * pageSize, freePages, journalMode },
+    db: { pageCount, pageSize, bytes: pageCount * pageSize, walBytes, freePages, journalMode },
   };
 }

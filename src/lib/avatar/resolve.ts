@@ -1,10 +1,17 @@
 // Resolve a real photo for an email address, server-side, from sources that need
 // nothing installed on the other person's side — the whole point of the product.
 // Chain (first hit wins): Gravatar → Libravatar → BIMI → Brandfetch → favicon.
-// The two personal, address-keyed sources go first so we never stamp a domain-wide
-// brand logo onto an individual who happens to share a corporate domain. Brand /
-// no-reply senders have no personal avatar, so the domain sources (BIMI's
-// authenticated logo, then Brandfetch, then the site favicon) win where they should.
+//
+// The chain is split into TWO PHASES along the privacy boundary, because the two
+// halves are cached in different places (see the avatar route):
+//   • PERSONAL (resolvePersonalAvatar): Gravatar → Libravatar. Keyed by the full
+//     address, so it's private to one person — NEVER stored on the server; the
+//     browser (OPFS) is its only cache. Tried first so we never stamp a domain
+//     brand logo onto an individual who happens to share a corporate domain.
+//   • DOMAIN (resolveDomainAvatar): BIMI → Brandfetch → favicon. A public brand
+//     asset keyed by `@domain`, identical for everyone — the one thing the server
+//     may cache (deduped instance-wide). Skipped for shared webmail hosts, where
+//     a host logo (Gmail's "G") must never brand a person.
 //
 // All fetching is server-side: the user's browser never contacts Gravatar/the
 // sender's domain, so this leaks no "email opened" signal and no recipient IP —
@@ -267,39 +274,50 @@ const FREEMAIL = new Set<string>([
   "qq.com", "163.com", "126.com", "naver.com",
 ]);
 
-/**
- * Best photo for an address. Returns the resolved avatar (or null) plus a
- * `transient` flag: when true, a source failed temporarily (429/quota, 5xx,
- * network) so the caller should NOT persist a long-lived negative — it should
- * retry soon. The caller caches a definitive result so we probe the network at
- * most once per address per TTL window.
- */
-export async function resolveAvatar(email: string): Promise<ResolveOutcome> {
-  const ctx: ResolveCtx = { transient: false };
-  const avatar = await resolve(email, ctx);
-  return { avatar, transient: ctx.transient };
+/** The domain part of an address (lowercased), or "" if it has none. */
+export function avatarDomain(email: string): string {
+  const addr = email.trim().toLowerCase();
+  const at = addr.lastIndexOf("@");
+  return at >= 0 ? addr.slice(at + 1) : "";
 }
 
-async function resolve(email: string, ctx: ResolveCtx): Promise<ResolvedAvatar | null> {
+/** True when a domain can carry a meaningful brand logo (has a dot, isn't a
+ *  shared webmail host). When false there is NO domain fallback — a personal
+ *  miss is the final answer (and stays purely client-cached). */
+export function hasDomainAvatar(domain: string): boolean {
+  return domain.includes(".") && !FREEMAIL.has(domain);
+}
+
+/**
+ * PERSONAL phase — the address-keyed sources (Gravatar → Libravatar). The result
+ * is private to one person, so the privacy split keeps it OFF the server cache:
+ * the relay resolves it ephemerally (protecting the user's IP from Gravatar) and
+ * the browser is the only place it's persisted (OPFS). `transient` true means a
+ * source failed temporarily (429/quota, 5xx, network) — don't persist a long
+ * negative, retry soon.
+ */
+export async function resolvePersonalAvatar(email: string): Promise<ResolveOutcome> {
+  const ctx: ResolveCtx = { transient: false };
   const addr = email.trim().toLowerCase();
-  if (!addr) return null;
-  const at = addr.lastIndexOf("@");
-  const domain = at >= 0 ? addr.slice(at + 1) : "";
-
-  // Personal, address-keyed sources first — safe even on shared webmail domains.
+  if (!addr) return { avatar: null, transient: false };
   const gravatar = await resolveGravatar(addr, ctx);
-  if (gravatar) return gravatar;
+  if (gravatar) return { avatar: gravatar, transient: ctx.transient };
   const libravatar = await resolveLibravatar(addr, ctx);
-  if (libravatar) return libravatar;
+  return { avatar: libravatar, transient: ctx.transient };
+}
 
-  // Domain-level identity (brand logo / favicon) only means anything when the
-  // domain *is* the sender. Skip it for shared webmail providers, where it would
-  // brand a person with their mailbox host's logo (the "G on my friends" bug).
-  if (!domain.includes(".") || FREEMAIL.has(domain)) return null;
-
+/**
+ * DOMAIN phase — the domain-keyed sources (BIMI → Brandfetch → favicon). These
+ * are PUBLIC brand assets, identical for every user of the domain, so they're the
+ * one thing the server may cache (keyed by `@domain`, deduped instance-wide). No
+ * personal address is involved. Call only when `hasDomainAvatar(domain)`.
+ */
+export async function resolveDomainAvatar(domain: string): Promise<ResolveOutcome> {
+  const ctx: ResolveCtx = { transient: false };
   const bimi = await resolveBimi(domain, ctx); // crisp authenticated vector logo
-  if (bimi) return bimi;
+  if (bimi) return { avatar: bimi, transient: ctx.transient };
   const brand = await resolveBrandfetch(domain, ctx); // high-res raster logo
-  if (brand) return brand;
-  return await resolveFavicon(domain, ctx); // last-resort site icon
+  if (brand) return { avatar: brand, transient: ctx.transient };
+  const favicon = await resolveFavicon(domain, ctx); // last-resort site icon
+  return { avatar: favicon, transient: ctx.transient };
 }

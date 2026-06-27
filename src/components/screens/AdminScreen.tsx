@@ -14,11 +14,11 @@ import {
   Clock,
   Trash2,
   UserPlus,
-  Mail,
   HardDrive,
   ShieldCheck,
   Server,
   ChevronDown,
+  Image as ImageIcon,
   type LucideIcon,
 } from "lucide-react";
 import { Header } from "@/components/Header";
@@ -30,13 +30,12 @@ import { formatNumber } from "@/lib/client/format";
 import type { AccountDataDTO, AdminAccountDTO, AdminDataInventoryDTO, AdminOverviewDTO } from "@/lib/api/dto";
 import { AccountDataView } from "@/components/AccountDataView";
 
-type TabId = "overview" | "users" | "activity" | "storage" | "data" | "maintenance";
+type TabId = "overview" | "users" | "activity" | "data" | "maintenance";
 
 const TABS: { id: TabId; labelKey: MessageKey; Icon: LucideIcon }[] = [
   { id: "overview", labelKey: "admin.tab.overview", Icon: LayoutDashboard },
   { id: "users", labelKey: "admin.tab.users", Icon: Users },
   { id: "activity", labelKey: "admin.tab.activity", Icon: Activity },
-  { id: "storage", labelKey: "admin.tab.storage", Icon: Database },
   { id: "data", labelKey: "admin.tab.data", Icon: Server },
   { id: "maintenance", labelKey: "admin.tab.maintenance", Icon: Wrench },
 ];
@@ -190,7 +189,6 @@ export function AdminScreen({ myEmail }: { myEmail: string }) {
             )}
             {tab === "users" && <UsersSection accounts={accounts} myEmail={myEmail} onChanged={load} when={when} />}
             {tab === "activity" && <ActivitySection accounts={accounts} when={when} />}
-            {tab === "storage" && <StorageSection accounts={accounts} dbBytes={overview?.dbBytes ?? 0} />}
             {tab === "data" && <DataSection inventory={inventory} accounts={accounts} when={when} />}
             {tab === "maintenance" && <MaintenanceSection accounts={accounts} onChanged={load} />}
           </>
@@ -218,9 +216,7 @@ function OverviewSection({
     { label: t("admin.ov.pending"), value: String(overview.pending), accent: overview.pending > 0 ? "#b45309" : undefined, icon: Clock },
     { label: t("admin.ov.active"), value: String(overview.active), accent: "#15803d", icon: Check },
     { label: t("admin.ov.suspended"), value: String(overview.suspended), accent: overview.suspended > 0 ? "#b91c1c" : undefined, icon: Ban },
-    { label: t("admin.ov.messages"), value: formatNumber(overview.messages), icon: Mail },
-    { label: t("admin.ov.contacts"), value: formatNumber(overview.contacts), icon: Users },
-    { label: t("admin.ov.attachments"), value: `${formatNumber(overview.attachments)} · ${formatBytes(overview.attachmentBytes)}`, icon: Database },
+    { label: t("admin.ov.avatars"), value: `${formatNumber(overview.avatarCount)} · ${formatBytes(overview.avatarBytes)}`, icon: ImageIcon },
     { label: t("admin.ov.dbSize"), value: formatBytes(overview.dbBytes), icon: HardDrive },
   ];
   return (
@@ -322,7 +318,7 @@ function UsersSection({
                     {isMe && <span className="text-xs" style={{ color: "var(--muted)" }}>{t("common.you")}</span>}
                   </div>
                   <div className="mt-0.5 text-xs" style={{ color: "var(--muted)" }}>
-                    {t("admin.meta", { created: when(a.createdAt), sync: when(a.lastSyncAt) })} · {t("common.messages", { count: a.messages })}
+                    {t("admin.meta", { created: when(a.createdAt) })}
                   </div>
                 </div>
                 <span className="shrink-0 rounded-full px-2.5 py-1 text-xs font-medium" style={{ background: color.bg, color: color.color }}>
@@ -356,14 +352,12 @@ function UsersSection({
 
 function ActivitySection({ accounts, when }: { accounts: AdminAccountDTO[]; when: (ms: number | null) => string }) {
   const { t } = usePrefs();
-  const events = useMemo(() => {
-    const list: { email: string; type: "signup" | "sync"; ts: number }[] = [];
-    for (const a of accounts) {
-      list.push({ email: a.email, type: "signup", ts: a.createdAt });
-      if (a.lastSyncAt) list.push({ email: a.email, type: "sync", ts: a.lastSyncAt });
-    }
-    return list.sort((x, y) => y.ts - x.ts);
-  }, [accounts]);
+  // Signups are the one real, durable account event on the server (last-sync is
+  // never recorded server-side in zero-state), so the timeline is who joined when.
+  const events = useMemo(
+    () => [...accounts].map((a) => ({ email: a.email, ts: a.createdAt })).sort((x, y) => y.ts - x.ts),
+    [accounts],
+  );
 
   if (events.length === 0)
     return <p className="py-10 text-center text-sm" style={{ color: "var(--muted)" }}>{t("admin.act.empty")}</p>;
@@ -373,69 +367,18 @@ function ActivitySection({ accounts, when }: { accounts: AdminAccountDTO[]; when
       <p className="text-sm" style={{ color: "var(--muted)" }}>{t("admin.act.intro")}</p>
       <ul className="flex flex-col">
         {events.map((e, i) => (
-          <li key={`${e.email}-${e.type}-${i}`} className="flex items-center gap-3 py-2.5" style={{ borderBottom: "1px solid var(--border)" }}>
+          <li key={`${e.email}-${i}`} className="flex items-center gap-3 py-2.5" style={{ borderBottom: "1px solid var(--border)" }}>
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full" style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}>
-              {e.type === "signup" ? (
-                <UserPlus className="h-4 w-4" style={{ color: "var(--accent)" }} />
-              ) : (
-                <RefreshCw className="h-4 w-4" style={{ color: "var(--muted)" }} />
-              )}
+              <UserPlus className="h-4 w-4" style={{ color: "var(--accent)" }} />
             </span>
             <div className="min-w-0 flex-1">
               <div className="truncate text-[0.875rem] font-medium" dir="ltr">{e.email}</div>
-              <div className="text-[0.75rem]" style={{ color: "var(--muted)" }}>
-                {e.type === "signup" ? t("admin.act.signup") : t("admin.act.lastSync")}
-              </div>
+              <div className="text-[0.75rem]" style={{ color: "var(--muted)" }}>{t("admin.act.signup")}</div>
             </div>
             <span className="shrink-0 text-[0.75rem]" style={{ color: "var(--muted)" }}>{when(e.ts)}</span>
           </li>
         ))}
       </ul>
-    </div>
-  );
-}
-
-// ── Storage ─────────────────────────────────────────────────────────────────
-
-function StorageSection({ accounts, dbBytes }: { accounts: AdminAccountDTO[]; dbBytes: number }) {
-  const { t } = usePrefs();
-  const sorted = useMemo(() => [...accounts].sort((a, b) => b.attachmentBytes - a.attachmentBytes || b.messages - a.messages), [accounts]);
-
-  return (
-    <div className="flex flex-col gap-3">
-      <p className="text-sm" style={{ color: "var(--muted)" }}>{t("admin.st.intro")}</p>
-      <div className="flex items-center gap-2 rounded-xl px-4 py-3" style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}>
-        <HardDrive className="h-5 w-5" style={{ color: "var(--accent)" }} />
-        <span className="flex-1 text-[0.875rem]">{t("admin.st.totalDb")}</span>
-        <span className="font-bold">{formatBytes(dbBytes)}</span>
-      </div>
-
-      {sorted.length === 0 ? (
-        <p className="py-6 text-center text-sm" style={{ color: "var(--muted)" }}>{t("admin.st.empty")}</p>
-      ) : (
-        <div className="overflow-hidden rounded-xl" style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}>
-          <table className="w-full text-[0.8125rem]">
-            <thead>
-              <tr style={{ color: "var(--muted)" }}>
-                <th className="px-3 py-2 text-start font-semibold">{t("admin.st.user")}</th>
-                <th className="px-2 py-2 text-end font-semibold">{t("admin.st.messages")}</th>
-                <th className="px-2 py-2 text-end font-semibold">{t("admin.st.attachments")}</th>
-                <th className="px-3 py-2 text-end font-semibold">{t("admin.st.size")}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {sorted.map((a) => (
-                <tr key={a.id} style={{ borderTop: "1px solid var(--border)" }}>
-                  <td className="max-w-[160px] truncate px-3 py-2" dir="ltr">{a.email}</td>
-                  <td className="px-2 py-2 text-end tabular-nums">{formatNumber(a.messages)}</td>
-                  <td className="px-2 py-2 text-end tabular-nums">{formatNumber(a.attachments)}</td>
-                  <td className="px-3 py-2 text-end tabular-nums">{formatBytes(a.attachmentBytes)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
     </div>
   );
 }
@@ -478,7 +421,16 @@ function DataSection({
   }
 
   if (!inventory) return null;
-  const { db, avatar, tables, config } = inventory;
+  const { db, avatar, tables } = inventory;
+
+  const dbStats: { label: string; value: string }[] = [
+    { label: t("admin.ov.dbSize"), value: formatBytes(db.bytes) },
+    { label: t("admin.data.walSize"), value: formatBytes(db.walBytes) },
+    { label: t("admin.data.pageSize"), value: formatBytes(db.pageSize) },
+    { label: t("admin.data.pagesUsed"), value: formatNumber(db.pageCount) },
+    { label: t("admin.data.pagesFree"), value: formatNumber(db.freePages) },
+    { label: t("admin.data.journal"), value: db.journalMode.toUpperCase() || "—" },
+  ];
 
   return (
     <div className="flex flex-col gap-3">
@@ -490,13 +442,13 @@ function DataSection({
           <HardDrive className="h-4 w-4" style={{ color: "var(--accent)" }} />
           {t("admin.data.db")}
         </div>
-        <div className="flex items-center justify-between text-[0.8125rem]">
-          <span style={{ color: "var(--muted)" }}>{t("admin.ov.dbSize")}</span>
-          <span className="font-bold tabular-nums">{formatBytes(db.bytes)}</span>
-        </div>
-        <div className="mt-1 flex items-center justify-between text-[0.75rem]" style={{ color: "var(--muted)" }}>
-          <span>{t("admin.data.pages", { used: formatNumber(db.pageCount), free: formatNumber(db.freePages) })}</span>
-          <span>{t("admin.data.journal")}: {db.journalMode.toUpperCase()}</span>
+        <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 sm:grid-cols-3">
+          {dbStats.map((s) => (
+            <div key={s.label} className="flex items-center justify-between text-[0.75rem]">
+              <span style={{ color: "var(--muted)" }}>{s.label}</span>
+              <span className="font-semibold tabular-nums">{s.value}</span>
+            </div>
+          ))}
         </div>
       </div>
 
@@ -508,6 +460,7 @@ function DataSection({
             <tr style={{ color: "var(--muted)", borderTop: "1px solid var(--border)" }}>
               <th className="px-3 py-2 text-start font-semibold">{t("admin.data.tbl.name")}</th>
               <th className="px-2 py-2 text-end font-semibold">{t("admin.data.tbl.rows")}</th>
+              <th className="px-2 py-2 text-end font-semibold">{t("admin.data.tbl.cols")}</th>
               <th className="px-3 py-2 text-end font-semibold">{t("admin.data.tbl.size")}</th>
             </tr>
           </thead>
@@ -528,6 +481,7 @@ function DataSection({
                   </span>
                 </td>
                 <td className="px-2 py-2 text-end tabular-nums">{formatNumber(tb.rows)}</td>
+                <td className="px-2 py-2 text-end tabular-nums">{tb.columns}</td>
                 <td className="px-3 py-2 text-end tabular-nums">{tb.bytes ? formatBytes(tb.bytes) : "—"}</td>
               </tr>
             ))}
@@ -544,6 +498,14 @@ function DataSection({
         <p className="text-[0.8125rem]" style={{ color: "var(--muted)" }}>
           {t("admin.data.avatarsTotal", { count: formatNumber(avatar.total), size: formatBytes(avatar.bytes) })}
         </p>
+        <p className="mt-1 text-[0.6875rem]" style={{ color: "var(--muted)" }}>
+          {t("admin.data.avatarsNote")}
+        </p>
+        {avatar.newest && (
+          <p className="mt-1 text-[0.6875rem]" style={{ color: "var(--muted)" }}>
+            {t("admin.data.avatarsFresh", { newest: when(avatar.newest), oldest: when(avatar.oldest) })}
+          </p>
+        )}
         {avatar.bySource.length > 0 && (
           <div className="mt-2 flex flex-wrap gap-1.5">
             {avatar.bySource.map((s) => (
@@ -558,27 +520,6 @@ function DataSection({
             ))}
           </div>
         )}
-      </div>
-
-      {/* Server configuration */}
-      <div className="rounded-xl p-3" style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}>
-        <div className="mb-2 flex items-center gap-2 text-[0.875rem] font-semibold">
-          <ShieldCheck className="h-4 w-4" style={{ color: "var(--accent)" }} />
-          {t("admin.data.config")}
-        </div>
-        <ul className="flex flex-col gap-1.5">
-          {config.map((c) => (
-            <li key={c.key} className="flex items-center justify-between text-[0.8125rem]">
-              <span>{t(c.key as MessageKey)}</span>
-              <span
-                className="rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold"
-                style={c.on ? { background: "#dcfce7", color: "#15803d" } : { background: "var(--chat-bg)", color: "var(--muted)", border: "1px solid var(--border)" }}
-              >
-                {t(c.on ? "admin.data.on" : "admin.data.off")}
-              </span>
-            </li>
-          ))}
-        </ul>
       </div>
 
       {/* Per-account records (drill-down) */}
@@ -632,7 +573,6 @@ function MaintenanceSection({ accounts, onChanged }: { accounts: AdminAccountDTO
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [noteErr, setNoteErr] = useState(false);
-  const [clearId, setClearId] = useState("");
 
   async function run(key: string, fn: () => Promise<unknown>, reloadAfter = false) {
     setBusy(key);
@@ -667,35 +607,6 @@ function MaintenanceSection({ accounts, onChanged }: { accounts: AdminAccountDTO
       {/* VACUUM */}
       <MaintCard title={t("admin.mt.vacuum")} hint={t("admin.mt.vacuumHint")}>
         <RunButton busy={busy === "vacuum"} onClick={() => run("vacuum", () => api.adminMaintenance({ action: "vacuum" }))} label={t("common.run")} />
-      </MaintCard>
-
-      {/* Clear a user's cache */}
-      <MaintCard title={t("admin.mt.clearCache")} hint={t("admin.mt.clearCacheHint")}>
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            value={clearId}
-            onChange={(e) => setClearId(e.target.value)}
-            className="h-9 rounded-lg px-2 text-[0.8125rem] outline-none"
-            style={{ background: "var(--chat-bg)", border: "1px solid var(--border)" }}
-            dir="ltr"
-          >
-            <option value="">{t("admin.mt.clearCachePick")}</option>
-            {accounts.map((a) => (
-              <option key={a.id} value={a.id}>{a.email}</option>
-            ))}
-          </select>
-          <RunButton
-            busy={busy === "clearCache"}
-            disabled={!clearId}
-            onClick={() => {
-              const acc = accounts.find((a) => a.id === clearId);
-              if (!acc) return;
-              if (!window.confirm(t("admin.mt.clearCacheConfirm", { email: acc.email }))) return;
-              run("clearCache", () => api.adminMaintenance({ action: "clearCache", accountId: clearId }), true);
-            }}
-            label={t("common.run")}
-          />
-        </div>
       </MaintCard>
 
       {/* Purge suspended */}

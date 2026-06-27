@@ -2,10 +2,11 @@
 
 import { useEffect, useRef, useState } from "react";
 import { avatarGradient, initials } from "@/lib/utils";
+import { getClientAvatar, putClientAvatar } from "@/lib/client/avatar-cache";
 
 // Addresses we've already learned have no photo this session — so re-mounting a
-// contact row (scrolling, tab switches) never re-probes a known miss. The server
-// also negative-caches, but this saves even the request round-trip.
+// contact row (scrolling, tab switches) never re-probes a known miss. The OPFS
+// cache also remembers misses across sessions; this saves even the OPFS round-trip.
 const noPhoto = new Set<string>();
 // Resolved photos, kept as object-URLs per session so a re-mounted row paints
 // instantly instead of re-fetching a known hit.
@@ -45,17 +46,39 @@ export function Avatar({
 
     const probe = async () => {
       try {
+        // 1. Browser cache first (OPFS). Personal photos live ONLY here — the
+        // server keeps no address-keyed data — so a hit means zero network.
+        const cached = await getClientAvatar(key);
+        if (cancelled) return;
+        if (cached === "miss") {
+          noPhoto.add(key);
+          return;
+        }
+        if (cached) {
+          photoUrls.set(key, cached);
+          setSrc(cached);
+          return;
+        }
+
+        // 2. Miss → resolve through the proxy (which fetches server-side, so our
+        // browser never contacts Gravatar/the sender's domain) and cache the
+        // outcome — bytes or a negative — in OPFS for next time.
         const res = await fetch(`/api/avatar?email=${encodeURIComponent(key)}`);
         if (!res.ok) {
           noPhoto.add(key); // clean miss — fall back to the gradient monogram
+          void putClientAvatar(key, "none", null, null);
           return;
         }
-        const url = URL.createObjectURL(await res.blob());
+        const blob = await res.blob();
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        const source = res.headers.get("X-Avatar-Source") || "gravatar";
+        void putClientAvatar(key, source, blob.type || null, bytes);
+        const url = URL.createObjectURL(blob);
         photoUrls.set(key, url);
         if (!cancelled) setSrc(url);
       } catch {
         // Network/transient error: don't poison the session cache, just stay on
-        // the monogram for now (the server short-TTL retries on the next mount).
+        // the monogram for now (we retry on the next mount).
       }
     };
 

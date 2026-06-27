@@ -29,22 +29,17 @@ export interface AdminAccountDTO {
   status: string; // "active" | "pending" | "suspended" | "error"
   createdAt: number;
   lastSyncAt: number | null;
-  messages: number;
-  contacts: number;
-  attachments: number;
-  attachmentBytes: number;
 }
 
-/** System-wide counters for the admin Overview tab. */
+/** System-wide counters for the admin Overview tab — all real & live (the server
+ *  holds no mail, so there are deliberately no message/contact counts). */
 export interface AdminOverviewDTO {
   totalUsers: number;
   active: number;
   pending: number;
   suspended: number;
-  messages: number;
-  contacts: number;
-  attachments: number;
-  attachmentBytes: number;
+  avatarCount: number;
+  avatarBytes: number;
   dbBytes: number;
 }
 
@@ -60,21 +55,23 @@ export interface AccountDataDTO {
   authType: string;
   createdAt: number;
   lastSyncAt: number | null;
+  // When the user first pressed "bring my mail" (the onboarding gate). Held
+  // durably on the server, so it belongs in the complete record/export.
+  startedAt: number | null;
   imapHost: string;
   imapPort: number;
   // False in zero-state: the server holds only a placeholder, the real password
   // lives in the browser. True only if a real secret is encrypted at rest.
   passwordStored: boolean;
+  // The exact encrypted value we hold in place of a password (AES-GCM
+  // ciphertext). NOT the password — in zero-state it decrypts to a harmless
+  // placeholder. Shown verbatim so the user sees precisely what we keep.
+  passwordEnc: string | null;
   // The full UI preferences object synced to this account (theme, language, …).
   prefs: Record<string, unknown>;
-  // The one public avatar row that's personally the account's own (its address).
-  avatar: {
-    cached: boolean;
-    source: string | null;
-    contentType: string | null;
-    bytes: number;
-    fetchedAt: number | null;
-  };
+  // NOTE: no avatar field — the server stores no personal/account photo. Contact
+  // photos are resolved on the fly and cached only in the browser (OPFS); the
+  // server's avatar_cache holds public domain logos keyed by `@domain` only.
 }
 
 /** The self-view payload: the account's own data plus the browser's logged-in
@@ -87,11 +84,22 @@ export interface MyDataDTO {
 /** A complete picture of what physically lives in the server database — the admin
  *  "everything the server holds" view. */
 export interface AdminDataInventoryDTO {
-  tables: { name: string; rows: number; bytes: number; durable: boolean }[];
-  avatar: { total: number; bytes: number; bySource: { source: string; count: number }[] };
-  db: { pageCount: number; pageSize: number; bytes: number; freePages: number; journalMode: string };
-  // Operator feature flags (booleans only — never the secret values behind them).
-  config: { key: string; on: boolean }[];
+  tables: { name: string; rows: number; bytes: number; columns: number; durable: boolean }[];
+  avatar: {
+    total: number;
+    bytes: number;
+    bySource: { source: string; count: number }[];
+    newest: number | null;
+    oldest: number | null;
+  };
+  db: {
+    pageCount: number;
+    pageSize: number;
+    bytes: number;
+    walBytes: number;
+    freePages: number;
+    journalMode: string;
+  };
 }
 
 export interface ContactDTO {

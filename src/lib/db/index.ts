@@ -101,6 +101,19 @@ function migrate(db: Database.Database): void {
     healInlineFlags(db);
     db.pragma("user_version = 4");
   }
+
+  // v5 — privacy split: the server cache now holds ONLY public domain logos, keyed
+  // by `@domain`. Purge every legacy address-keyed row (the old code stored even a
+  // domain hit under the full contact address), so no contact's email address is
+  // left sitting on the server disk. Personal photos live only in the browser
+  // (OPFS) from now on. Runs on the durable/server DB (not gated by hasMail — the
+  // table exists everywhere); harmless on the relay :memory:. NOT applied to the
+  // OPFS DB, whose address-keyed rows are the legitimate personal cache (the worker
+  // doesn't run these user_version steps).
+  if ((db.pragma("user_version", { simple: true }) as number) < 5) {
+    db.exec(`DELETE FROM avatar_cache WHERE email NOT LIKE '@%'`);
+    db.pragma("user_version = 5");
+  }
 }
 
 /** One-time: an attachment is only truly `inline` when the message body embeds

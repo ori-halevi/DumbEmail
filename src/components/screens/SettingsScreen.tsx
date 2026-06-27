@@ -644,24 +644,11 @@ export function SettingsScreen({
           </div>
         </Section>
 
-        {/* Privacy */}
+        {/* Privacy — leads with the user's own data-transparency view. */}
         <Section icon={<ShieldCheck className="h-4 w-4" />} title={t("settings.section.privacy")}>
-          <InfoRow
-            icon={<ShieldCheck className="h-4 w-4" />}
-            label={t("settings.privacy.remoteImages")}
-            value={<span style={{ color: "#15803d" }}>{t("common.on")}</span>}
-            hint={t("settings.privacy.remoteImagesHint")}
-            last
-          />
-        </Section>
-
-        {/* Data & storage */}
-        <Section icon={<Database className="h-4 w-4" />} title={t("settings.section.data")}>
-          {/* "My data" — the user's data-transparency view (its own sub-screen). */}
           <Link
             href="/settings/data"
             className="flex items-center gap-3 px-4 py-3 active:bg-black/5"
-            style={{ borderBottom: "1px solid var(--border)" }}
           >
             <ShieldCheck className="h-4 w-4" style={{ color: "var(--accent)" }} />
             <div className="min-w-0 flex-1">
@@ -670,6 +657,10 @@ export function SettingsScreen({
             </div>
             <ChevronLeft className="h-4 w-4 shrink-0" style={{ color: "var(--muted)" }} />
           </Link>
+        </Section>
+
+        {/* Data & storage */}
+        <Section icon={<Database className="h-4 w-4" />} title={t("settings.section.data")}>
           <div className="px-4 py-3">
             <p className="mb-3 text-[0.75rem]" style={{ color: "var(--muted)" }}>{t("settings.data.hint")}</p>
             <button

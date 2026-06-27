@@ -1,18 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import {
-  ShieldCheck,
-  Download,
-  Loader2,
-  Smartphone,
-  Lock,
-  Mail,
-  Users,
-  Paperclip,
-  FileText,
-  Search,
-} from "lucide-react";
+import { ShieldCheck, Download, Loader2, Smartphone, Lock } from "lucide-react";
 import { Header } from "@/components/Header";
 import { useScreenBack } from "@/components/util/useBackClose";
 import { usePrefs } from "@/components/prefs/PrefsProvider";
@@ -27,14 +16,6 @@ const STATUS_KEY: Record<string, MessageKey> = {
   suspended: "admin.status.suspended",
   error: "admin.status.error",
 };
-
-const NOT_STORED: { icon: typeof Mail; key: MessageKey }[] = [
-  { icon: Mail, key: "mydata.ns.mail" },
-  { icon: Users, key: "mydata.ns.contacts" },
-  { icon: Paperclip, key: "mydata.ns.attachments" },
-  { icon: FileText, key: "mydata.ns.drafts" },
-  { icon: Search, key: "mydata.ns.search" },
-];
 
 // The user's own data-transparency view — a calm, readable tour of the (tiny)
 // footprint the server keeps about them, ending with everything it deliberately
@@ -117,7 +98,7 @@ export function DataScreen() {
               <p className="text-[0.8125rem] leading-relaxed">{t("mydata.intro")}</p>
             </div>
 
-            <AccountDataView data={payload.data} />
+            <AccountDataView data={payload.data} simple />
 
             {/* Signed-in mailboxes (this browser) */}
             <DataSection icon={<Smartphone className="h-4 w-4" />} title={t("mydata.section.sessions")}>
@@ -137,24 +118,6 @@ export function DataScreen() {
                   <span className="text-[0.75rem]" style={{ color: "var(--muted)" }}>
                     {t(STATUS_KEY[a.status] ?? "admin.status.error")}
                   </span>
-                </div>
-              ))}
-            </DataSection>
-
-            {/* What the server never keeps */}
-            <DataSection icon={<ShieldCheck className="h-4 w-4" />} title={t("mydata.section.notStored")}>
-              <div className="px-4 py-3" style={{ borderBottom: "1px solid var(--border)" }}>
-                <p className="text-[0.8125rem] leading-relaxed" style={{ color: "var(--muted)" }}>{t("mydata.notStoredIntro")}</p>
-              </div>
-              {NOT_STORED.map((n, i) => (
-                <div
-                  key={n.key}
-                  className="flex items-center gap-3 px-4 py-3"
-                  style={i === NOT_STORED.length - 1 ? undefined : { borderBottom: "1px solid var(--border)" }}
-                >
-                  <n.icon className="h-4 w-4 shrink-0" style={{ color: "#15803d" }} />
-                  <span className="flex-1 text-[0.875rem]">{t(n.key)}</span>
-                  <span className="text-[0.6875rem]" style={{ color: "#15803d" }}>✓</span>
                 </div>
               ))}
             </DataSection>

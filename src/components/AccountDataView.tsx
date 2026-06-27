@@ -10,13 +10,10 @@ import {
   Hash,
   Calendar,
   Settings2,
-  Image as ImageIcon,
   Code,
-  Check,
-  X,
 } from "lucide-react";
 import { usePrefs } from "@/components/prefs/PrefsProvider";
-import type { MessageKey } from "@/lib/i18n";
+import type { MessageKey, TFunction } from "@/lib/i18n";
 import type { AccountDataDTO } from "@/lib/api/dto";
 
 const STATUS_COLOR: Record<string, { color: string; bg: string }> = {
@@ -113,8 +110,9 @@ export function DataRow({
 }
 
 /** The full server-side record of ONE account, no secrets. Shared by the user's
- *  own "My data" screen and the admin per-account drill-down. */
-export function AccountDataView({ data }: { data: AccountDataDTO }) {
+ *  own "My data" screen (simple=true: only what we keep, in plain language) and
+ *  the admin per-account drill-down (simple=false: the full technical record). */
+export function AccountDataView({ data, simple }: { data: AccountDataDTO; simple?: boolean }) {
   const { t, locale } = usePrefs();
   const [showJson, setShowJson] = useState(false);
 
@@ -130,58 +128,112 @@ export function AccountDataView({ data }: { data: AccountDataDTO }) {
   }
 
   const statusColor = STATUS_COLOR[data.status] ?? STATUS_COLOR.error;
+  const statusBadge = (
+    <span className="rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold" style={{ background: statusColor.bg, color: statusColor.color }}>
+      {t(STATUS_KEY[data.status] ?? "admin.status.error")}
+    </span>
+  );
+  // Friendly, plain-language settings (known keys only — internal keys like the
+  // active-signature id never surface).
+  const friendlyPrefs = PREF_ORDER.filter((k) => k in data.prefs);
   const prefEntries = Object.entries(data.prefs);
 
+  // The exact encrypted credential we hold, shown verbatim (it's ciphertext, not
+  // the password — in zero-state it decrypts to a harmless placeholder).
+  const passwordHashRow = (
+    <div className="px-4 py-3">
+      <div className="flex items-center gap-3">
+        <KeyRound className="h-4 w-4" style={{ color: "var(--muted)" }} />
+        <span className="flex-1 text-[0.875rem]">{t("mydata.passwordHash")}</span>
+      </div>
+      <p dir="ltr" className="mt-1 ps-7 break-all font-mono text-[0.625rem]" style={{ color: "var(--muted)" }}>
+        {data.passwordEnc || "—"}
+      </p>
+      <p className="mt-1 ps-7 text-[0.6875rem]" style={{ color: "var(--muted)" }}>
+        {t("mydata.passwordHashHint")}
+      </p>
+    </div>
+  );
+
+  // ── The user's own view: ONLY what we actually keep, plainly, all on-screen
+  //    (no collapse, no "what we don't keep", empty fields omitted). ──
+  if (simple) {
+    const lastIdentityIsStarted = !!data.startedAt;
+    return (
+      <>
+        {/* Account details */}
+        <DataSection icon={<ShieldCheck className="h-4 w-4" />} title={t("mydata.section.identity")}>
+          <DataRow icon={<Mail className="h-4 w-4" />} label={t("mydata.email")} value={<span dir="ltr">{data.email}</span>} />
+          {data.displayName && <DataRow label={t("mydata.displayName")} value={data.displayName} />}
+          <DataRow icon={<Hash className="h-4 w-4" />} label={t("mydata.id")} value={<span dir="ltr">{data.id}</span>} mono />
+          <DataRow icon={<Calendar className="h-4 w-4" />} label={t("mydata.created")} value={when(data.createdAt)} last={!lastIdentityIsStarted} />
+          {lastIdentityIsStarted && (
+            <DataRow icon={<Calendar className="h-4 w-4" />} label={t("mydata.started")} value={when(data.startedAt)} last />
+          )}
+        </DataSection>
+
+        {/* Connection & security — the server, how we sign in, and the encrypted
+            credential we hold (the password itself is never kept). */}
+        <DataSection icon={<Database className="h-4 w-4" />} title={t("mydata.section.connection")}>
+          <DataRow label={t("mydata.connection")} value={<span dir="ltr">{data.imapHost}:{data.imapPort}</span>} />
+          <DataRow icon={<KeyRound className="h-4 w-4" />} label={t("mydata.authType")} value={data.authType} />
+          <DataRow label={t("mydata.status")} value={statusBadge} />
+          {passwordHashRow}
+        </DataSection>
+
+        {/* Your settings */}
+        <DataSection icon={<Settings2 className="h-4 w-4" />} title={t("mydata.section.prefs")}>
+          <div className="px-4 py-3" style={{ borderBottom: "1px solid var(--border)" }}>
+            <p className="text-[0.75rem]" style={{ color: "var(--muted)" }}>
+              {prefEntries.length === 0 ? t("mydata.prefsEmpty") : t("mydata.prefsCount")}
+            </p>
+          </div>
+          {friendlyPrefs.map((k) => (
+            <DataRow key={k} label={t(PREF_LABEL[k])} value={prefValueText(k, data.prefs[k], t)} />
+          ))}
+        </DataSection>
+      </>
+    );
+  }
+
+  // ── Admin drill-down: the full technical record. ──
   return (
     <>
-      {/* Identity */}
       <DataSection icon={<ShieldCheck className="h-4 w-4" />} title={t("mydata.section.identity")}>
         <DataRow icon={<Mail className="h-4 w-4" />} label={t("mydata.email")} value={<span dir="ltr">{data.email}</span>} />
         <DataRow label={t("mydata.displayName")} value={data.displayName || "—"} />
-        <DataRow
-          label={t("mydata.status")}
-          value={
-            <span className="rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold" style={{ background: statusColor.bg, color: statusColor.color }}>
-              {t(STATUS_KEY[data.status] ?? "admin.status.error")}
-            </span>
-          }
-        />
+        <DataRow label={t("mydata.status")} value={statusBadge} />
         <DataRow icon={<KeyRound className="h-4 w-4" />} label={t("mydata.authType")} value={data.authType} />
         <DataRow icon={<Hash className="h-4 w-4" />} label={t("mydata.id")} value={<span dir="ltr">{data.id}</span>} mono />
         <DataRow icon={<Calendar className="h-4 w-4" />} label={t("mydata.created")} value={when(data.createdAt)} />
-        <DataRow icon={<RefreshCw className="h-4 w-4" />} label={t("mydata.lastSync")} value={when(data.lastSyncAt)} last />
+        <DataRow icon={<RefreshCw className="h-4 w-4" />} label={t("mydata.lastSync")} value={when(data.lastSyncAt)} />
+        <DataRow icon={<Calendar className="h-4 w-4" />} label={t("mydata.started")} value={when(data.startedAt)} last />
       </DataSection>
 
-      {/* Connection */}
       <DataSection icon={<Database className="h-4 w-4" />} title={t("mydata.section.connection")}>
         <DataRow label={t("mydata.connection")} value={<span dir="ltr">{data.imapHost}:{data.imapPort}</span>} />
-        <DataRow
-          icon={<KeyRound className="h-4 w-4" />}
-          label={t("mydata.password")}
-          value={
-            data.passwordStored ? (
-              <span style={{ color: "#b45309" }}>{t("mydata.passwordStored")}</span>
-            ) : (
-              <span className="inline-flex items-center gap-1" style={{ color: "#15803d" }}>
-                <Check className="h-3.5 w-3.5" />
-              </span>
-            )
-          }
-          hint={data.passwordStored ? undefined : t("mydata.passwordNotStored")}
-          last
-        />
+        {passwordHashRow}
       </DataSection>
 
-      {/* Preferences */}
       <DataSection icon={<Settings2 className="h-4 w-4" />} title={t("mydata.section.prefs")}>
         <div className="px-4 py-3" style={{ borderBottom: "1px solid var(--border)" }}>
           <p className="text-[0.75rem]" style={{ color: "var(--muted)" }}>
-            {prefEntries.length === 0 ? t("mydata.prefsEmpty") : t("mydata.prefsCount", { count: prefEntries.length })}
+            {prefEntries.length === 0 ? t("mydata.prefsEmpty") : t("mydata.prefsCount")}
           </p>
         </div>
-        {prefEntries.map(([k, v]) => (
-          <DataRow key={k} label={k} value={prettyValue(v)} mono />
-        ))}
+        {prefEntries.map(([k, v]) => {
+          // Friendly label + value for known settings (same as the user view),
+          // falling back to the raw key for anything we don't have a name for.
+          const known = k in PREF_LABEL;
+          return (
+            <DataRow
+              key={k}
+              label={known ? t(PREF_LABEL[k]) : k}
+              value={known ? prefValueText(k, v, t) : prettyValue(v)}
+              mono={!known}
+            />
+          );
+        })}
         {prefEntries.length > 0 && (
           <div className="px-4 py-3">
             <button
@@ -204,29 +256,66 @@ export function AccountDataView({ data }: { data: AccountDataDTO }) {
           </div>
         )}
       </DataSection>
-
-      {/* Avatar cache */}
-      <DataSection icon={<ImageIcon className="h-4 w-4" />} title={t("mydata.section.avatar")}>
-        {data.avatar.cached ? (
-          <>
-            <DataRow
-              label={t("mydata.avatarFetched")}
-              value={when(data.avatar.fetchedAt)}
-            />
-            <DataRow label={t("admin.data.tbl.size")} value={formatBytes(data.avatar.bytes)} hint={t("mydata.avatarCached", { source: data.avatar.source ?? "—" })} last mono />
-          </>
-        ) : (
-          <div className="flex items-center gap-2 px-4 py-3 text-[0.8125rem]" style={{ color: "var(--muted)" }}>
-            <X className="h-4 w-4" />
-            {t("mydata.avatarNone")}
-          </div>
-        )}
-      </DataSection>
     </>
   );
 }
 
-/** Render a pref value compactly: scalars as-is, objects/arrays as JSON. */
+// Plain-language labels for the settings we keep. Keys NOT listed here (internal
+// ids, anything we don't have a friendly name for) are hidden from the user view.
+// The order is the display order.
+const PREF_LABEL: Record<string, MessageKey> = {
+  lang: "mydata.pref.lang",
+  theme: "mydata.pref.theme",
+  chatWallpaper: "mydata.pref.wallpaper",
+  autoSync: "mydata.pref.autoSync",
+  syncIntervalSec: "mydata.pref.syncInterval",
+  syncBurst: "mydata.pref.syncBurst",
+  enterToSend: "mydata.pref.enterToSend",
+  loadRemoteImages: "mydata.pref.loadImages",
+  requestReceipts: "mydata.pref.requestReceipts",
+  sendReceipts: "mydata.pref.sendReceipts",
+  signatureMode: "mydata.pref.signatureMode",
+  signature: "mydata.pref.signature",
+  signatures: "mydata.pref.signatures",
+  undoSend: "mydata.pref.undoSend",
+  undoSendSeconds: "mydata.pref.undoSeconds",
+  composeFont: "mydata.pref.font",
+  composeSize: "mydata.pref.size",
+  composeColor: "mydata.pref.color",
+  composerAdvanced: "mydata.pref.advanced",
+};
+const PREF_ORDER = Object.keys(PREF_LABEL);
+
+/** A friendly, human-readable value for a known setting (no raw enum tokens). */
+function prefValueText(key: string, v: unknown, t: TFunction): string {
+  if (typeof v === "boolean") return t(v ? "admin.data.on" : "admin.data.off");
+  switch (key) {
+    case "lang":
+      return t(`lang.${v}` as MessageKey);
+    case "theme":
+      return t(`theme.${v}` as MessageKey);
+    case "chatWallpaper":
+      return t(`wallpaper.${v}` as MessageKey);
+    case "composeFont":
+      return t(`settings.compose.font.${v}` as MessageKey);
+    case "signatureMode":
+      return t(`settings.sig.mode.${v}` as MessageKey);
+    case "sendReceipts":
+      return v === "never" ? t("settings.chats.sendReceiptsNever") : t("settings.chats.sendReceiptsAsk");
+    case "signatures":
+      return Array.isArray(v) ? String(v.length) : "—";
+    case "signature":
+      return typeof v === "string" && v.trim() ? "✓" : "—";
+    case "composeSize":
+      return !v ? t("settings.compose.sizeDefault") : String(v);
+    case "composeColor":
+      return typeof v === "string" && v ? v : t("admin.data.off");
+    default:
+      return v === null || v === undefined || v === "" ? "—" : String(v);
+  }
+}
+
+/** Compact raw value for the admin view: scalars as-is, objects/arrays as JSON. */
 function prettyValue(v: unknown): string {
   if (v === null || v === undefined) return "—";
   if (typeof v === "boolean") return v ? "✓" : "✗";

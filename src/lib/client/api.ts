@@ -35,8 +35,7 @@ let redirectingForAuth = false;
 /** A maintenance action for the admin dashboard. */
 export type AdminMaintenance =
   | { action: "vacuum" }
-  | { action: "purgeSuspended" }
-  | { action: "clearCache"; accountId: string };
+  | { action: "purgeSuspended" };
 
 export type AdminStatus = "active" | "pending" | "suspended";
 
@@ -272,9 +271,10 @@ export const api = {
   adminDataInventory: () =>
     req<{ inventory: AdminDataInventoryDTO }>("/api/admin/data"),
 
-  // The full server-side record of one account (admin drill-down).
+  // The full server-side record of one account (admin drill-down). The GET lives
+  // on the [id] route itself (no /data subpath), alongside its POST/DELETE.
   adminAccountData: (id: string) =>
-    req<{ data: AccountDataDTO }>(`/api/admin/accounts/${id}/data`),
+    req<{ data: AccountDataDTO }>(`/api/admin/accounts/${id}`),
 
   adminMaintenance: (input: AdminMaintenance) =>
     req<{ ok: true; removed?: number }>("/api/admin/maintenance", {

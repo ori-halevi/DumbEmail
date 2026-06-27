@@ -1,35 +1,69 @@
 import { NextResponse } from "next/server";
 import { getSessionAccount } from "@/lib/auth/session";
 import { getFreshAvatar, putAvatar } from "@/lib/db/queries";
-import { resolveAvatar } from "@/lib/avatar/resolve";
+import {
+  resolvePersonalAvatar,
+  resolveDomainAvatar,
+  avatarDomain,
+  hasDomainAvatar,
+} from "@/lib/avatar/resolve";
 import { normalizeEmail } from "@/lib/utils";
 import type { AvatarCacheRow } from "@/lib/db/types";
+import type { ResolveOutcome } from "@/lib/avatar/resolve";
 
 export const runtime = "nodejs";
 
-// Proxy + cache for contact photos. The <Avatar> component points an <img> here;
-// we resolve the photo server-side (Gravatar/BIMI/favicon — see resolveAvatar),
-// cache the bytes (and negatives) in SQLite, and serve them same-origin. A 404
-// means "no photo" and the component falls back to its initials circle.
+// Proxy + cache for contact photos. The <Avatar> component points a fetch() here;
+// we resolve the photo server-side (Gravatar/BIMI/favicon — see resolveAvatar)
+// and serve the bytes same-origin. A 404 means "no photo" and the component falls
+// back to its initials circle.
+//
+// PRIVACY SPLIT (the whole point of this endpoint's shape):
+//   • PERSONAL photos (Gravatar/Libravatar, keyed by a full address) are resolved
+//     ephemerally and NEVER written to the server — the server must hold no list
+//     of who anyone talks to. Fetching still happens here (so the user's browser
+//     never contacts Gravatar — no IP / "email opened" leak), but the ONLY cache
+//     for a personal photo is the browser's own OPFS store (see Avatar.tsx).
+//   • DOMAIN logos (BIMI/Brandfetch/favicon) are PUBLIC brand assets, identical
+//     for every user of that domain, so they're cached server-side keyed by
+//     `@domain` and deduped instance-wide. No address is ever the key.
+// putAvatar enforces this: it rejects any key that isn't an `@domain`.
 
-// Dedupe concurrent first-time resolves of the same address within this process,
-// so ten contact rows mounting at once trigger one network probe, not ten.
-const inFlight = new Map<string, Promise<AvatarCacheRow | null>>();
+// Dedupe concurrent first-time resolves of the same target within this process,
+// so ten contact rows mounting at once trigger one network probe, not ten. Keyed
+// by the address (personal) or `@domain` (domain) — the same string we resolve.
+const inFlight = new Map<string, Promise<ResolveOutcome>>();
 
-function resolveAndCache(email: string): Promise<AvatarCacheRow | null> {
-  const existing = inFlight.get(email);
+function once(key: string, run: () => Promise<ResolveOutcome>): Promise<ResolveOutcome> {
+  const existing = inFlight.get(key);
   if (existing) return existing;
-  const job = (async () => {
-    const { avatar, transient } = await resolveAvatar(email);
-    // No photo + a transient failure (quota/5xx/network) → cache as 'throttled'
-    // (short TTL) so we retry in minutes instead of poisoning a negative for a
-    // week. A clean miss caches as 'none'; a hit caches its real source.
-    const source = avatar?.source ?? (transient ? "throttled" : "none");
-    putAvatar(email, source, avatar?.contentType ?? null, avatar?.data ?? null);
-    return getFreshAvatar(email) ?? null;
-  })().finally(() => inFlight.delete(email));
-  inFlight.set(email, job);
+  const job = run().finally(() => inFlight.delete(key));
+  inFlight.set(key, job);
   return job;
+}
+
+// Build a servable row from a freshly-resolved personal photo, WITHOUT persisting
+// it (the server keeps nothing address-keyed). fetched_at is "now" so the ETag is
+// stable for this response; the browser/OPFS owns any real caching.
+function ephemeralRow(source: string, outcome: ResolveOutcome): AvatarCacheRow {
+  return {
+    email: "", // never stored — this row only exists to drive serve()
+    source,
+    content_type: outcome.avatar?.contentType ?? null,
+    data: outcome.avatar?.data ?? null,
+    fetched_at: Date.now(),
+  };
+}
+
+// Resolve + cache a DOMAIN logo, keyed by `@domain`. The one thing we persist.
+async function resolveDomainCached(domain: string): Promise<AvatarCacheRow | null> {
+  const key = `@${domain}`;
+  const outcome = await once(key, () => resolveDomainAvatar(domain));
+  // A transient failure (quota/5xx/network) → 'throttled' (short TTL) so we retry
+  // in minutes instead of poisoning a week-long negative. A clean miss → 'none'.
+  const source = outcome.avatar?.source ?? (outcome.transient ? "throttled" : "none");
+  putAvatar(key, source, outcome.avatar?.contentType ?? null, outcome.avatar?.data ?? null);
+  return getFreshAvatar(key) ?? null;
 }
 
 // Changes whenever the photo is re-resolved (fetched_at) or swapped (source/size),
@@ -66,6 +100,12 @@ function serve(row: AvatarCacheRow, req: Request): Response {
 const notFound = () =>
   new NextResponse(null, { status: 404, headers: { "Cache-Control": "private, max-age=600" } });
 
+function servable(row: AvatarCacheRow | null, req: Request): Response {
+  return row && row.source !== "none" && row.source !== "throttled" && row.data
+    ? serve(row, req)
+    : notFound();
+}
+
 export async function GET(req: Request) {
   const account = await getSessionAccount();
   if (!account) return NextResponse.json({ error: "לא מחובר" }, { status: 401 });
@@ -73,9 +113,18 @@ export async function GET(req: Request) {
   const email = normalizeEmail(new URL(req.url).searchParams.get("email"));
   if (!email || !email.includes("@")) return notFound();
 
-  const cached = getFreshAvatar(email);
-  if (cached) return cached.source !== "none" && cached.data ? serve(cached, req) : notFound();
+  // Phase 1 — PERSONAL. Resolved ephemerally, never persisted server-side. The
+  // browser (OPFS) is the only cache for a personal photo, so a repeat that
+  // reaches here means the browser had no cached hit — resolve fresh and serve.
+  const personal = await once(email, () => resolvePersonalAvatar(email));
+  if (personal.avatar) return serve(ephemeralRow(personal.avatar.source, personal), req);
 
-  const resolved = await resolveAndCache(email);
-  return resolved && resolved.source !== "none" && resolved.data ? serve(resolved, req) : notFound();
+  // Phase 2 — DOMAIN. Only when the address has a brandable domain (not a shared
+  // webmail host). This is the public, server-cached, deduped tier.
+  const domain = avatarDomain(email);
+  if (!hasDomainAvatar(domain)) return notFound(); // personal miss is final
+
+  const cached = getFreshAvatar(`@${domain}`);
+  if (cached) return servable(cached, req);
+  return servable(await resolveDomainCached(domain), req);
 }

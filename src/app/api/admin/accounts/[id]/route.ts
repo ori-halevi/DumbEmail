@@ -6,7 +6,6 @@ import {
   deleteAccount,
   getAccountById,
   getAccountPrefs,
-  getAvatarMeta,
   listAccountStats,
   setAccountStatus,
 } from "@/lib/db/queries";
@@ -39,12 +38,7 @@ export async function GET(
   }
 
   return NextResponse.json({
-    data: accountDataDTO(
-      target,
-      getAccountPrefs(target.id),
-      getAvatarMeta(target.email),
-      passwordStored,
-    ),
+    data: accountDataDTO(target, getAccountPrefs(target.id), passwordStored),
   });
 }
 
