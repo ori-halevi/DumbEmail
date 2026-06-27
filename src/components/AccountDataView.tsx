@@ -272,8 +272,7 @@ const PREF_LABEL: Record<string, MessageKey> = {
   syncBurst: "mydata.pref.syncBurst",
   enterToSend: "mydata.pref.enterToSend",
   loadRemoteImages: "mydata.pref.loadImages",
-  requestReceipts: "mydata.pref.requestReceipts",
-  sendReceipts: "mydata.pref.sendReceipts",
+  readReceipts: "mydata.pref.readReceipts",
   signatureMode: "mydata.pref.signatureMode",
   signature: "mydata.pref.signature",
   signatures: "mydata.pref.signatures",
@@ -300,8 +299,6 @@ function prefValueText(key: string, v: unknown, t: TFunction): string {
       return t(`settings.compose.font.${v}` as MessageKey);
     case "signatureMode":
       return t(`settings.sig.mode.${v}` as MessageKey);
-    case "sendReceipts":
-      return v === "never" ? t("settings.chats.sendReceiptsNever") : t("settings.chats.sendReceiptsAsk");
     case "signatures":
       return Array.isArray(v) ? String(v.length) : "—";
     case "signature":

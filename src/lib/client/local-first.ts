@@ -998,6 +998,27 @@ export async function messagesLocalFirst(
   // Persist any bodies the relay fetched (ids are the client's stable ids → in-place).
   if (Array.isArray(resp.rawMessages) && resp.rawMessages.length) {
     await clientUpsert("messages", resp.rawMessages);
+    // Opening a thread marks its messages read (openThread on the relay flips \Seen),
+    // and the upsert above persisted seen=1 on each row — but NOT the thread/contact
+    // unread_count AGGREGATE the lists render their badge from. Without recomputing it
+    // here, the badge stays put after you read a chat ("entered but it still shows
+    // unread"). Re-derive both from the now-persisted seen flags, mirroring the
+    // flag-update recompute in client/sync.ts (contact = its 1:1 / non-group threads).
+    await clientBatch([
+      {
+        sql: `UPDATE threads SET unread_count =
+                (SELECT COUNT(*) FROM messages WHERE thread_id = threads.id AND seen = 0)
+              WHERE account_id = ? AND id = ?`,
+        params: [accountId, threadId],
+      },
+      {
+        sql: `UPDATE contacts SET unread_count =
+                (SELECT COUNT(*) FROM messages m JOIN threads t ON t.id = m.thread_id
+                   WHERE m.contact_id = contacts.id AND t.is_group = 0 AND m.seen = 0)
+              WHERE account_id = ? AND id = ?`,
+        params: [accountId, String(thread.contact_id)],
+      },
+    ]);
   }
   // Make attachments + inline cid images load in zero-state: the messageDTO URLs
   // point at the server (404s here), so swap them for blob URLs via the relay.

@@ -1227,22 +1227,6 @@ export function ChatScreen({
     }
   }
 
-  // Reply to a sender's read-receipt request with our OWN MDN — only ever on this
-  // deliberate tap (the pref gates whether the affordance even shows). Optimistic:
-  // hide the affordance immediately; revert + surface on failure.
-  async function sendReceipt(m: MessageDTO) {
-    const tid = threadId;
-    mergeIn([{ ...m, receiptSent: true }]);
-    try {
-      await api.sendReceipt(m.id);
-      setSyncNote(t("chat.receiptSentNote"));
-    } catch (e) {
-      if (threadIdRef.current !== tid) return;
-      mergeIn([{ ...m, receiptSent: false }]);
-      setError(e instanceof Error ? e.message : t("chat.receiptFailed"));
-    }
-  }
-
   const participants = thread?.participants ?? [];
   // Silent members of this conversation (🟡 local layer): people auto-Bcc'd on
   // every message you send here. They never enter `participants` (the visible
@@ -2017,13 +2001,6 @@ export function ChatScreen({
                     onReply={() => setReplyTo(m)}
                     onToggleFlag={() => toggleFlag(m)}
                     onRsvp={(status) => respondRsvp(m, status)}
-                    askReceipt={
-                      prefs.sendReceipts === "ask" &&
-                      m.direction === "in" &&
-                      !!m.receiptRequestedByThem &&
-                      !m.receiptSent
-                    }
-                    onSendReceipt={() => sendReceipt(m)}
                     reactions={reactionsByParent.get(m.id)}
                     onReact={(emoji) => react(m, emoji)}
                     onRetry={() => retrySend(m.id)}

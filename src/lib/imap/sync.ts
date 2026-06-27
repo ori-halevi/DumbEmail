@@ -55,6 +55,7 @@ import {
   markAccountSyncError,
   markThreadRead,
   markReadReceipt,
+  markMdnSent,
   markBounced,
   setBounceReason,
   messageIdExists,
@@ -71,6 +72,7 @@ import {
 } from "../db/queries";
 import { makeSnippet, normalizeEmail, normalizeSubject } from "../utils";
 import { htmlReferencesCid, htmlToText, sanitizeEmailHtml } from "../mail/html";
+import { sendMdn, readReceiptsOn } from "../smtp/send";
 
 const INITIAL_BATCH = 250; // most-recent messages pulled on first login
 const NEW_FETCH_CAP = 500; // safety cap when catching up on new mail
@@ -1678,6 +1680,16 @@ export async function openThread(
     }
   }
 
+  // Reciprocal read receipts (the symmetric WhatsApp-style deal): when the switch
+  // is on, reading an incoming message that asked for a receipt auto-sends our own
+  // MDN back — no manual confirm. Captured from `unseen` (the messages we're about
+  // to flip to read) BEFORE markThreadRead, filtered to incoming requests we haven't
+  // answered yet. Best-effort and AFTER the local read commits, so a flaky SMTP hop
+  // never blocks opening the chat; markMdnSent stops us re-sending on the next open.
+  const receiptTargets = readReceiptsOn(account)
+    ? unseen.filter((m) => m.direction === "in" && m.dn_to && m.mdn_sent !== 1)
+    : [];
+
   // Always clear the unread state locally so the badge reflects "read" at once,
   // even when every body was already cached (no connection opened).
   transaction(() => {
@@ -1687,6 +1699,19 @@ export async function openThread(
     const thread = getThread(account.id, threadId);
     if (thread) recomputeContact(thread.contact_id);
   });
+
+  for (const m of receiptTargets) {
+    try {
+      await sendMdn(account, {
+        to: m.dn_to as string,
+        originalMessageId: m.message_id,
+        subject: m.subject,
+      });
+      markMdnSent(account.id, m.id);
+    } catch {
+      // Best-effort: leave mdn_sent=0 so the next open retries the receipt.
+    }
+  }
 
   return { bodiesFetched, bodiesError };
 }

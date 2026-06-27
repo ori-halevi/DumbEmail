@@ -9,7 +9,7 @@ import { getSmtpAuth } from "../imap/auth";
 import { env } from "../env";
 import { detectSmtpServer } from "./providers";
 import { makeSnippet, normalizeEmail } from "../utils";
-import { sanitizePrefs } from "../prefs/prefs";
+import { sanitizePrefs, DEFAULT_PREFS } from "../prefs/prefs";
 import { textToHtml } from "../mail/quote";
 import { sanitizeEmailHtml } from "../mail/html";
 import {
@@ -136,11 +136,12 @@ function resolveFrom(account: AccountRow, candidate: string | undefined): string
   return account.email;
 }
 
-/** Does this account want a read receipt (MDN) requested on outgoing mail? Read
- *  from the synced prefs (present in :memory: on the zero-state relay too, since
- *  the account row is hydrated with prefs_json). Off by default. */
-function wantsReadReceipt(account: AccountRow): boolean {
-  return sanitizePrefs(getAccountPrefs(account.id)).requestReceipts === true;
+/** Is the symmetric read-receipts switch on for this account? Drives BOTH requesting
+ *  a receipt on outgoing mail (here) and auto-sending one back on read (openThread).
+ *  Read from the synced prefs (present in :memory: on the zero-state relay too, since
+ *  the account row is hydrated with prefs_json). ON by default. */
+export function readReceiptsOn(account: AccountRow): boolean {
+  return { ...DEFAULT_PREFS, ...sanitizePrefs(getAccountPrefs(account.id)) }.readReceipts;
 }
 
 function buildTransport(account: AccountRow) {
@@ -537,7 +538,7 @@ export async function sendReply(account: AccountRow, input: SendInput): Promise<
   const attachments = input.attachments ?? [];
   // Ask the recipient's client for a read receipt (MDN) when the user opted in —
   // a real Disposition-Notification-To header, never on a note to yourself.
-  const requestReceipt = !isSelfChat && wantsReadReceipt(account);
+  const requestReceipt = !isSelfChat && readReceiptsOn(account);
   const now = Date.now();
   const mail: Mail.Options = {
     from: account.display_name
@@ -699,7 +700,7 @@ export async function composeNew(
   const fromAddr = resolveFrom(account, input.fromAddress);
   const attachments = input.attachments ?? [];
   // Ask for a read receipt (MDN) when opted in — never on a note to yourself.
-  const requestReceipt = !selfChat && wantsReadReceipt(account);
+  const requestReceipt = !selfChat && readReceiptsOn(account);
 
   const now = Date.now();
   const mail: Mail.Options = {

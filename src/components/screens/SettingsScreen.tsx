@@ -370,41 +370,11 @@ export function SettingsScreen({
             onChange={(v) => update({ loadRemoteImages: v })}
           />
           <ToggleRow
-            label={t("settings.chats.requestReceipts")}
-            hint={t("settings.chats.requestReceiptsHint")}
-            on={prefs.requestReceipts}
-            onChange={(v) => update({ requestReceipts: v })}
+            label={t("settings.chats.readReceipts")}
+            hint={t("settings.chats.readReceiptsHint")}
+            on={prefs.readReceipts}
+            onChange={(v) => update({ readReceipts: v })}
           />
-          <div className="px-4 py-3" style={{ borderBottom: "1px solid var(--border)" }}>
-            <div className="text-[0.8125rem] font-medium">
-              {t("settings.chats.sendReceipts")}
-            </div>
-            <div className="mb-2 mt-0.5 text-[0.75rem]" style={{ color: "var(--muted)" }}>
-              {t("settings.chats.sendReceiptsHint")}
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {(["never", "ask"] as const).map((mode) => {
-                const selected = prefs.sendReceipts === mode;
-                return (
-                  <button
-                    key={mode}
-                    onClick={() => update({ sendReceipts: mode })}
-                    aria-pressed={selected}
-                    className="rounded-full px-3 py-1.5 text-[0.8125rem]"
-                    style={{
-                      border: `1px solid ${selected ? "var(--accent)" : "var(--border)"}`,
-                      background: selected ? "var(--accent)" : "transparent",
-                      color: selected ? "#fff" : "var(--fg)",
-                    }}
-                  >
-                    {mode === "never"
-                      ? t("settings.chats.sendReceiptsNever")
-                      : t("settings.chats.sendReceiptsAsk")}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
           <ToggleRow
             label={t("settings.chats.undoSend")}
             hint={t("settings.chats.undoSendHint")}

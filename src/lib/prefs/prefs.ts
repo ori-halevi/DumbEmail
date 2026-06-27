@@ -38,11 +38,6 @@ export interface SignatureItem {
 /** When the active signature is appended: never / only new conversations / every message. */
 export type SignatureMode = "off" | "newChat" | "always";
 
-/** How we respond when a sender asks for a read receipt (Disposition-Notification-To):
- *  'never' = ignore it (privacy-safe default, never tells anyone you read them);
- *  'ask'   = surface a one-tap "confirm read" affordance — sent only on your action. */
-export type SendReceiptsMode = "never" | "ask";
-
 /** The CSS font-family for a composer font choice ("" = inherit). */
 export function fontFamilyFor(f: ComposeFont): string {
   switch (f) {
@@ -75,15 +70,14 @@ export interface Prefs {
   loadRemoteImages: boolean;
   /** Personal signature appended to the body of new conversations you start. */
   signature: string;
-  /** Ask the recipient's mail client for a read receipt on messages you send
-   *  (adds a real Disposition-Notification-To header, RFC 8098). Off by default —
-   *  many clients honor it silently, so it's opt-in. When they confirm, the bubble
-   *  flips to a blue ✓✓ ("read"). */
-  requestReceipts: boolean;
-  /** How to respond when a SENDER asks us for a read receipt. Default 'never' —
-   *  sending an MDN reveals that (and when) you read a message, so it's opt-in and
-   *  always a deliberate, per-message action ([[dumbemail-read-receipts]] Phase 2). */
-  sendReceipts: SendReceiptsMode;
+  /** Read receipts — ONE symmetric, WhatsApp/Telegram-style switch (default ON).
+   *  When on: messages you send ask the recipient's client to confirm a read (a real
+   *  Disposition-Notification-To header, RFC 8098) AND, reciprocally, when you read
+   *  an incoming message that asked for one we auto-send our own MDN back. The deal
+   *  is mutual: tell others you read → see when they read (blue ✓✓). When off:
+   *  neither direction fires. (Honored only by clients that support MDN, so a missing
+   *  ✓✓ never means "unread" — see [[dumbemail-read-receipts]].) */
+  readReceipts: boolean;
   /** Hold an outgoing message briefly so it can be undone (Gmail-style). Off → send immediately. */
   undoSend: boolean;
   /** How long (seconds) the undo-send window lasts. */
@@ -110,8 +104,7 @@ export const DEFAULT_PREFS: Prefs = {
   enterToSend: true,
   loadRemoteImages: false,
   signature: "",
-  requestReceipts: false,
-  sendReceipts: "never",
+  readReceipts: true,
   undoSend: true,
   undoSendSeconds: 5,
   composeFont: "default",
@@ -139,9 +132,6 @@ function isComposeSize(v: unknown): v is ComposeSize {
 }
 function isSignatureMode(v: unknown): v is SignatureMode {
   return v === "off" || v === "newChat" || v === "always";
-}
-function isSendReceiptsMode(v: unknown): v is SendReceiptsMode {
-  return v === "never" || v === "ask";
 }
 function sanitizeSignatures(raw: unknown[]): SignatureItem[] {
   const out: SignatureItem[] = [];
@@ -242,8 +232,11 @@ export function sanitizePrefs(raw: unknown): Partial<Prefs> {
     if (typeof r.loadRemoteImages === "boolean") out.loadRemoteImages = r.loadRemoteImages;
     // Cap a stored signature so a runaway value can't bloat the cookie/DB row.
     if (typeof r.signature === "string") out.signature = r.signature.slice(0, 2000);
-    if (typeof r.requestReceipts === "boolean") out.requestReceipts = r.requestReceipts;
-    if (isSendReceiptsMode(r.sendReceipts)) out.sendReceipts = r.sendReceipts;
+    // One symmetric toggle, default ON. Only an explicit new-key value overrides it;
+    // the two legacy switches (requestReceipts + sendReceipts) are intentionally NOT
+    // migrated — their old values were opt-out defaults, not deliberate choices, so
+    // honoring them would leave everyone OFF and defeat the new default-on behavior.
+    if (typeof r.readReceipts === "boolean") out.readReceipts = r.readReceipts;
     if (typeof r.undoSend === "boolean") out.undoSend = r.undoSend;
     if (isUndoSeconds(r.undoSendSeconds)) out.undoSendSeconds = r.undoSendSeconds;
     if (isComposeFont(r.composeFont)) out.composeFont = r.composeFont;
