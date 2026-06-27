@@ -54,6 +54,7 @@ interface ClientState {
   syncState?: SyncStateRow[]; // the per-mailbox UID cursors (the key to incremental)
   tombstones?: string[]; // deleted Message-IDs — so "deleted for me" never resurrects
   stubs?: Row[]; // recent message stubs (no body) so reconcile can detect flag/expunge
+  threadStubs?: Row[]; // recent thread identity rows so the engine can re-file replies
   mode?: "new" | "older" | "search"; // older → backfill; search → IMAP SEARCH+import
   query?: string; // for mode "search"
   max?: number; // for mode "search"
@@ -105,6 +106,7 @@ export async function POST(req: NextRequest) {
   // building the :memory: DB. The real client sends ≤400 stubs + a bounded cursor
   // set, so these ceilings never bite a legitimate request.
   if (Array.isArray(client.stubs)) client.stubs = client.stubs.slice(0, 5_000);
+  if (Array.isArray(client.threadStubs)) client.threadStubs = client.threadStubs.slice(0, 5_000);
   if (Array.isArray(client.tombstones)) client.tombstones = client.tombstones.slice(0, 100_000);
   if (Array.isArray(client.syncState)) client.syncState = client.syncState.slice(0, 500);
   const resolved = relayAccount(account, client.creds);
@@ -126,6 +128,12 @@ export async function POST(req: NextRequest) {
     // expunges — so flag changes and deletions sync, not just new mail.
     const stubs = client.stubs ?? [];
     hydrateStubs(mem, account, stubs);
+    // Thread identity rows, so getThreadByKey/getThreadByGmThrid can find an existing
+    // conversation and re-file a drifted reply into it (instead of forging a new
+    // "Re: …" thread). Keyed by the client's own stable thread id, so a redirected
+    // message carries that id straight back. We track which ids were hydrated so the
+    // delta below SHIPS ONLY GENUINELY-NEW threads — never re-shipping these stubs.
+    const hydratedThreadIds = hydrateThreadStubs(mem, account, client.threadStubs ?? []);
 
     // Snapshot the stubs' flag state BEFORE sync, keyed by natural key, so we can
     // diff afterwards and ship only what actually changed.
@@ -189,7 +197,12 @@ export async function POST(req: NextRequest) {
       .get(account.id);
 
     const contacts = all("contacts");
-    const threads = all("threads");
+    // Only NEW threads belong in the delta. A hydrated thread stub the client already
+    // owns is re-fetched into :memory: purely so the engine can re-file replies into
+    // it; shipping it back would re-upsert (and with stale aggregates) every round.
+    // The client recomputes aggregates for any thread its new messages touched, so an
+    // existing thread that just gained a reply needs no row here — only its message.
+    const threads = all("threads").filter((t) => !hydratedThreadIds.has(t.id as string));
     const present = all("messages");
     // Natural keys still present on the server after sync (anything in `before`
     // that's now MISSING was expunged → a deletion to propagate).
@@ -352,8 +365,9 @@ function hydrateStubs(mem: Database.Database, a: AccountRow, stubs: Row[]): void
   const ins = mem.prepare(
     `INSERT OR IGNORE INTO messages
        (id, account_id, thread_id, contact_id, mailbox, imap_uid, message_id,
-        date, direction, seen, flagged, in_inbox, read_receipt_at, send_state, bounce_reason, has_body)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+        date, direction, seen, flagged, in_inbox, read_receipt_at, send_state, bounce_reason,
+        gm_thrid, has_body)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
   );
   for (const s of stubs) {
     if (s.imap_uid == null || !s.mailbox) continue;
@@ -378,8 +392,43 @@ function hydrateStubs(mem: Database.Database, a: AccountRow, stubs: Row[]): void
       s.send_state == null ? null : String(s.send_state),
       // And the existing bounce reason, so a re-sync doesn't wipe it.
       s.bounce_reason == null ? null : String(s.bounce_reason),
+      // Gmail thread id: lets getThreadByGmThrid re-file a reply into its existing
+      // conversation even when its References/subject key drifted (Message-ID rewrite).
+      s.gm_thrid == null ? null : String(s.gm_thrid),
     );
   }
+}
+
+/** Inject the client's recent thread identity rows (id + key + owner, no aggregates)
+ *  so the sync engine can resolve an existing conversation via getThreadByKey /
+ *  getThreadByGmThrid and re-file a drifted reply into it. Keyed by the client's own
+ *  stable thread id, so a redirected message carries that id straight back to OPFS.
+ *  account_id is forced to the authenticated account; FK is OFF in :memory:, so a
+ *  thread whose owner contact isn't hydrated is fine. Returns the set of hydrated ids
+ *  so the delta can ship only genuinely-new threads. */
+function hydrateThreadStubs(
+  mem: Database.Database,
+  a: AccountRow,
+  stubs: Row[],
+): Set<string> {
+  const ids = new Set<string>();
+  const ins = mem.prepare(
+    `INSERT OR IGNORE INTO threads (id, account_id, contact_id, thread_key, subject)
+     VALUES (?, ?, ?, ?, ?)`,
+  );
+  for (const s of stubs) {
+    if (!s.id || !s.thread_key) continue;
+    const id = String(s.id);
+    ins.run(
+      id,
+      a.id,
+      (s.contact_id as string) ?? "",
+      String(s.thread_key),
+      s.subject == null ? null : String(s.subject),
+    );
+    ids.add(id);
+  }
+  return ids;
 }
 
 /** Inject the "deleted for me" tombstones so a re-sync can't resurrect mail the

@@ -70,7 +70,7 @@ export interface Prefs {
   loadRemoteImages: boolean;
   /** Personal signature appended to the body of new conversations you start. */
   signature: string;
-  /** Read receipts — ONE symmetric, WhatsApp/Telegram-style switch (default ON).
+  /** Read receipts — ONE symmetric, WhatsApp/Telegram-style switch (default OFF).
    *  When on: messages you send ask the recipient's client to confirm a read (a real
    *  Disposition-Notification-To header, RFC 8098) AND, reciprocally, when you read
    *  an incoming message that asked for one we auto-send our own MDN back. The deal
@@ -104,7 +104,7 @@ export const DEFAULT_PREFS: Prefs = {
   enterToSend: true,
   loadRemoteImages: false,
   signature: "",
-  readReceipts: true,
+  readReceipts: false,
   undoSend: true,
   undoSendSeconds: 5,
   composeFont: "default",
@@ -232,10 +232,8 @@ export function sanitizePrefs(raw: unknown): Partial<Prefs> {
     if (typeof r.loadRemoteImages === "boolean") out.loadRemoteImages = r.loadRemoteImages;
     // Cap a stored signature so a runaway value can't bloat the cookie/DB row.
     if (typeof r.signature === "string") out.signature = r.signature.slice(0, 2000);
-    // One symmetric toggle, default ON. Only an explicit new-key value overrides it;
-    // the two legacy switches (requestReceipts + sendReceipts) are intentionally NOT
-    // migrated — their old values were opt-out defaults, not deliberate choices, so
-    // honoring them would leave everyone OFF and defeat the new default-on behavior.
+    // One symmetric toggle, default OFF. Only an explicit value overrides the
+    // default; the two legacy switches (requestReceipts + sendReceipts) are not read.
     if (typeof r.readReceipts === "boolean") out.readReceipts = r.readReceipts;
     if (typeof r.undoSend === "boolean") out.undoSend = r.undoSend;
     if (isUndoSeconds(r.undoSendSeconds)) out.undoSendSeconds = r.undoSendSeconds;

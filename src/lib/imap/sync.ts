@@ -260,14 +260,21 @@ function ingestEnvelope(
   const internalDate = msg.internalDate ? new Date(msg.internalDate).getTime() : null;
   const subject = env.subject ?? null;
 
-  // A read receipt (MDN) the recipient's client sent back: confirm the original
-  // message we sent as "read" and suppress the MDN itself — it's machinery, never
-  // a chat bubble. The original is named by In-Reply-To (RFC 8098 recommends it),
-  // with the References tail as a fallback. If we don't recognize the referenced
-  // id (not one of ours / receipt not requested), we still drop the noise.
-  if (direction === "in" && structureIsMdn(msg.bodyStructure)) {
-    const original = env.inReplyTo ?? references[references.length - 1] ?? null;
-    if (original) markReadReceipt(account.id, original, date);
+  // A read receipt (MDN) — machinery, NEVER a chat bubble, in EITHER direction:
+  //  • INCOMING (the recipient's client confirming our message was read): flip the
+  //    original message we sent to "read" (✓✓), then drop the MDN. Original named by
+  //    In-Reply-To (RFC 8098), References tail as fallback; if unrecognized we still
+  //    drop the noise.
+  //  • OUTGOING (our OWN auto-sent receipt, which Gmail files into All-Mail/Sent):
+  //    must be suppressed too, or the reader sees their own "Your message was
+  //    displayed" notice as an outgoing bubble (with the disposition-notification
+  //    part shown as an attachment). The `direction === "in"` guard used to let this
+  //    copy through — that was the leak.
+  if (structureIsMdn(msg.bodyStructure)) {
+    if (direction === "in") {
+      const original = env.inReplyTo ?? references[references.length - 1] ?? null;
+      if (original) markReadReceipt(account.id, original, date);
+    }
     return;
   }
 

@@ -267,11 +267,28 @@ async function doClientSync(mode: "new" | "older" = "new"): Promise<SyncResult> 
     : [];
   const tombstones = tombRows.map((r) => r.message_id);
   // Recent stubs (no body) so the relay's reconcile can sync flag changes + expunges.
+  // gm_thrid rides along so the relay can re-file a reply into its existing Gmail
+  // conversation (getThreadByGmThrid) even when the key drifted — see threadStubs.
   const stubs = accountId
     ? await clientAll(
         `SELECT id, account_id, thread_id, contact_id, mailbox, imap_uid, message_id,
-                date, direction, seen, flagged, in_inbox, read_receipt_at, send_state, bounce_reason
+                date, direction, seen, flagged, in_inbox, read_receipt_at, send_state, bounce_reason,
+                gm_thrid
            FROM messages WHERE account_id = ? ORDER BY COALESCE(internal_date, date) DESC LIMIT 400`,
+        [accountId],
+      )
+    : [];
+  // Thread identity stubs (id + key + owner, no aggregates). Without these the relay's
+  // :memory: threads table is EMPTY, so getThreadByKey/getThreadByGmThrid always miss
+  // and a reply whose key drifted — classically Gmail rewriting the SENDER's
+  // Message-ID, so the recipient's reply References the rewritten id, not our local
+  // one — gets filed as a brand-new "Re: …" thread instead of joining its home
+  // conversation. Hydrating these lets the relay redirect it into the right thread.
+  const threadStubs = accountId
+    ? await clientAll(
+        `SELECT id, account_id, contact_id, thread_key, subject
+           FROM threads WHERE account_id = ?
+           ORDER BY (last_message_at IS NULL), last_message_at DESC LIMIT 600`,
         [accountId],
       )
     : [];
@@ -280,6 +297,7 @@ async function doClientSync(mode: "new" | "older" = "new"): Promise<SyncResult> 
     syncState,
     tombstones,
     stubs,
+    threadStubs,
     mode,
   });
   if (!resp.ok) throw new Error(resp.error ?? "relay error");
