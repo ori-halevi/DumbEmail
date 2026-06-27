@@ -12,11 +12,27 @@
 FROM node:22-bookworm-slim AS deps
 WORKDIR /app
 # Toolchain so better-sqlite3 can compile if no prebuilt binary matches.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends python3 make g++ \
+# Retry up to 3x: an apt mirror dropping a connection mid-build is transient and
+# passes on a retry - don't fail a whole deploy over it.
+RUN for i in 1 2 3; do \
+        apt-get update \
+        && apt-get install -y --no-install-recommends python3 make g++ \
+        && break; \
+        if [ "$i" = 3 ]; then echo "apt failed after 3 attempts"; exit 1; fi; \
+        echo "apt attempt $i failed, retrying in 5s..."; sleep 5; \
+    done \
     && rm -rf /var/lib/apt/lists/*
 COPY package.json package-lock.json ./
-RUN npm ci
+# Make npm resilient to flaky registry connections, then retry the whole `npm ci`
+# a few times - same transient-network reasoning as apt above.
+RUN npm config set fetch-retries 5 \
+    && npm config set fetch-retry-mintimeout 10000 \
+    && npm config set fetch-retry-maxtimeout 60000 \
+    && for i in 1 2 3; do \
+        npm ci --no-audit --no-fund && break; \
+        if [ "$i" = 3 ]; then echo "npm ci failed after 3 attempts"; exit 1; fi; \
+        echo "npm ci attempt $i failed, retrying in 5s..."; sleep 5; \
+    done
 
 # ── builder: compile the Next.js standalone bundle ────────────────────────────
 FROM node:22-bookworm-slim AS builder

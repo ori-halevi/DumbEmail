@@ -193,10 +193,22 @@ if (-not $SkipClean) {
 }
 
 # -- build (abort on failure, leaving prod untouched) --------------------------
+# Retries up to 3 times: most build failures here are transient (apt/npm mirror
+# hiccups, or an OOM-killed `next build` on a busy home server) and pass on a
+# retry. Docker's layer cache makes a retry near-instant up to the failing step,
+# so this is cheap. Only a genuinely-broken build fails all three and aborts -
+# leaving the currently-running container exactly as it was.
 Step "building the app image (this can take a few minutes)"
-ssh $Server "cd $RemoteProject && $Compose build app"
-if ($LASTEXITCODE -ne 0) {
-  Die "BUILD FAILED - production is still running the previous image, nothing was restarted"
+$built = $false
+for ($b = 1; $b -le 3; $b++) {
+  if ($b -gt 1) { Write-Host "  retrying build (attempt $b of 3 - cached layers make this fast)..." -ForegroundColor Yellow }
+  ssh $Server "cd $RemoteProject && $Compose build app"
+  if ($LASTEXITCODE -eq 0) { $built = $true; break }
+  Write-Host "  build attempt $b failed (exit $LASTEXITCODE)" -ForegroundColor Yellow
+  Start-Sleep -Seconds 4
+}
+if (-not $built) {
+  Die "BUILD FAILED after 3 attempts - production is still running the previous image, nothing was restarted"
 }
 Ok "image built"
 

@@ -21,6 +21,7 @@ import type {
 import { displayNameFor, makeSnippet } from "../utils";
 import { parseListUnsubscribe } from "../mail/inspect";
 import { clientAll, clientExec, clientUpsert, clientBatch } from "./db/client-db";
+import { emitUnreadChanged } from "./unread-events";
 import {
   getContactsLocal,
   getContactLocal,
@@ -971,6 +972,10 @@ export async function deleteMessageLocalFirst(
 export async function messagesLocalFirst(
   threadId: string,
   withBodies: boolean,
+  // Commit "actually read" (flip \Seen + MDN + badge recompute). The caller passes
+  // false for the body fetch and true only once the load resolved while still on the
+  // thread, so backing out mid-load never confirms an unread message.
+  markRead = false,
 ): Promise<{
   thread: ThreadDTO;
   contact: ContactDTO | null;
@@ -992,18 +997,19 @@ export async function messagesLocalFirst(
   // member list (and indicator) is wiped on every open.
   const threadState = await getThreadStateLocal(accountId, threadId);
 
-  const resp = await relayPost("/api/sync/relay-thread",{ threadId, withBodies, contact: contact ?? null, thread, threadState: threadState ?? null, messages });
+  const resp = await relayPost("/api/sync/relay-thread",{ threadId, withBodies, markRead, contact: contact ?? null, thread, threadState: threadState ?? null, messages });
   if (!resp?.ok) return null;
 
   // Persist any bodies the relay fetched (ids are the client's stable ids → in-place).
   if (Array.isArray(resp.rawMessages) && resp.rawMessages.length) {
     await clientUpsert("messages", resp.rawMessages);
-    // Opening a thread marks its messages read (openThread on the relay flips \Seen),
-    // and the upsert above persisted seen=1 on each row — but NOT the thread/contact
-    // unread_count AGGREGATE the lists render their badge from. Without recomputing it
-    // here, the badge stays put after you read a chat ("entered but it still shows
-    // unread"). Re-derive both from the now-persisted seen flags, mirroring the
-    // flag-update recompute in client/sync.ts (contact = its 1:1 / non-group threads).
+  }
+  // The read commit flips \Seen (persisted by the upsert above) but NOT the
+  // thread/contact unread_count AGGREGATE the lists render their badge from. Recompute
+  // both from the now-persisted seen flags — only when we actually marked read, so a
+  // plain body fetch leaves the badge alone. Without this the badge stays put after
+  // you read a chat ("entered but it still shows unread").
+  if (markRead) {
     await clientBatch([
       {
         sql: `UPDATE threads SET unread_count =
@@ -1019,6 +1025,21 @@ export async function messagesLocalFirst(
         params: [accountId, String(thread.contact_id)],
       },
     ]);
+    // Tell any co-mounted lists (the desktop topics pane + contact rail, which stay
+    // mounted beside the open chat) to repaint their badge from the counts we just
+    // recomputed — otherwise they keep showing "unread" until the next sync. The
+    // read is the authoritative post-recompute value, not an optimistic guess.
+    const [fresh] = await clientAll<{ threadUnread: number; contactUnread: number }>(
+      `SELECT (SELECT unread_count FROM threads WHERE account_id = ? AND id = ?)   AS threadUnread,
+              (SELECT unread_count FROM contacts WHERE account_id = ? AND id = ?)  AS contactUnread`,
+      [accountId, threadId, accountId, String(thread.contact_id)],
+    );
+    emitUnreadChanged({
+      contactId: String(thread.contact_id),
+      threadId,
+      threadUnread: fresh?.threadUnread ?? 0,
+      contactUnread: fresh?.contactUnread ?? 0,
+    });
   }
   // Make attachments + inline cid images load in zero-state: the messageDTO URLs
   // point at the server (404s here), so swap them for blob URLs via the relay.

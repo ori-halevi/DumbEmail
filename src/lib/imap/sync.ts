@@ -1552,9 +1552,17 @@ export async function deleteContact(account: AccountRow, contactId: string): Pro
 export async function openThread(
   account: AccountRow,
   threadId: string,
+  opts: { markRead?: boolean } = {},
 ): Promise<{ bodiesFetched: number; bodiesError: boolean }> {
+  // markRead is DELIBERATELY decoupled from the body fetch. Opening a chat fires an
+  // async body load; if the user backs out mid-load to another chat, that request
+  // still finishes server-side — so marking read / sending the MDN as a side-effect
+  // of the fetch would falsely confirm a message the user never actually saw. The
+  // caller therefore fetches bodies first (markRead=false) and only re-calls with
+  // markRead=true once the load resolved AND it's still on this thread.
+  const markRead = opts.markRead === true;
   const missing = getMessagesMissingBody(account.id, threadId);
-  const unseen = getUnseenThreadMessages(account.id, threadId);
+  const unseen = markRead ? getUnseenThreadMessages(account.id, threadId) : [];
   let bodiesFetched = 0;
   let bodiesError = false;
   // `source: true` pulls the ENTIRE raw RFC822 message into a Buffer and
@@ -1687,36 +1695,41 @@ export async function openThread(
     }
   }
 
-  // Reciprocal read receipts (the symmetric WhatsApp-style deal): when the switch
-  // is on, reading an incoming message that asked for a receipt auto-sends our own
-  // MDN back — no manual confirm. Captured from `unseen` (the messages we're about
-  // to flip to read) BEFORE markThreadRead, filtered to incoming requests we haven't
-  // answered yet. Best-effort and AFTER the local read commits, so a flaky SMTP hop
-  // never blocks opening the chat; markMdnSent stops us re-sending on the next open.
-  const receiptTargets = readReceiptsOn(account)
-    ? unseen.filter((m) => m.direction === "in" && m.dn_to && m.mdn_sent !== 1)
-    : [];
+  // Everything below is the "the user actually read this" commit, gated on markRead
+  // (see the note at the top) — for a pure body fetch we skip it entirely so an
+  // abandoned load never flips \Seen, recomputes the badge, or fires a receipt.
+  if (markRead) {
+    // Reciprocal read receipts (the symmetric WhatsApp-style deal): when the switch
+    // is on, reading an incoming message that asked for a receipt auto-sends our own
+    // MDN back — no manual confirm. Captured from `unseen` (the messages we're about
+    // to flip to read) BEFORE markThreadRead, filtered to incoming requests we haven't
+    // answered yet. Best-effort and AFTER the local read commits, so a flaky SMTP hop
+    // never blocks opening the chat; markMdnSent stops us re-sending on the next open.
+    const receiptTargets = readReceiptsOn(account)
+      ? unseen.filter((m) => m.direction === "in" && m.dn_to && m.mdn_sent !== 1)
+      : [];
 
-  // Always clear the unread state locally so the badge reflects "read" at once,
-  // even when every body was already cached (no connection opened).
-  transaction(() => {
-    markThreadRead(account.id, threadId);
-    recomputeThread(threadId);
-    recomputeThreadParticipants(threadId);
-    const thread = getThread(account.id, threadId);
-    if (thread) recomputeContact(thread.contact_id);
-  });
+    // Clear the unread state locally so the badge reflects "read" at once, even when
+    // every body was already cached (no connection opened).
+    transaction(() => {
+      markThreadRead(account.id, threadId);
+      recomputeThread(threadId);
+      recomputeThreadParticipants(threadId);
+      const thread = getThread(account.id, threadId);
+      if (thread) recomputeContact(thread.contact_id);
+    });
 
-  for (const m of receiptTargets) {
-    try {
-      await sendMdn(account, {
-        to: m.dn_to as string,
-        originalMessageId: m.message_id,
-        subject: m.subject,
-      });
-      markMdnSent(account.id, m.id);
-    } catch {
-      // Best-effort: leave mdn_sent=0 so the next open retries the receipt.
+    for (const m of receiptTargets) {
+      try {
+        await sendMdn(account, {
+          to: m.dn_to as string,
+          originalMessageId: m.message_id,
+          subject: m.subject,
+        });
+        markMdnSent(account.id, m.id);
+      } catch {
+        // Best-effort: leave mdn_sent=0 so the next open retries the receipt.
+      }
     }
   }
 

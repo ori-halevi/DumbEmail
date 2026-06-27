@@ -27,6 +27,7 @@ import { signatureToAppend, styledBodyHtml, dirFor } from "@/lib/prefs/prefs";
 import type { TFunction } from "@/lib/i18n";
 import { formatListStamp } from "@/lib/client/format";
 import { dropContact, dropThread, getInbox, saveInbox } from "@/lib/client/snapshot";
+import { onUnreadChanged } from "@/lib/client/unread-events";
 import { warmInbox } from "@/lib/client/warm";
 import { avatarColor, contactMatchesQuery, displayNameFor, groupMatchesQuery } from "@/lib/utils";
 
@@ -578,6 +579,25 @@ export function ContactsScreen({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Live-repaint a contact's unread count when the open chat marks one of its topics
+  // read: on desktop this list stays mounted beside the conversation, so without
+  // this the contact's badge keeps showing the old count until the next sync.
+  useEffect(
+    () =>
+      onUnreadChanged((c) => {
+        setContacts((prev) =>
+          prev.map((ct) => (ct.id === c.contactId ? { ...ct, unreadCount: c.contactUnread } : ct)),
+        );
+        // A group IS one conversation, so its badge tracks the opened thread itself.
+        setGroups((prev) =>
+          prev.map((g) =>
+            g.threadId === c.threadId ? { ...g, unreadCount: c.threadUnread } : g,
+          ),
+        );
+      }),
+    [],
+  );
 
   // Debounced message search: as the query grows past 1 char, search the whole
   // mailbox (not just contact names) and show matching messages below.

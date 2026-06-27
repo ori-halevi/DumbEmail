@@ -7,6 +7,7 @@ import { api } from "@/lib/client/api";
 import type { ContactDTO, GroupThreadDTO } from "@/lib/api/dto";
 import { Avatar } from "@/components/Avatar";
 import { getInbox, saveInbox } from "@/lib/client/snapshot";
+import { onUnreadChanged } from "@/lib/client/unread-events";
 import { useT } from "@/components/prefs/PrefsProvider";
 
 // The collapsed leading pane of the desktop shell: a narrow column of contact
@@ -69,6 +70,21 @@ export function ContactsRail({
       alive = false;
     };
   }, [accountEmail]);
+
+  // Repaint a contact's badge the moment the open chat marks one of its topics read
+  // (this rail stays mounted beside the conversation on desktop).
+  useEffect(
+    () =>
+      onUnreadChanged((c) => {
+        setContacts((prev) =>
+          prev.map((ct) => (ct.id === c.contactId ? { ...ct, unreadCount: c.contactUnread } : ct)),
+        );
+        setGroups((prev) =>
+          prev.map((g) => (g.threadId === c.threadId ? { ...g, unreadCount: c.threadUnread } : g)),
+        );
+      }),
+    [],
+  );
 
   const items = useMemo<RailItem[]>(() => {
     const now = Date.now();

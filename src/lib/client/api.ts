@@ -552,9 +552,9 @@ export const api = {
 
   // Open the thread via the relay (server-side messageDTO + IMAP body fetch),
   // persisting bodies into OPFS.
-  messages: async (threadId: string, withBodies = false) => {
+  messages: async (threadId: string, withBodies = false, markRead = false) => {
     const { messagesLocalFirst } = await import("./local-first");
-    const local = await messagesLocalFirst(threadId, withBodies);
+    const local = await messagesLocalFirst(threadId, withBodies, markRead);
     if (local) return local;
     throw new Error("zero-state: thread not found in local store");
   },

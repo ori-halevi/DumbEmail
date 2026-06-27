@@ -278,7 +278,20 @@ export function ChatScreen({
   // Fit the chat to the space above the keyboard so opening it doesn't pan the
   // view (background + bubbles) off-screen — see the hook for the why.
   const screenRef = useRef<HTMLDivElement>(null);
-  useKeyboardViewport(screenRef);
+  // Whether the thread is parked at its foot — kept live by the scroll handler so
+  // the keyboard callback can consult the state from *before* the keyboard opened.
+  const atBottomRef = useRef(true);
+  // When the keyboard opens the surface is clamped to the space above it: the
+  // message list shrinks by the keyboard's height while its scrollTop is left
+  // untouched, so a thread that was parked at the foot now has the keyboard-sized
+  // gap below its last bubble — stranding it behind the keyboard. Re-pin to the
+  // latest message so the bubbles rise with the composer. We gate on the foot
+  // state captured *before* the clamp (atBottomRef, not a fresh isNearBottom()
+  // which the clamp has already thrown off) so a user reading scrollback isn't
+  // yanked down. On close, the same re-pin keeps the foot in view.
+  useKeyboardViewport(screenRef, true, () => {
+    if (atBottomRef.current) scrollToBottom();
+  });
 
   // This chat's parent in the spine — used by the header chevron (Header's
   // backHref) and as the cold-deep-link fallback. A 1:1 topic sits under the
@@ -476,10 +489,14 @@ export function ChatScreen({
 
         const needsBodies = cached.messages.some((m) => !m.hasBody);
         const needsRead = cached.messages.some((m) => !m.seen);
-        if (needsBodies || needsRead) {
-          if (needsBodies) setFetchingBodies(true);
+        if (needsBodies) {
+          setFetchingBodies(true);
           const stick = isNearBottom();
-          const full = await api.messages(threadId, true);
+          // markRead=false: a body fetch must NOT confirm the read, because the user
+          // can back out to another chat while it's still loading — that request
+          // finishes server-side regardless, so marking here would falsely confirm a
+          // message they never saw.
+          const full = await api.messages(threadId, true, false);
           if (!alive) return;
           mergeIn(full.messages);
           setThread(full.thread);
@@ -488,6 +505,13 @@ export function ChatScreen({
           // Keep the snapshot's bubbles in sync with the freshly fetched bodies.
           saveMessages(accountEmail, threadId, full.thread, full.contact, full.messages);
           if (stick) scrollToBottom();
+        }
+        // Now—and only now—the messages are loaded AND we're still on this thread
+        // (every await above bails on `!alive`). THIS is when the user actually got to
+        // read them, so commit the read: flip \Seen, drop the badge, auto-send any
+        // pending MDN. Backing out mid-load short-circuits before we reach here.
+        if (needsRead && alive) {
+          void api.messages(threadId, false, true).catch(() => {});
         }
       } catch (e) {
         // Don't throw the user to a hard error when we're simply offline (the global
@@ -517,10 +541,15 @@ export function ChatScreen({
     setFetchingBodies(true);
     const tid = threadId;
     try {
-      const full = await api.messages(threadId, true);
+      const full = await api.messages(threadId, true, false);
       if (threadIdRef.current !== tid) return; // switched away — drop stale result
       mergeIn(full.messages);
       setBodiesError(!!full.bodiesError);
+      // A manual retry means the user is here and waiting — commit the read now that
+      // the bodies arrived (the body fetch above deliberately didn't).
+      if (full.messages.some((m) => !m.seen)) {
+        void api.messages(threadId, false, true).catch(() => {});
+      }
     } catch {
       if (threadIdRef.current === tid) setBodiesError(true);
     } finally {
@@ -544,12 +573,17 @@ export function ChatScreen({
     try {
       const { newCount } = await api.sync();
       const stick = isNearBottom();
-      const full = await api.messages(tid, newCount > 0);
+      const full = await api.messages(tid, newCount > 0, false);
       if (threadIdRef.current !== tid) return true; // switched away — drop stale data
       mergeIn(full.messages);
       setThread(full.thread);
       setContact(full.contact);
       if (newCount > 0 && (stick || manual)) scrollToBottom("smooth");
+      // New mail landed in the chat the user is actively looking at (this poll only
+      // runs while visible, and we're still on `tid`) → mark it read, like WhatsApp.
+      if (newCount > 0) {
+        void api.messages(tid, false, true).catch(() => {});
+      }
       if (manual)
         setSyncNote(newCount > 0 ? t("chat.syncAdded", { count: newCount }) : t("chat.syncNone"));
       return true;
@@ -1858,6 +1892,9 @@ export function ChatScreen({
           composer, like a real chat, and stays put when the keyboard opens. */}
       <div
         ref={scrollRef}
+        onScroll={() => {
+          atBottomRef.current = isNearBottom();
+        }}
         className="scroll-area flex flex-1 flex-col overflow-y-auto px-3 py-3"
       >
         {/* Bubbles are already on screen (from cache) but their bodies are still
@@ -3050,9 +3087,10 @@ function ExcludedRecipientsChip({
       ? t("chat.notSentToOne", { name: firstName(nameOf(excluded[0])) })
       : t("chat.notSentToMany", { count: excluded.length });
   return (
-    <div className={`mt-0.5 flex ${out ? "justify-end" : "justify-start"}`}>
+    <div className={`mt-0.5 flex ${out ? "justify-end" : "justify-start"}`} dir="rtl">
       <button
         onClick={() => setOpen(true)}
+        dir="auto"
         className="flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.65625rem] active:scale-95"
         style={{
           background: "var(--chat-panel)",

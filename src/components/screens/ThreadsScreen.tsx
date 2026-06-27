@@ -36,6 +36,7 @@ import { useLongPress } from "@/components/util/useLongPress";
 import { useBackClose, useScreenBack } from "@/components/util/useBackClose";
 import { useScrollRestore } from "@/components/util/useScrollRestore";
 import { dropContact, dropThread, getThreads, saveThreads } from "@/lib/client/snapshot";
+import { onUnreadChanged } from "@/lib/client/unread-events";
 import { formatListStamp } from "@/lib/client/format";
 import { useT } from "@/components/prefs/PrefsProvider";
 
@@ -233,6 +234,21 @@ export function ThreadsScreen({
       alive = false;
     };
   }, [contactId, reloadKey, accountEmail]);
+
+  // Live-repaint the badge when the open chat marks a topic read: this pane stays
+  // mounted beside the conversation on desktop, so without this the topic row (and
+  // the contact's header count) keep showing "unread" until the next sync.
+  useEffect(
+    () =>
+      onUnreadChanged((c) => {
+        if (c.contactId !== contactId) return;
+        setThreads((prev) =>
+          prev.map((t) => (t.id === c.threadId ? { ...t, unreadCount: c.threadUnread } : t)),
+        );
+        setContact((prev) => (prev ? { ...prev, unreadCount: c.contactUnread } : prev));
+      }),
+    [contactId],
+  );
 
   const contactName = contact ? contact.customName || contact.name : tr("common.loading");
   // Saved Messages — the chat with yourself (this contact is your own address).

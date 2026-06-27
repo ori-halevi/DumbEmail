@@ -35,13 +35,17 @@ export async function POST(req: NextRequest) {
   const body = (await req.json().catch(() => ({}))) as {
     threadId?: string;
     withBodies?: boolean;
+    // Commit "the user actually read this": flip \Seen, recompute the badge, and
+    // auto-send any pending MDN. Kept separate from withBodies so a body fetch that
+    // the user abandoned mid-load never marks the thread read (see openThread).
+    markRead?: boolean;
     contact?: Row | null;
     thread?: Row | null;
     threadState?: Row | null;
     messages?: Row[];
     creds?: ClientCredsPayload;
   };
-  const { threadId, withBodies, contact, thread, threadState, messages = [] } = body;
+  const { threadId, withBodies, markRead, contact, thread, threadState, messages = [] } = body;
   if (!threadId || !thread) {
     return NextResponse.json({ error: "threadId/thread required" }, { status: 400 });
   }
@@ -67,11 +71,12 @@ export async function POST(req: NextRequest) {
     if (threadState) insertRow(mem, "thread_state", threadState, account.id);
     for (const m of messages) insertRow(mem, "messages", m, account.id);
 
-    // Fetch any missing bodies from IMAP (and mark read) — the reason this can't
-    // be a pure local read.
+    // Fetch any missing bodies from IMAP, and/or commit the read (flip \Seen + MDN)
+    // when markRead — the reason this can't be a pure local read. The two are
+    // separate calls so an abandoned body load never confirms an unread message.
     let bodiesError = false;
-    if (withBodies) {
-      const r = await runWithDb(mem, () => openThread(acct, threadId));
+    if (withBodies || markRead) {
+      const r = await runWithDb(mem, () => openThread(acct, threadId, { markRead: !!markRead }));
       bodiesError = r.bodiesError;
     }
 
