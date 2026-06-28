@@ -422,8 +422,8 @@ function hydrateThreadStubs(
 ): Set<string> {
   const ids = new Set<string>();
   const ins = mem.prepare(
-    `INSERT OR IGNORE INTO threads (id, account_id, contact_id, thread_key, subject)
-     VALUES (?, ?, ?, ?, ?)`,
+    `INSERT OR IGNORE INTO threads (id, account_id, contact_id, thread_key, subject, gm_thrid)
+     VALUES (?, ?, ?, ?, ?, ?)`,
   );
   for (const s of stubs) {
     if (!s.id || !s.thread_key) continue;
@@ -434,6 +434,9 @@ function hydrateThreadStubs(
       (s.contact_id as string) ?? "",
       String(s.thread_key),
       s.subject == null ? null : String(s.subject),
+      // The thread's Gmail THRID, so getThreadByGmThrid resolves the home thread by a
+      // direct thread lookup — no dependency on a message stub being in the window.
+      s.gm_thrid == null ? null : String(s.gm_thrid),
     );
     ids.add(id);
   }

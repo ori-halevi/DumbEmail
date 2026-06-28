@@ -304,16 +304,24 @@ export function upsertThread(
   contactId: string,
   threadKey: string,
   subject: string | null,
+  // Gmail X-GM-THRID, when known (the ingest path passes it). Denormalized onto the
+  // thread so getThreadByGmThrid resolves a drifted reply by a single-table lookup,
+  // independent of whether the establishing message's stub is in the relay's
+  // hydration window. COALESCE means the first message to carry a THRID sets it and
+  // later ones never clobber it. The send/compose path has no THRID yet → omitted
+  // (stays NULL until the server copy syncs back carrying it).
+  gmThrid: string | null = null,
 ): string {
   const row = db
     .prepare(
-      `INSERT INTO threads (id, account_id, contact_id, thread_key, subject)
-       VALUES (?, ?, ?, ?, ?)
+      `INSERT INTO threads (id, account_id, contact_id, thread_key, subject, gm_thrid)
+       VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT(account_id, thread_key) DO UPDATE SET
-         subject = COALESCE(threads.subject, excluded.subject)
+         subject  = COALESCE(threads.subject, excluded.subject),
+         gm_thrid = COALESCE(threads.gm_thrid, excluded.gm_thrid)
        RETURNING id`,
     )
-    .get(uuid(), accountId, contactId, threadKey, subject) as { id: string };
+    .get(uuid(), accountId, contactId, threadKey, subject, gmThrid) as { id: string };
   return row.id;
 }
 
@@ -352,6 +360,16 @@ export function getThreadByGmThrid(
   accountId: string,
   gmThrid: string,
 ): ThreadRow | undefined {
+  // Prefer the THRID denormalized onto the thread row — a single-table lookup that
+  // resolves even when the conversation's establishing message isn't in the relay's
+  // hydrated stub window (the fragility that split same-THRID mail into two topics).
+  const direct = db
+    .prepare(`SELECT * FROM threads WHERE account_id = ? AND gm_thrid = ? LIMIT 1`)
+    .get(accountId, gmThrid) as ThreadRow | undefined;
+  if (direct) return direct;
+  // Fallback for threads written before gm_thrid lived on the row (column still NULL):
+  // find it via a message we filed under this THRID. They self-heal — the next
+  // message to re-file through upsertThread's COALESCE stamps the thread column.
   return db
     .prepare(
       `SELECT t.* FROM threads t

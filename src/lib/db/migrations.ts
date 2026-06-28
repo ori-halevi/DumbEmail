@@ -52,4 +52,8 @@ export const ADDITIVE_COLUMNS: AdditiveColumn[] = [
   { table: "accounts", column: "started_at", decl: "INTEGER" },
   // IMAP RFC822.SIZE captured at sync — lets openThread skip the per-open size FETCH.
   { table: "messages", column: "rfc822_size", decl: "INTEGER" },
+  // Gmail X-GM-THRID denormalized onto the thread — robust THRID re-file (a drifted
+  // reply resolves by a single-table thread lookup, not a message-join that needs the
+  // establishing message's stub hydrated). See upsertThread / getThreadByGmThrid.
+  { table: "threads", column: "gm_thrid", decl: "TEXT" },
 ];

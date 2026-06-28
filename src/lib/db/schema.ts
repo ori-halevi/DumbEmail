@@ -114,6 +114,11 @@ CREATE TABLE IF NOT EXISTS threads (
   -- Derived classification of the conversation's other side:
   -- 'person' | 'channel' (newsletter / mailing list) | 'bot' (no-reply/transactional).
   sender_type     TEXT,
+  -- Gmail X-GM-THRID denormalized onto the thread (the first message to carry one
+  -- sets it; see upsertThread). Lets getThreadByGmThrid resolve a drifted reply by a
+  -- single-table lookup, with no dependency on the establishing message's stub being
+  -- in the relay's hydration window — the robust form of the THRID re-file.
+  gm_thrid        TEXT,
   UNIQUE(account_id, thread_key)
 );
 CREATE INDEX IF NOT EXISTS idx_threads_contact_last

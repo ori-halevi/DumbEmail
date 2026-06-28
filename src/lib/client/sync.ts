@@ -342,7 +342,7 @@ async function doClientSync(mode: "new" | "older" = "new"): Promise<SyncResult> 
   // conversation. Hydrating these lets the relay redirect it into the right thread.
   const threadStubs = accountId
     ? await clientAll(
-        `SELECT id, account_id, contact_id, thread_key, subject
+        `SELECT id, account_id, contact_id, thread_key, subject, gm_thrid
            FROM threads WHERE account_id = ?
            ORDER BY (last_message_at IS NULL), last_message_at DESC LIMIT 600`,
         [accountId],

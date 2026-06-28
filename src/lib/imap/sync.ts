@@ -320,6 +320,10 @@ function ingestEnvelope(
     contactId,
     existingThread ? existingThread.thread_key : threadKey,
     subject,
+    // Stamp the thread with this message's Gmail THRID (COALESCE keeps the first one).
+    // So a later same-THRID message resolves the home thread by a direct thread lookup
+    // even if this establishing message has aged out of the relay's stub window.
+    gmThrid,
   );
 
   const flags = msg.flags ?? new Set<string>();

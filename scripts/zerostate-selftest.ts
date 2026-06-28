@@ -154,6 +154,9 @@ check("sync_state cursor query", () => {
 check("stubs query (sync upload)", () => {
   db.prepare(`SELECT id, account_id, thread_id, contact_id, mailbox, imap_uid, message_id, date, direction, seen, flagged, in_inbox, gm_thrid FROM messages ORDER BY COALESCE(internal_date, date) DESC LIMIT 400`).all();
 });
+check("threadStubs query (sync upload)", () => {
+  db.prepare(`SELECT id, account_id, contact_id, thread_key, subject, gm_thrid FROM threads WHERE account_id = ? ORDER BY (last_message_at IS NULL), last_message_at DESC LIMIT 600`).all(A);
+});
 
 // ── Reply re-filing via hydrated stubs (the "Re: …" thread-split fix) ───────────
 // Zero-state: the relay's :memory: starts with no thread rows, so a reply whose key
@@ -162,24 +165,41 @@ check("stubs query (sync upload)", () => {
 // the relay hydrates them so getThreadByGmThrid finds the home thread and upsertThread
 // re-files the reply into it. Replicate that exact SQL here.
 console.log("Reply re-filing via hydrated stubs (thread-split fix):");
-check("hydrateThreadStubs + gm_thrid stub → getThreadByGmThrid finds home thread", () => {
-  // Client-side ids/keys for an existing Gmail conversation "tG".
-  db.prepare(`INSERT OR IGNORE INTO threads (id, account_id, contact_id, thread_key, subject) VALUES (?, ?, ?, ?, ?)`)
-    .run("tG", A, "c1", "mid:<root@gmail.com>", "ראשי");
-  // A recent message stub of that thread carrying the Gmail thread id.
-  db.prepare(`INSERT OR IGNORE INTO messages (id, account_id, thread_id, contact_id, mailbox, imap_uid, message_id, date, direction, seen, flagged, in_inbox, gm_thrid, has_body) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`)
-    .run("mG1", A, "tG", "c1", "All", 20, "<root@gmail.com>", now, "out", 1, 0, 1, "THRID-123");
-  // The drifted reply arrives with the SAME X-GM-THRID but a DIFFERENT key.
-  const home = db.prepare(`SELECT t.* FROM threads t JOIN messages m ON m.thread_id = t.id WHERE m.account_id = ? AND m.gm_thrid = ? LIMIT 1`).get(A, "THRID-123") as { id: string; thread_key: string } | undefined;
-  if (!home || home.id !== "tG") throw new Error(`gm_thrid did not resolve home thread: ${JSON.stringify(home)}`);
-  // upsertThread on the home key re-files into the SAME thread id (no new "Re:" row).
-  const refiled = db.prepare(`INSERT INTO threads (id, account_id, contact_id, thread_key, subject) VALUES (?, ?, ?, ?, ?) ON CONFLICT(account_id, thread_key) DO UPDATE SET subject = COALESCE(threads.subject, excluded.subject) RETURNING id`).get("new-uuid", A, "c1", home.thread_key, "Re: ראשי") as { id: string };
+// ROBUST path: gm_thrid is denormalized onto the thread row, so a drifted reply
+// resolves the home thread by a SINGLE-TABLE lookup — with NO dependency on the
+// establishing message's stub being in the hydrated window (the fragility that split
+// same-THRID mail into two topics). Mirrors hydrateThreadStubs (6-col insert) +
+// getThreadByGmThrid (direct lookup) + upsertThread (COALESCE on subject + gm_thrid).
+check("thread-column gm_thrid → getThreadByGmThrid resolves home thread (no message stub)", () => {
+  db.prepare(`INSERT OR IGNORE INTO threads (id, account_id, contact_id, thread_key, subject, gm_thrid) VALUES (?, ?, ?, ?, ?, ?)`)
+    .run("tG", A, "c1", "mid:<root@gmail.com>", "ראשי", "THRID-123");
+  // Direct thread lookup — note: NO message row exists for this thread.
+  const home = db.prepare(`SELECT * FROM threads WHERE account_id = ? AND gm_thrid = ? LIMIT 1`).get(A, "THRID-123") as { id: string; thread_key: string } | undefined;
+  if (!home || home.id !== "tG") throw new Error(`thread-column gm_thrid did not resolve home thread: ${JSON.stringify(home)}`);
+  // upsertThread on the home key re-files into the SAME thread id (no new "Re:" row);
+  // COALESCE keeps the existing subject + gm_thrid.
+  const refiled = db.prepare(`INSERT INTO threads (id, account_id, contact_id, thread_key, subject, gm_thrid) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(account_id, thread_key) DO UPDATE SET subject = COALESCE(threads.subject, excluded.subject), gm_thrid = COALESCE(threads.gm_thrid, excluded.gm_thrid) RETURNING id`).get("new-uuid", A, "c1", home.thread_key, "Re: ראשי", "THRID-123") as { id: string };
   if (refiled.id !== "tG") throw new Error(`reply forged a new thread instead of re-filing: ${refiled.id}`);
-  const subj = (db.prepare(`SELECT subject FROM threads WHERE id='tG'`).get() as { subject: string }).subject;
-  if (subj !== "ראשי") throw new Error(`re-file clobbered the subject: ${subj}`);
-  // cleanup so later counts hold
-  db.prepare(`DELETE FROM messages WHERE id='mG1'`).run();
+  const row = db.prepare(`SELECT subject, gm_thrid FROM threads WHERE id='tG'`).get() as { subject: string; gm_thrid: string };
+  if (row.subject !== "ראשי") throw new Error(`re-file clobbered the subject: ${row.subject}`);
+  if (row.gm_thrid !== "THRID-123") throw new Error(`re-file clobbered gm_thrid: ${row.gm_thrid}`);
   db.prepare(`DELETE FROM threads WHERE id='tG'`).run();
+});
+// LEGACY fallback: a thread written before gm_thrid lived on the row (column NULL)
+// still resolves via a message filed under the THRID (the message-join), so existing
+// data keeps working until it self-heals through upsertThread's COALESCE.
+check("legacy fallback: message-join gm_thrid → getThreadByGmThrid resolves home thread", () => {
+  db.prepare(`INSERT OR IGNORE INTO threads (id, account_id, contact_id, thread_key, subject) VALUES (?, ?, ?, ?, ?)`)
+    .run("tL", A, "c1", "mid:<legacy@gmail.com>", "ישן");
+  db.prepare(`INSERT OR IGNORE INTO messages (id, account_id, thread_id, contact_id, mailbox, imap_uid, message_id, date, direction, seen, flagged, in_inbox, gm_thrid, has_body) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`)
+    .run("mL1", A, "tL", "c1", "All", 21, "<legacy@gmail.com>", now, "out", 1, 0, 1, "THRID-legacy");
+  // Direct lookup misses (thread column NULL); the fallback join resolves it.
+  const direct = db.prepare(`SELECT * FROM threads WHERE account_id = ? AND gm_thrid = ? LIMIT 1`).get(A, "THRID-legacy");
+  if (direct) throw new Error(`legacy thread unexpectedly had gm_thrid set`);
+  const home = db.prepare(`SELECT t.* FROM threads t JOIN messages m ON m.thread_id = t.id WHERE m.account_id = ? AND m.gm_thrid = ? LIMIT 1`).get(A, "THRID-legacy") as { id: string } | undefined;
+  if (!home || home.id !== "tL") throw new Error(`legacy fallback did not resolve home thread: ${JSON.stringify(home)}`);
+  db.prepare(`DELETE FROM messages WHERE id='mL1'`).run();
+  db.prepare(`DELETE FROM threads WHERE id='tL'`).run();
 });
 
 console.log("local-first mutations (exact SQL):");

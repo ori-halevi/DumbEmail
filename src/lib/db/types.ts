@@ -61,6 +61,7 @@ export interface ThreadRow {
   participants_json: string | null; // JSON array of {address,name} — everyone but us
   is_group: number; // 0/1 — 2+ other participants
   sender_type: string | null; // "person" | "channel" | "bot" (derived)
+  gm_thrid: string | null; // Gmail X-GM-THRID denormalized onto the thread (robust re-file)
   // Populated only by reads that LEFT JOIN thread_state (getThread); the user's
   // alias + local flags for this conversation/group. Absent on plain reads.
   custom_name?: string | null;

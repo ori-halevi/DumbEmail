@@ -73,6 +73,12 @@ function migrate(db: Database.Database): void {
       `CREATE INDEX IF NOT EXISTS idx_messages_contact_inbox ON messages(contact_id, in_inbox);
        CREATE INDEX IF NOT EXISTS idx_messages_thread_inbox ON messages(thread_id, in_inbox);`,
     );
+    // Backs getThreadByGmThrid's single-table THRID lookup. Created HERE (not in
+    // schema.ts) because it references the gm_thrid column, which only exists after
+    // the ADDITIVE_COLUMNS loop above — same reason as the in_inbox indexes.
+    db.exec(
+      `CREATE INDEX IF NOT EXISTS idx_threads_gm_thrid ON threads(account_id, gm_thrid);`,
+    );
   }
 
   // One-time avatar-cache resets (bump the version as the resolver chain changes):
