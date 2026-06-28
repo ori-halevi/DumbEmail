@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { Link2, Check, Copy } from "lucide-react";
 import { usePrefs } from "@/components/prefs/PrefsProvider";
+import { useCopyToClipboard } from "@/components/util/useCopyToClipboard";
 
 // A subtle, copyable display of the app's OWN url — read live from the browser
 // (location.origin), so it always reflects the current domain even after a
@@ -12,7 +13,7 @@ import { usePrefs } from "@/components/prefs/PrefsProvider";
 export function AppLink() {
   const { locale } = usePrefs();
   const [origin, setOrigin] = useState("");
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopyToClipboard();
 
   useEffect(() => setOrigin(window.location.origin), []);
   if (!origin) return null;
@@ -20,19 +21,9 @@ export function AppLink() {
   const label = locale === "he" ? "כתובת האפליקציה" : "App link";
   const copiedLabel = locale === "he" ? "הועתק" : "Copied";
 
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(origin);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      /* clipboard blocked — the url is still visible to select manually */
-    }
-  }
-
   return (
     <button
-      onClick={copy}
+      onClick={() => copy(origin)}
       title={label}
       className="mt-3 flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start active:bg-black/5"
       style={{ border: "1px solid var(--border)" }}

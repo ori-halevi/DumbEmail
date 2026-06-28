@@ -26,7 +26,8 @@ import { useScreenBack } from "@/components/util/useBackClose";
 import { usePrefs } from "@/components/prefs/PrefsProvider";
 import type { MessageKey } from "@/lib/i18n";
 import { api, type AdminStatus } from "@/lib/client/api";
-import { formatNumber } from "@/lib/client/format";
+import { formatNumber, formatBytes, formatDateTime } from "@/lib/client/format";
+import { STATUS_COLOR, STATUS_KEY } from "@/lib/client/account-status";
 import type { AccountDataDTO, AdminAccountDTO, AdminDataInventoryDTO, AdminOverviewDTO } from "@/lib/api/dto";
 import { AccountDataView } from "@/components/AccountDataView";
 
@@ -39,31 +40,6 @@ const TABS: { id: TabId; labelKey: MessageKey; Icon: LucideIcon }[] = [
   { id: "data", labelKey: "admin.tab.data", Icon: Server },
   { id: "maintenance", labelKey: "admin.tab.maintenance", Icon: Wrench },
 ];
-
-const STATUS_COLOR: Record<string, { color: string; bg: string }> = {
-  active: { color: "#15803d", bg: "#dcfce7" },
-  pending: { color: "#b45309", bg: "#fef3c7" },
-  suspended: { color: "#b91c1c", bg: "#fee2e2" },
-  error: { color: "#b91c1c", bg: "#fee2e2" },
-};
-const STATUS_KEY: Record<string, MessageKey> = {
-  active: "admin.status.active",
-  pending: "admin.status.pending",
-  suspended: "admin.status.suspended",
-  error: "admin.status.error",
-};
-
-function formatBytes(n: number): string {
-  if (!n || n <= 0) return "0 B";
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  let v = n;
-  let i = 0;
-  while (v >= 1024 && i < units.length - 1) {
-    v /= 1024;
-    i++;
-  }
-  return `${v.toFixed(v < 10 && i > 0 ? 1 : 0)} ${units[i]}`;
-}
 
 export function AdminScreen({ myEmail }: { myEmail: string }) {
   const { t, locale } = usePrefs();
@@ -80,16 +56,7 @@ export function AdminScreen({ myEmail }: { myEmail: string }) {
   useScreenBack();
 
   const when = useCallback(
-    (ms: number | null): string =>
-      ms
-        ? new Date(ms).toLocaleString(locale === "he" ? "he-IL" : "en-US", {
-            day: "2-digit",
-            month: "2-digit",
-            year: "2-digit",
-            hour: "2-digit",
-            minute: "2-digit",
-          })
-        : t("common.none"),
+    (ms: number | null): string => (ms ? formatDateTime(ms, locale) : t("common.none")),
     [locale, t],
   );
 

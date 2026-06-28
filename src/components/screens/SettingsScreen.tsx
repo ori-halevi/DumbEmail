@@ -46,21 +46,10 @@ import {
   type SignatureMode,
 } from "@/lib/prefs/prefs";
 import { avatarColor, displayNameFor } from "@/lib/utils";
+import { STATUS_COLOR, STATUS_KEY } from "@/lib/client/account-status";
+import { formatDateTime } from "@/lib/client/format";
 
 const APP_VERSION = "0.1.0";
-
-const STATUS_COLOR: Record<string, { color: string; bg: string }> = {
-  active: { color: "#15803d", bg: "#dcfce7" },
-  pending: { color: "#b45309", bg: "#fef3c7" },
-  suspended: { color: "#b91c1c", bg: "#fee2e2" },
-  error: { color: "#b91c1c", bg: "#fee2e2" },
-};
-const STATUS_KEY: Record<string, "admin.status.active" | "admin.status.pending" | "admin.status.suspended" | "admin.status.error"> = {
-  active: "admin.status.active",
-  pending: "admin.status.pending",
-  suspended: "admin.status.suspended",
-  error: "admin.status.error",
-};
 
 const LANGS: LangPref[] = ["system", "he", "en"];
 const LANG_FLAG: Record<LangPref, "il" | "us" | null> = { system: null, he: "il", en: "us" };
@@ -112,13 +101,7 @@ export function SettingsScreen({
 
   function when(ms: number | null): string {
     if (!ms) return t("common.none");
-    return new Date(ms).toLocaleString(locale === "he" ? "he-IL" : "en-US", {
-      day: "2-digit",
-      month: "2-digit",
-      year: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
+    return formatDateTime(ms, locale);
   }
 
   async function saveName() {

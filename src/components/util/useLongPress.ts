@@ -21,6 +21,14 @@ type Options = {
 // the same menu instead of the browser's. Mirrors the message-bubble gesture in
 // ChatScreen, factored out so every long-press row in the app shares one
 // implementation — fix a gesture quirk here and it's fixed everywhere.
+// Finger travel (px) that cancels a pending long-press — beyond this the user is
+// scrolling/swiping, not holding.
+const MOVE_CANCEL_PX = 10;
+// A touch-driven `contextmenu` lands within this window of the last touch event;
+// inside it we ignore the contextmenu (our hold timer already fired), so only a
+// genuine mouse right-click (no recent touch) opens the menu.
+const TOUCH_CONTEXTMENU_WINDOW_MS = 1200;
+
 export function useLongPress(onLongPress: () => void, opts: Options = {}) {
   const { delay = 500, onTap } = opts;
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -69,7 +77,8 @@ export function useLongPress(onLongPress: () => void, opts: Options = {}) {
       const s = startPos.current;
       if (!s) return;
       const t = e.touches[0];
-      if (Math.abs(t.clientX - s.x) > 10 || Math.abs(t.clientY - s.y) > 10) cancel();
+      if (Math.abs(t.clientX - s.x) > MOVE_CANCEL_PX || Math.abs(t.clientY - s.y) > MOVE_CANCEL_PX)
+        cancel();
     },
     onTouchEnd: (e: TouchEvent) => {
       lastTouch.current = e.timeStamp;
@@ -85,7 +94,7 @@ export function useLongPress(onLongPress: () => void, opts: Options = {}) {
       // A contextmenu raised by a touch hold (our timer already owns it) — ignore,
       // or it would fire onLongPress twice. Only a genuine mouse right-click, with
       // no touch just before it, opens the menu.
-      if (lastTouch.current && e.timeStamp - lastTouch.current < 1200) return;
+      if (lastTouch.current && e.timeStamp - lastTouch.current < TOUCH_CONTEXTMENU_WINDOW_MS) return;
       onLongPress();
     },
     onClickCapture: (e: MouseEvent) => {

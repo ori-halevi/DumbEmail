@@ -2,6 +2,7 @@
 import crypto from "node:crypto";
 import { statSync } from "node:fs";
 import { db } from "./index";
+import { THREAD_AGGREGATE_SET, CONTACT_AGGREGATE_SET } from "./aggregate-sql";
 import { env } from "../env";
 import type {
   AccountRow,
@@ -1036,11 +1037,7 @@ export function adoptServerIdentity(
 
 export function recomputeThread(threadId: string): void {
   db.prepare(
-    `UPDATE threads SET
-       message_count   = (SELECT COUNT(*) FROM messages WHERE thread_id = threads.id),
-       unread_count    = (SELECT COUNT(*) FROM messages WHERE thread_id = threads.id AND seen = 0),
-       last_message_at = (SELECT MAX(COALESCE(internal_date, date)) FROM messages WHERE thread_id = threads.id),
-       snippet         = (SELECT COALESCE(NULLIF(snippet, ''), subject) FROM messages WHERE thread_id = threads.id ORDER BY COALESCE(internal_date, date) DESC LIMIT 1),
+    `UPDATE threads SET ${THREAD_AGGREGATE_SET},
        subject         = COALESCE(subject, (SELECT subject FROM messages WHERE thread_id = threads.id ORDER BY COALESCE(internal_date, date) ASC LIMIT 1))
      WHERE id = ?`,
   ).run(threadId);
@@ -1112,26 +1109,9 @@ export function recomputeThreadParticipants(threadId: string): void {
 }
 
 export function recomputeContact(contactId: string): void {
-  // Scope the contact's 1:1 aggregates to its NON-group threads only. A thread
-  // keeps its original owner-contact even after reply-all turns it into a group
-  // (is_group=1), but the UI shows that contact only their direct threads
-  // (listThreadsByContact filters is_group=0). Counting group traffic here would
-  // leave the 1:1 chat row with an inflated, unclearable unread badge and a
-  // snippet/last-time bled through from a group conversation.
-  db.prepare(
-    `UPDATE contacts SET
-       message_count   = (SELECT COUNT(*) FROM messages m JOIN threads t ON t.id = m.thread_id
-                            WHERE m.contact_id = contacts.id AND t.is_group = 0),
-       unread_count    = (SELECT COUNT(*) FROM messages m JOIN threads t ON t.id = m.thread_id
-                            WHERE m.contact_id = contacts.id AND t.is_group = 0 AND m.seen = 0),
-       last_message_at = (SELECT MAX(COALESCE(m.internal_date, m.date)) FROM messages m JOIN threads t ON t.id = m.thread_id
-                            WHERE m.contact_id = contacts.id AND t.is_group = 0),
-       last_snippet    = (SELECT COALESCE(NULLIF(m.snippet, ''), m.subject) FROM messages m
-                            JOIN threads t ON t.id = m.thread_id
-                            WHERE m.contact_id = contacts.id AND t.is_group = 0
-                            ORDER BY COALESCE(m.internal_date, m.date) DESC LIMIT 1)
-     WHERE id = ?`,
-  ).run(contactId);
+  // Scope the contact's 1:1 aggregates to NON-group threads only — see the
+  // CONTACT_AGGREGATE_SET doc-comment for why this is a HARD invariant.
+  db.prepare(`UPDATE contacts SET ${CONTACT_AGGREGATE_SET} WHERE id = ?`).run(contactId);
 }
 
 // ── Deleting topics / groups / contacts (the 🟡 local "delete for me" layer) ──

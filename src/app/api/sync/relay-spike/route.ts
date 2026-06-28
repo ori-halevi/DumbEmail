@@ -10,42 +10,12 @@ import { syncAccount, backfillAccount, searchAndImport } from "@/lib/imap/sync";
 import { relayAccount, type ClientCredsPayload } from "@/lib/imap/relay-creds";
 import { accountRateLimit } from "@/lib/security/route-limit";
 import { stableId } from "@/lib/sync/stable-id";
-
-type Row = Record<string, unknown>;
-
-// A message's stable natural key — Message-ID, or mailbox:UID when it has none.
-// Used to match server rows against the client's uploaded reconcile stubs.
-function msgKey(m: Row): string {
-  return (m.message_id as string) || `${m.mailbox}:${m.imap_uid}`;
-}
-
-function rekeyDelta(
-  accountId: string,
-  contacts: Row[],
-  threads: Row[],
-  messages: Row[],
-): void {
-  const contactMap = new Map<string, string>();
-  for (const c of contacts) {
-    const sid = stableId(accountId, "contact", c.email as string);
-    contactMap.set(c.id as string, sid);
-    c.id = sid;
-  }
-  const threadMap = new Map<string, string>();
-  for (const t of threads) {
-    const sid = stableId(accountId, "thread", t.thread_key as string);
-    threadMap.set(t.id as string, sid);
-    t.id = sid;
-    if (t.contact_id) t.contact_id = contactMap.get(t.contact_id as string) ?? t.contact_id;
-  }
-  for (const m of messages) {
-    // Message-ID is the stable identity; fall back to mailbox+UID when absent.
-    const key = (m.message_id as string) || `${m.mailbox}:${m.imap_uid}`;
-    m.id = stableId(accountId, "message", key);
-    if (m.contact_id) m.contact_id = contactMap.get(m.contact_id as string) ?? m.contact_id;
-    if (m.thread_id) m.thread_id = threadMap.get(m.thread_id as string) ?? m.thread_id;
-  }
-}
+import {
+  hydrateAccountRow,
+  messageNaturalKey as msgKey,
+  rekeyRows as rekeyDelta,
+  type Row,
+} from "@/lib/imap/relay-hydrate";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
@@ -290,29 +260,6 @@ export async function POST(req: NextRequest) {
     // point: the server keeps nothing of the user's mail on disk.
     mem.close();
   }
-}
-
-function hydrateAccountRow(mem: Database.Database, a: AccountRow): void {
-  mem
-    .prepare(
-      `INSERT INTO accounts
-         (id, email, display_name, imap_host, imap_port, app_password_enc,
-          auth_type, status, created_at, last_sync_at, prefs_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(
-      a.id,
-      a.email,
-      a.display_name,
-      a.imap_host,
-      a.imap_port,
-      a.app_password_enc,
-      a.auth_type,
-      a.status,
-      a.created_at,
-      a.last_sync_at,
-      a.prefs_json,
-    );
 }
 
 /** Inject the client's per-mailbox UID cursors so the engine syncs incrementally

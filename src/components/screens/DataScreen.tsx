@@ -6,16 +6,9 @@ import { Header } from "@/components/Header";
 import { useScreenBack } from "@/components/util/useBackClose";
 import { usePrefs } from "@/components/prefs/PrefsProvider";
 import { api } from "@/lib/client/api";
-import type { MessageKey } from "@/lib/i18n";
 import type { MyDataDTO } from "@/lib/api/dto";
 import { AccountDataView, DataSection } from "@/components/AccountDataView";
-
-const STATUS_KEY: Record<string, MessageKey> = {
-  active: "admin.status.active",
-  pending: "admin.status.pending",
-  suspended: "admin.status.suspended",
-  error: "admin.status.error",
-};
+import { STATUS_KEY } from "@/lib/client/account-status";
 
 // The user's own data-transparency view — a calm, readable tour of the (tiny)
 // footprint the server keeps about them, ending with everything it deliberately

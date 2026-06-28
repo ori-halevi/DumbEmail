@@ -15,31 +15,11 @@ import {
 import { usePrefs } from "@/components/prefs/PrefsProvider";
 import type { MessageKey, TFunction } from "@/lib/i18n";
 import type { AccountDataDTO } from "@/lib/api/dto";
+import { STATUS_COLOR, STATUS_KEY } from "@/lib/client/account-status";
 
-const STATUS_COLOR: Record<string, { color: string; bg: string }> = {
-  active: { color: "#15803d", bg: "#dcfce7" },
-  pending: { color: "#b45309", bg: "#fef3c7" },
-  suspended: { color: "#b91c1c", bg: "#fee2e2" },
-  error: { color: "#b91c1c", bg: "#fee2e2" },
-};
-const STATUS_KEY: Record<string, MessageKey> = {
-  active: "admin.status.active",
-  pending: "admin.status.pending",
-  suspended: "admin.status.suspended",
-  error: "admin.status.error",
-};
-
-export function formatBytes(n: number): string {
-  if (!n || n <= 0) return "0 B";
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  let v = n;
-  let i = 0;
-  while (v >= 1024 && i < units.length - 1) {
-    v /= 1024;
-    i++;
-  }
-  return `${v.toFixed(v < 10 && i > 0 ? 1 : 0)} ${units[i]}`;
-}
+// Re-exported for existing callers that import it from here (e.g. StartScreen);
+// the implementation now lives in the shared client/format module.
+export { formatBytes } from "@/lib/client/format";
 
 /** A titled, bordered group — mirrors the Settings screen's Section look. */
 export function DataSection({

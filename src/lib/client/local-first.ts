@@ -19,6 +19,7 @@ import type {
   ThreadDTO,
 } from "../api/dto";
 import { displayNameFor, makeSnippet } from "../utils";
+import { CONTACT_AGGREGATE_SET } from "../db/aggregate-sql";
 import { parseListUnsubscribe } from "../mail/inspect";
 import { clientAll, clientExec, clientUpsert, clientBatch } from "./db/client-db";
 import { emitUnreadChanged } from "./unread-events";
@@ -834,17 +835,7 @@ function recomputeContactStmts(
 ): { sql: string; params: unknown[] }[] {
   return [
     {
-      sql: `UPDATE contacts SET
-              message_count   = (SELECT COUNT(*) FROM messages m JOIN threads t ON t.id = m.thread_id
-                                   WHERE m.contact_id = contacts.id AND t.is_group = 0),
-              unread_count    = (SELECT COUNT(*) FROM messages m JOIN threads t ON t.id = m.thread_id
-                                   WHERE m.contact_id = contacts.id AND t.is_group = 0 AND m.seen = 0),
-              last_message_at = (SELECT MAX(COALESCE(m.internal_date, m.date)) FROM messages m JOIN threads t ON t.id = m.thread_id
-                                   WHERE m.contact_id = contacts.id AND t.is_group = 0),
-              last_snippet    = (SELECT COALESCE(NULLIF(m.snippet, ''), m.subject) FROM messages m
-                                   JOIN threads t ON t.id = m.thread_id
-                                   WHERE m.contact_id = contacts.id AND t.is_group = 0
-                                   ORDER BY COALESCE(m.internal_date, m.date) DESC LIMIT 1)
+      sql: `UPDATE contacts SET ${CONTACT_AGGREGATE_SET}
             WHERE account_id = ? AND id = ?`,
       params: [accountId, contactId],
     },

@@ -1,6 +1,5 @@
 "use client";
 
-import { useState } from "react";
 import {
   ShieldCheck,
   KeyRound,
@@ -12,6 +11,7 @@ import {
 } from "lucide-react";
 import { BottomSheet } from "@/components/ui/BottomSheet";
 import { useT } from "@/components/prefs/PrefsProvider";
+import { useCopyToClipboard } from "@/components/util/useCopyToClipboard";
 
 // Friendly, step-by-step onboarding for a brand-new user: how to get a Google
 // App Password and sign in. Every external page has an "open in a new tab"
@@ -149,16 +149,7 @@ function OpenLink({
 
 function CopyChip({ text }: { text: string }) {
   const t = useT();
-  const [done, setDone] = useState(false);
-  async function copy() {
-    try {
-      await navigator.clipboard?.writeText(text);
-      setDone(true);
-      setTimeout(() => setDone(false), 1500);
-    } catch {
-      /* clipboard blocked — the text is selectable as a fallback */
-    }
-  }
+  const { copied: done, copy } = useCopyToClipboard();
   return (
     <div className="flex items-stretch gap-2">
       <code
@@ -170,7 +161,7 @@ function CopyChip({ text }: { text: string }) {
       </code>
       <button
         type="button"
-        onClick={copy}
+        onClick={() => copy(text)}
         className="flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-2 text-[0.8125rem] font-semibold active:opacity-80"
         style={{
           background: done ? "#16a34a" : "var(--chat-panel)",

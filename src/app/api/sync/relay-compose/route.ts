@@ -1,11 +1,10 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
-import type Database from "better-sqlite3";
 import { requireActiveAccount } from "@/lib/auth/session";
 import { createMemoryDb, runWithDb } from "@/lib/db";
 import { composeNew } from "@/lib/smtp/send";
 import { messageDTO } from "@/lib/api/serialize";
-import type { AccountRow } from "@/lib/db/types";
+import { hydrateAccountRow, type Row } from "@/lib/imap/relay-hydrate";
 import { relayAccount, type ClientCredsPayload } from "@/lib/imap/relay-creds";
 import { accountRateLimit } from "@/lib/security/route-limit";
 import { stableId } from "@/lib/sync/stable-id";
@@ -17,8 +16,6 @@ const MAX_BODY = 100_000;
 const MAX_BODY_HTML = 1_000_000;
 const MAX_RECIPIENTS = 100;
 const MAX_TOTAL_ATTACHMENT_BYTES = 20 * 1024 * 1024;
-
-type Row = Record<string, unknown>;
 
 /**
  * SPIKE (throwaway) — zero-state COMPOSE (open a new conversation). Runs the
@@ -120,18 +117,4 @@ export async function POST(req: NextRequest) {
   } finally {
     mem.close();
   }
-}
-
-function hydrateAccountRow(mem: Database.Database, a: AccountRow): void {
-  mem
-    .prepare(
-      `INSERT INTO accounts
-         (id, email, display_name, imap_host, imap_port, app_password_enc,
-          auth_type, status, created_at, last_sync_at, prefs_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(
-      a.id, a.email, a.display_name, a.imap_host, a.imap_port, a.app_password_enc,
-      a.auth_type, a.status, a.created_at, a.last_sync_at, a.prefs_json,
-    );
 }

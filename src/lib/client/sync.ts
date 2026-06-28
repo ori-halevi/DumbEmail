@@ -8,6 +8,7 @@ import { initClientDb, clientAll, clientExec, clientBatch, type BatchStep } from
 import { getActiveAccountId } from "./db/reads";
 import { relayPost } from "./relay";
 import { getActiveAccountEmail, setActiveAccountEmail } from "./active-account";
+import { THREAD_AGGREGATE_SET, CONTACT_AGGREGATE_SET } from "@/lib/db/aggregate-sql";
 
 type Row = Record<string, unknown>;
 
@@ -172,11 +173,7 @@ async function recomputeAggregates(
     steps.push({
       sql: `UPDATE threads SET
          participants_json = ?,
-         is_group          = ?,
-         message_count     = (SELECT COUNT(*) FROM messages WHERE thread_id = threads.id),
-         unread_count      = (SELECT COUNT(*) FROM messages WHERE thread_id = threads.id AND seen = 0),
-         last_message_at   = (SELECT MAX(COALESCE(internal_date, date)) FROM messages WHERE thread_id = threads.id),
-         snippet           = (SELECT COALESCE(NULLIF(snippet, ''), subject) FROM messages WHERE thread_id = threads.id ORDER BY COALESCE(internal_date, date) DESC LIMIT 1)
+         is_group          = ?,${THREAD_AGGREGATE_SET}
        WHERE id = ?`,
       params: [
         participants.length ? JSON.stringify(participants) : null,
@@ -190,17 +187,7 @@ async function recomputeAggregates(
   if (contactIds.length) {
     const ph = contactIds.map(() => "?").join(", ");
     steps.push({
-      sql: `UPDATE contacts SET
-         message_count   = (SELECT COUNT(*) FROM messages m JOIN threads t ON t.id = m.thread_id
-                              WHERE m.contact_id = contacts.id AND t.is_group = 0),
-         unread_count    = (SELECT COUNT(*) FROM messages m JOIN threads t ON t.id = m.thread_id
-                              WHERE m.contact_id = contacts.id AND t.is_group = 0 AND m.seen = 0),
-         last_message_at = (SELECT MAX(COALESCE(m.internal_date, m.date)) FROM messages m JOIN threads t ON t.id = m.thread_id
-                              WHERE m.contact_id = contacts.id AND t.is_group = 0),
-         last_snippet    = (SELECT COALESCE(NULLIF(m.snippet, ''), m.subject) FROM messages m
-                              JOIN threads t ON t.id = m.thread_id
-                              WHERE m.contact_id = contacts.id AND t.is_group = 0
-                              ORDER BY COALESCE(m.internal_date, m.date) DESC LIMIT 1)
+      sql: `UPDATE contacts SET ${CONTACT_AGGREGATE_SET}
        WHERE id IN (${ph})`,
       params: contactIds,
     });

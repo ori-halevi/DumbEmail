@@ -85,6 +85,8 @@ export function usePullToReveal({
     const RESIST = 0.5;
     const OVER_RESIST = 0.55; // the second detent is stiffer than the drawer pull
     const THRESH = 0.4; // fraction of `height` past which a release snaps open
+    const PULL_START_PX = 6; // min downward travel before a pull is recognised
+    const WHEEL_SETTLE_MS = 140; // idle after the last wheel tick → treat as release
     let startX = 0;
     let startY = 0;
     let startReveal = 0; // reveal height at touch start — so a pull CONTINUES from
@@ -122,7 +124,7 @@ export function usePullToReveal({
       startY = t.clientY;
       // Continue from the drawer's current open amount (plus any over already held,
       // un-resisted so it tracks 1:1 as the finger moves on).
-      startReveal = revealRef.current + (overRef.current > 0 ? overRef.current / 0.55 : 0);
+      startReveal = revealRef.current + (overRef.current > 0 ? overRef.current / OVER_RESIST : 0);
       pulling = false;
       armed = el.scrollTop <= 0; // an overscroll only counts from the very top
     };
@@ -132,7 +134,7 @@ export function usePullToReveal({
       const dy = t.clientY - startY;
       const dx = t.clientX - startX;
       if (!pulling) {
-        if (armed && el.scrollTop <= 0 && dy > 6 && Math.abs(dy) > Math.abs(dx)) {
+        if (armed && el.scrollTop <= 0 && dy > PULL_START_PX && Math.abs(dy) > Math.abs(dx)) {
           pulling = true;
         } else if (dy < 0 || Math.abs(dx) > Math.abs(dy)) {
           armed = false; // scrolling down or a horizontal swipe — not our gesture
@@ -156,10 +158,10 @@ export function usePullToReveal({
         return;
       e.preventDefault();
       // Reconstruct a pre-resistance distance, nudge it, re-split through drive().
-      const current = revealRef.current + (overRef.current > 0 ? overRef.current / 0.55 : 0);
+      const current = revealRef.current + (overRef.current > 0 ? overRef.current / OVER_RESIST : 0);
       drive(current - e.deltaY * RESIST);
       if (wheelTimer) clearTimeout(wheelTimer);
-      wheelTimer = setTimeout(snapRelease, 140);
+      wheelTimer = setTimeout(snapRelease, WHEEL_SETTLE_MS);
     };
     // Once the open entry has scrolled fully out of view, collapse it so a plain
     // scroll back to the top won't re-show it (a fresh overscroll pull does). We
