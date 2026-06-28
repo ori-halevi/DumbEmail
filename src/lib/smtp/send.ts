@@ -1,6 +1,7 @@
 // Send a reply over SMTP and mirror it into the local cache immediately, so
 // the message shows up in the chat without waiting for the next IMAP sync.
 import crypto from "node:crypto";
+import { simpleParser } from "mailparser";
 import nodemailer from "nodemailer";
 import MailComposer from "nodemailer/lib/mail-composer";
 import type Mail from "nodemailer/lib/mailer";
@@ -875,6 +876,68 @@ function collectAttachments(account: AccountRow, msgs: MessageRow[]): OutgoingAt
   return out;
 }
 
+// How many non-inline (real "file") attachments the messages declare — used to
+// tell whether the cache had them all, or we need to pull from IMAP.
+function declaredFileCount(msgs: MessageRow[]): number {
+  let n = 0;
+  for (const m of msgs) {
+    try {
+      const metas: AttachmentMeta[] = JSON.parse(m.attachments_json ?? "[]");
+      n += metas.filter((meta) => !meta.inline).length;
+    } catch {
+      /* unparseable → counts as 0 */
+    }
+  }
+  return n;
+}
+
+// Pull the originals' real files straight from IMAP (zero-state: the bytes were
+// never synced into OPFS/cache, so collectAttachments comes up empty). One source
+// fetch per message; cid-inline images (`related`) belong to the body and are
+// skipped, mirroring collectAttachments' `meta.inline` filter.
+async function fetchForwardAttachmentsFromImap(
+  account: AccountRow,
+  msgs: MessageRow[],
+): Promise<OutgoingAttachment[]> {
+  const fetchable = msgs.filter((m) => m.imap_uid > 0);
+  if (fetchable.length === 0) return [];
+  const out: OutgoingAttachment[] = [];
+  await withAccountLock(account.id, async () => {
+    const client = await connectForAccount(account);
+    try {
+      const byMailbox = new Map<string, MessageRow[]>();
+      for (const m of fetchable) {
+        const list = byMailbox.get(m.mailbox) ?? [];
+        list.push(m);
+        byMailbox.set(m.mailbox, list);
+      }
+      for (const [mailbox, list] of byMailbox) {
+        const lock = await client.getMailboxLock(mailbox);
+        try {
+          for (const m of list) {
+            const full = await client.fetchOne(String(m.imap_uid), { source: true }, { uid: true });
+            if (!full || !full.source) continue;
+            const parsed = await simpleParser(full.source as Buffer);
+            for (const att of parsed.attachments ?? []) {
+              if (att.related) continue; // cid inline image — part of the body
+              out.push({
+                filename: att.filename || "attachment",
+                content: att.content as Buffer,
+                contentType: att.contentType || "application/octet-stream",
+              });
+            }
+          }
+        } finally {
+          lock.release();
+        }
+      }
+    } finally {
+      await client.logout().catch(() => {});
+    }
+  });
+  return out;
+}
+
 // Fetch each original's raw RFC822 from IMAP and wrap it as a .eml attachment.
 async function fetchEmlAttachments(
   account: AccountRow,
@@ -948,7 +1011,15 @@ export async function forwardMessages(
     const blocks = msgs.map((m) => forwardBlock(m, input.mode === "inline"));
     body = blocks.map((b) => b.text).join("\n\n");
     bodyHtml = blocks.map((b) => b.html).join("<br><br>");
-    if (input.mode === "inline") attachments = collectAttachments(account, msgs);
+    if (input.mode === "inline") {
+      // Server-mode: the bytes are in the cache. Zero-state: they aren't (never
+      // synced to OPFS), so collectAttachments comes up short — fall back to the
+      // real files from IMAP so an inline forward never silently drops attachments.
+      attachments = collectAttachments(account, msgs);
+      if (attachments.length < declaredFileCount(msgs)) {
+        attachments = await fetchForwardAttachmentsFromImap(account, msgs);
+      }
+    }
   }
 
   // Prepend the forwarder's own words above the forwarded content — one honest

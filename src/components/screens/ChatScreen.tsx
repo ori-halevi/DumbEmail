@@ -218,6 +218,17 @@ export function ChatScreen({
   // already consumed it) and clears the chip the first run just set. Holds the
   // last threadId we ran the pickup for.
   const consumedForwardRef = useRef<string | null>(null);
+  // A forward is slow (IMAP fetch of the source + attachments), and unlike a normal
+  // send it shows no optimistic bubble — so without a guard a second tap during the
+  // wait fires a duplicate send. `sendingForwardRef` blocks re-entry synchronously
+  // (survives the async gap a state update can't), `forwarding` drives the spinner.
+  const sendingForwardRef = useRef(false);
+  const [forwarding, setForwarding] = useState(false);
+  // Blocks a same-burst double-fire of the normal send (key-repeat / synthetic
+  // double event) from staging the same message twice before the optimistic
+  // editor/files clear re-renders. (The editor empties synchronously, but setFiles
+  // is async, so an attachment-only message had a tiny race.)
+  const sendStagingRef = useRef(false);
   // The reply chip's options popover (Telegram-style): "reply in another chat".
   const [replyMenu, setReplyMenu] = useState(false);
   const [recipients, setRecipients] = useState<AddressDTO[]>([]);
@@ -1379,51 +1390,62 @@ export function ChatScreen({
   // server's honest forward, not a hand-built copy.
   async function sendForward(noteText: string, noteHtml: string) {
     if (!fwd) return;
-    const el = editorRef.current;
-    setError(null);
-    // Preserve order: flush any held reply send before the forward.
-    flushPendingNow();
-    const sig = signatureToAppend(prefs, false);
-    const text = noteText ? (sig ? `${noteText}\n\n${sig}` : noteText) : "";
-    const html = noteText ? buildSendHtml(noteHtml, sig) : null;
-    const note = text ? { text, html } : undefined;
+    // Block a duplicate forward fired by an impatient second tap during the wait
+    // (forwards are slow and show no optimistic bubble). Synchronous, so it holds
+    // even before `forwarding` repaints the button.
+    if (sendingForwardRef.current) return;
+    sendingForwardRef.current = true;
+    setForwarding(true);
+    try {
+      const el = editorRef.current;
+      setError(null);
+      // Preserve order: flush any held reply send before the forward.
+      flushPendingNow();
+      const sig = signatureToAppend(prefs, false);
+      const text = noteText ? (sig ? `${noteText}\n\n${sig}` : noteText) : "";
+      const html = noteText ? buildSendHtml(noteHtml, sig) : null;
+      const note = text ? { text, html } : undefined;
 
-    // Draft chat ("create & enter"): the conversation doesn't exist yet, so forward
-    // to the brand-new address(es) — composeNew creates it server-side — then jump
-    // into the real thread it returns (replace, so Back doesn't return to the draft).
-    if (isDraft) {
+      // Draft chat ("create & enter"): the conversation doesn't exist yet, so forward
+      // to the brand-new address(es) — composeNew creates it server-side — then jump
+      // into the real thread it returns (replace, so Back doesn't return to the draft).
+      if (isDraft) {
+        try {
+          const res = await api.forward(fwd.messageIds, { to: fwd.draftTo }, fwd.mode, note);
+          if (el) el.innerHTML = "";
+          setComposerEmpty(true);
+          clearPendingForward();
+          setFwd(null);
+          router.replace(`/chats/${res.contactId}/${res.threadId}`);
+        } catch (e) {
+          setError(e instanceof Error ? e.message : t("chat.forwardFailed"));
+        }
+        return;
+      }
+
       try {
-        const res = await api.forward(fwd.messageIds, { to: fwd.draftTo }, fwd.mode, note);
-        if (el) el.innerHTML = "";
-        setComposerEmpty(true);
-        clearPendingForward();
-        setFwd(null);
-        router.replace(`/chats/${res.contactId}/${res.threadId}`);
+        await api.forward(fwd.messageIds, { threadId, contactId }, fwd.mode, note);
       } catch (e) {
         setError(e instanceof Error ? e.message : t("chat.forwardFailed"));
+        return;
       }
-      return;
+      if (el) el.innerHTML = "";
+      setComposerEmpty(true);
+      api.deleteDraft(threadId).catch(() => {});
+      clearPendingForward();
+      setFwd(null);
+      // Pull the freshly-forwarded message(s) into the timeline.
+      try {
+        const res = await api.messages(threadId, true, false);
+        mergeIn(res.messages);
+      } catch {
+        /* the next sync reconciles the new row into OPFS */
+      }
+      scrollToBottom("smooth");
+    } finally {
+      sendingForwardRef.current = false;
+      setForwarding(false);
     }
-
-    try {
-      await api.forward(fwd.messageIds, { threadId, contactId }, fwd.mode, note);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : t("chat.forwardFailed"));
-      return;
-    }
-    if (el) el.innerHTML = "";
-    setComposerEmpty(true);
-    api.deleteDraft(threadId).catch(() => {});
-    clearPendingForward();
-    setFwd(null);
-    // Pull the freshly-forwarded message(s) into the timeline.
-    try {
-      const res = await api.messages(threadId, true, false);
-      mergeIn(res.messages);
-    } catch {
-      /* the next sync reconciles the new row into OPFS */
-    }
-    scrollToBottom("smooth");
   }
 
   async function send() {
@@ -1445,6 +1467,11 @@ export function ChatScreen({
       setError(t("chat.pickRecipient"));
       return;
     }
+    // Re-entry guard against a same-tick double-fire (the cross-tap case is already
+    // covered: editor empties synchronously + React flushes state between events).
+    // Released at every exit below so the next message still sends.
+    if (sendStagingRef.current) return;
+    sendStagingRef.current = true;
 
     setError(null);
     // Hold the send briefly so it can be undone (Gmail-style). If a previous
@@ -1496,6 +1523,7 @@ export function ChatScreen({
     const undoMs = prefs.undoSend ? prefs.undoSendSeconds * 1000 : 0;
     if (undoMs <= 0) {
       flushPendingNow();
+      sendStagingRef.current = false;
       return;
     }
     setPendingUndo(true);
@@ -1504,6 +1532,7 @@ export function ChatScreen({
       setUndoLeft((n) => (n > 1 ? n - 1 : 0));
     }, 1000);
     pendingTimerRef.current = setTimeout(() => flushPendingNow(), undoMs);
+    sendStagingRef.current = false;
   }
 
   function pickFiles(list: FileList | null) {
@@ -3034,12 +3063,16 @@ export function ChatScreen({
           // never pop it open when it's down — see keepKeyboardNeutral.
           onMouseDown={keepKeyboardNeutral}
           onClick={send}
-          disabled={composerEmpty && files.length === 0 && !fwd}
+          disabled={(composerEmpty && files.length === 0 && !fwd) || forwarding}
           className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white disabled:opacity-50"
           style={{ background: "var(--accent)" }}
           aria-label={t("common.send")}
         >
-          <Send className="h-5 w-5" />
+          {forwarding ? (
+            <Loader2 className="h-5 w-5 animate-spin" />
+          ) : (
+            <Send className="h-5 w-5" />
+          )}
         </button>
       </div>
       </div>
