@@ -75,7 +75,7 @@ export function BottomSheet({
         // Mobile: a bottom sheet (rounded top, safe-area inset, drag-to-dismiss).
         // Desktop (sm:): a centered, fully-rounded modal with a ✕ — a mouse can't
         // grab-drag and a sheet sliding from the bottom reads wrong on a big screen.
-        className="relative z-10 mx-auto w-full max-w-2xl rounded-t-2xl pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:max-w-md sm:rounded-2xl sm:pb-3"
+        className="relative z-10 mx-auto flex max-h-full w-full max-w-2xl flex-col rounded-t-2xl pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:max-w-md sm:rounded-2xl sm:pb-3"
         style={{ background: "var(--chat-panel)" }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -97,8 +97,11 @@ export function BottomSheet({
         >
           <X className="h-5 w-5" />
         </button>
-        {title && <div className="px-4 pb-1 pt-1 text-base font-bold sm:pt-3">{title}</div>}
-        <div className="max-h-[80vh] overflow-y-auto">{children}</div>
+        {title && <div className="shrink-0 px-4 pb-1 pt-1 text-base font-bold sm:pt-3">{title}</div>}
+        {/* `min-h-0` lets this scroll area shrink below its content when the panel is
+            clamped to the visual viewport (keyboard up) — without it the sheet would
+            grow past the top of the screen and the title/handle escape off-screen. */}
+        <div className="max-h-[80vh] min-h-0 overflow-y-auto">{children}</div>
       </div>
     </div>
   );

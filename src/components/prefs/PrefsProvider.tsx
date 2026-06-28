@@ -25,6 +25,7 @@ import {
 import { makeT, type TFunction } from "@/lib/i18n";
 import { setFormatLocale } from "@/lib/client/format";
 import { api } from "@/lib/client/api";
+import { usePathname } from "next/navigation";
 
 interface PrefsCtx {
   prefs: Prefs;
@@ -78,13 +79,25 @@ export function PrefsProvider({
     document.documentElement.dir = dirFor(locale);
   }, [locale]);
 
-  // Reflect theme onto <html> + the mobile browser chrome color.
+  // Reflect theme onto <html> + the mobile browser chrome color. Re-applied on
+  // every route change too: Next's App Router rewrites <meta name="theme-color">
+  // back to the STATIC value from the root `viewport` export on each client-side
+  // navigation, so without re-stamping here the status bar snaps to the default
+  // (light) the moment you leave the first page. We own this tag at runtime —
+  // creating it if Next hasn't — so the chrome always tracks the active theme.
+  const pathname = usePathname();
   useEffect(() => {
     document.documentElement.dataset.theme = prefs.theme;
-    const meta = document.querySelector('meta[name="theme-color"]');
     const tc = THEMES.find((t) => t.key === prefs.theme)?.themeColor;
-    if (meta && tc) meta.setAttribute("content", tc);
-  }, [prefs.theme]);
+    if (!tc) return;
+    let meta = document.querySelector('meta[name="theme-color"]');
+    if (!meta) {
+      meta = document.createElement("meta");
+      meta.setAttribute("name", "theme-color");
+      document.head.appendChild(meta);
+    }
+    meta.setAttribute("content", tc);
+  }, [prefs.theme, pathname]);
 
   // Reflect the chat wallpaper onto <html> (drives the [data-wallpaper] presets).
   useEffect(() => {

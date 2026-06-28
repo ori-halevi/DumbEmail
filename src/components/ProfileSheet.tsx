@@ -63,6 +63,16 @@ export function ProfileSheet({
   // isn't crowded. Opens a small nested sheet with the three choices.
   const [langOpen, setLangOpen] = useState(false);
 
+  // Warm the dynamic destinations the moment the menu opens, so tapping a row
+  // navigates into an already-fetched route instead of paying a cold
+  // `force-dynamic` server round-trip (during which the user was left staring at
+  // the bare chats list before the target finally appeared).
+  useEffect(() => {
+    router.prefetch("/settings");
+    router.prefetch("/login?add=1");
+    if (isAdmin) router.prefetch("/admin");
+  }, [router, isAdmin]);
+
   useEffect(() => {
     let alive = true;
     api
@@ -110,13 +120,15 @@ export function ProfileSheet({
     }
   }
 
+  // Navigate WITHOUT closing the sheet first: closing re-renders the bare chats
+  // list underneath, which then flashes for the whole navigation before the
+  // target paints. Leaving the sheet up keeps it covering chats until the route
+  // change unmounts the whole screen straight into the destination.
   function addAccount() {
-    onClose();
     router.push("/login?add=1");
   }
 
   function go(path: string) {
-    onClose();
     router.push(path);
   }
 

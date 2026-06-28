@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Back-button probe</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; line-height: 1.5; }
+  h1 { font-size: 1.1rem; }
+  p { font-size: 0.9rem; }
+  button { display: block; width: 100%; padding: 14px; margin: 8px 0; font-size: 1rem;
+           border-radius: 10px; border: 1px solid #888; background: #f3f3f3; }
+  button:active { background: #ddd; }
+  #state { font-weight: bold; padding: 8px; border-radius: 8px; background: #ffe; border: 1px solid #cc8; }
+  #log { font-family: monospace; font-size: 0.8rem; white-space: pre-wrap;
+         background: #111; color: #6f6; padding: 8px; border-radius: 8px; min-height: 120px; }
+  .ok { color: #2a2; } .bad { color: #c22; }
+</style>
+</head>
+<body>
+<h1>בדיקת כפתור Back של הדפדפן</h1>
+<p>זה בודק את הדבר היחיד שכל תיקון הניווט תלוי בו: האם רשומת היסטוריה שנדחפת
+<b>בזמן לחיצה</b> עוצרת את כפתור ה-Back, בעוד שכזו שנדחפת <b>בלי לחיצה</b> (אחרי השהייה)
+מדולגת. לחץ כפתור, ואז לחץ <b>Back</b> במכשיר ותקרא מה קרה.</p>
+
+<div id="state">מצב: בעמוד הבסיס (אין שכבה פתוחה)</div>
+
+<button id="gesture">1) פתח שכבה — דחיפה בזמן הלחיצה (gesture)</button>
+<button id="timer">2) פתח שכבה — דחיפה אחרי 800ms (בלי gesture)</button>
+<button id="nested">3) פתח שתי שכבות בזמן הלחיצה (מקונן)</button>
+
+<p><b>הוראות:</b> אחרי כל כפתור, לחץ <b>Back</b> פעם אחת.
+<br>✓ <b>תקין</b> = הכיתוב "מצב" חוזר ל"בסיס" (השכבה נסגרה, נשארת בעמוד).
+<br>✗ <b>תקול</b> = יצאת מהעמוד הזה לגמרי (הדפדפן דילג על הרשומה).</p>
+
+<div id="log"></div>
+
+<!-- External (not inline) so the app's nonce-based CSP lets it run via 'self'. -->
+<script src="/backprobe.js"></script>
+</body>
+</html>

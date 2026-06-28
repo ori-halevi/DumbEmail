@@ -78,6 +78,62 @@
   --fg: #111b21;
 }
 
+/* Dim — desaturated slate (daisyUI "dim"), mint accent */
+[data-theme="dim"] {
+  --chat-bg: #2a303c;
+  --chat-panel: #353b48;
+  --chat-header: #353b48;
+  --bubble-out: #2f5d4f;
+  --bubble-in: #353b48;
+  --accent: #9fe88d;
+  --accent-text: #14241c;
+  --border: #3d4452;
+  --muted: #8891a0;
+  --fg: #c6cdd8;
+}
+
+/* Luxury — black & gold (daisyUI "luxury") */
+[data-theme="luxury"] {
+  --chat-bg: #09090b;
+  --chat-panel: #18171a;
+  --chat-header: #18171a;
+  --bubble-out: #2e2a22;
+  --bubble-in: #18171a;
+  --accent: #dca54c;
+  --accent-text: #14110f;
+  --border: #2e2d2f;
+  --muted: #9a8c70;
+  --fg: #eaddc7;
+}
+
+/* Dracula — the classic dark palette (daisyUI "dracula") */
+[data-theme="dracula"] {
+  --chat-bg: #282a36;
+  --chat-panel: #343746;
+  --chat-header: #343746;
+  --bubble-out: #6272a4;
+  --bubble-in: #343746;
+  --accent: #ff79c6;
+  --accent-text: #282a36;
+  --border: #44475a;
+  --muted: #6272a4;
+  --fg: #f8f8f2;
+}
+
+/* Cupcake — pastel light (daisyUI "cupcake"), teal accent */
+[data-theme="cupcake"] {
+  --chat-bg: #faf7f5;
+  --chat-panel: #ffffff;
+  --chat-header: #efeae6;
+  --bubble-out: #c5ebec;
+  --bubble-in: #ffffff;
+  --accent: #65c3c8;
+  --accent-text: #093032;
+  --border: #e7e2df;
+  --muted: #8b7f88;
+  --fg: #291334;
+}
+
 /* Smooth the change when switching themes at runtime. */
 body {
   transition: background-color 0.25s ease, color 0.25s ease;

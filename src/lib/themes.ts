@@ -5,7 +5,15 @@
 // colour. The default is the clean daytime "light" palette — the most familiar,
 // welcoming first impression — but the welcome screen lets you switch instantly.
 
-export type ThemeKey = "midnight" | "forest" | "plum" | "light";
+export type ThemeKey =
+  | "midnight"
+  | "forest"
+  | "plum"
+  | "light"
+  | "dim"
+  | "luxury"
+  | "dracula"
+  | "cupcake";
 
 export const DEFAULT_THEME: ThemeKey = "light";
 
@@ -81,6 +89,50 @@ export const THEMES: ThemeMeta[] = [
       onBubbleOut: "#ffffff",
     },
     themeColor: "#31244f",
+  },
+  {
+    key: "dim",
+    label: "עמום",
+    swatch: { bg: "#2a303c", bubble: "#2f5d4f", accent: "#9fe88d" },
+    preview: {
+      bg: "#2a303c", header: "#353b48", bubbleOut: "#2f5d4f", bubbleIn: "#353b48",
+      accent: "#9fe88d", fg: "#c6cdd8", muted: "#8891a0", border: "#3d4452",
+      onBubbleOut: "#eafff2",
+    },
+    themeColor: "#353b48",
+  },
+  {
+    key: "luxury",
+    label: "יוקרה",
+    swatch: { bg: "#09090b", bubble: "#2e2a22", accent: "#dca54c" },
+    preview: {
+      bg: "#09090b", header: "#18171a", bubbleOut: "#2e2a22", bubbleIn: "#18171a",
+      accent: "#dca54c", fg: "#eaddc7", muted: "#9a8c70", border: "#2e2d2f",
+      onBubbleOut: "#eaddc7",
+    },
+    themeColor: "#18171a",
+  },
+  {
+    key: "dracula",
+    label: "דרקולה",
+    swatch: { bg: "#282a36", bubble: "#6272a4", accent: "#ff79c6" },
+    preview: {
+      bg: "#282a36", header: "#343746", bubbleOut: "#6272a4", bubbleIn: "#343746",
+      accent: "#ff79c6", fg: "#f8f8f2", muted: "#6272a4", border: "#44475a",
+      onBubbleOut: "#f8f8f2",
+    },
+    themeColor: "#343746",
+  },
+  {
+    key: "cupcake",
+    label: "קאפקייק",
+    swatch: { bg: "#faf7f5", bubble: "#c5ebec", accent: "#65c3c8" },
+    preview: {
+      bg: "#faf7f5", header: "#efeae6", bubbleOut: "#c5ebec", bubbleIn: "#ffffff",
+      accent: "#65c3c8", fg: "#291334", muted: "#8b7f88", border: "#e7e2df",
+      onBubbleOut: "#0b3739",
+    },
+    themeColor: "#efeae6",
   },
 ];
 

@@ -8,12 +8,17 @@ import {
   Send,
   X,
   Paperclip,
+  Image as ImageIcon,
+  Camera,
+  FolderOpen,
   CornerUpLeft,
   CornerUpRight,
   RefreshCw,
   Users,
   File as FileIcon,
   Download,
+  Play,
+  Pause,
   Info,
   Bold,
   Italic,
@@ -65,6 +70,7 @@ import type {
   AttachmentDTO,
   CalendarEventDTO,
   ContactDTO,
+  GroupThreadDTO,
   LinkPreviewDTO,
   MessageDTO,
   QuotePreviewDTO,
@@ -83,11 +89,11 @@ import { useBackClose, useScreenBack } from "@/components/util/useBackClose";
 import { useFloating } from "@/components/util/useFloating";
 import { useHasFinePointer } from "@/components/util/useIsDesktop";
 import { useKeyboardViewport } from "@/components/util/useKeyboardViewport";
-import { avatarColor, contactMatchesQuery, displayNameFor, emailDomainSuggestions, normalizeSubject } from "@/lib/utils";
+import { avatarColor, contactMatchesQuery, displayNameFor, emailDomainSuggestions, groupMatchesQuery, normalizeSubject } from "@/lib/utils";
 import { formatTime, formatDaySeparator, intlLocale, sameDay } from "@/lib/client/format";
 import { dropThread, getMessages, pruneMessages, saveMessages } from "@/lib/client/snapshot";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
-import { fontFamilyFor, activeSignatureBody, signatureToAppend } from "@/lib/prefs/prefs";
+import { fontFamilyFor, activeSignatureBody, signatureToAppend, dirFor } from "@/lib/prefs/prefs";
 import { HtmlBody } from "@/components/email/HtmlBody";
 import { BottomSheet, SheetRow } from "@/components/ui/BottomSheet";
 import { ContextMenu, type ContextMenuItem } from "@/components/ui/ContextMenu";
@@ -167,7 +173,7 @@ export function ChatScreen({
   // instead of centering as a phone column. Mobile leaves this false (unchanged).
   paneMode?: boolean;
 }) {
-  const { prefs, update, t } = usePrefs();
+  const { prefs, update, t, locale } = usePrefs();
   const router = useRouter();
   // A real mouse/trackpad (desktop). Drives Enter-to-send and the cursor-only
   // affordances; on touch the existing gestures (double-tap, swipe, long-press)
@@ -176,6 +182,12 @@ export function ChatScreen({
   const [thread, setThread] = useState<ThreadDTO | null>(null);
   const [contact, setContact] = useState<ContactDTO | null>(null);
   const [messages, setMessages] = useState<MessageDTO[]>([]);
+  // The "unread starts here" boundary — the id of the earliest incoming message
+  // the user hadn't read when this chat was opened. Captured ONCE per open from
+  // the authoritative cached rows (before \Seen is committed) and then frozen, so
+  // the divider stays put as bodies load, the read commits, and later polls bring
+  // seen=true rows. null = no unread on open (no divider). See the open effect.
+  const [firstUnreadId, setFirstUnreadId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [fetchingBodies, setFetchingBodies] = useState(false);
   const [bodiesError, setBodiesError] = useState(false);
@@ -218,6 +230,11 @@ export function ChatScreen({
 
   const editorRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  // Separate inputs so the attach menu can steer the OS picker at a specific
+  // source: the gallery (image/video), the camera (capture), or any file.
+  const galleryInputRef = useRef<HTMLInputElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
+  const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [syncNote, setSyncNote] = useState<string | null>(null);
@@ -271,6 +288,24 @@ export function ChatScreen({
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+  // The composer + its panels float over the message canvas (absolute, see the
+  // footer wrapper below) so bubbles peek behind the translucent glass bar while
+  // scrolling. We measure the footer's live height and reserve it as the scroll
+  // area's bottom padding, so the last message can still settle fully above the
+  // composer instead of hiding under it. Height is dynamic — toolbar rows,
+  // advanced mode, reply preview, attachments, the recipient bar — hence the
+  // ResizeObserver rather than a fixed value.
+  const footerRef = useRef<HTMLDivElement>(null);
+  const [footerHeight, setFooterHeight] = useState(0);
+  useEffect(() => {
+    const el = footerRef.current;
+    if (!el) return;
+    const measure = () => setFooterHeight(el.offsetHeight);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   // Jump-to-message: when we arrive from a mailbox-search hit (…?m=<id>), this
   // holds the target message id until the thread has rendered it, and suppresses
   // the open-time scroll-to-bottom so we land ON the match instead of the latest.
@@ -341,6 +376,29 @@ export function ChatScreen({
     requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ behavior, block: "end" }));
   }
 
+  // Keep the foot pinned while the thread grows under us. On open we scroll to
+  // the latest bubble, but that happens over the *skeleton* — small placeholder
+  // bubbles. A beat later the real bodies (and their images) arrive and the
+  // bubbles grow taller, pushing the foot below the viewport and stranding the
+  // user mid-thread. A single rAF re-pin can't catch the late growth (images
+  // decode after their own load). A ResizeObserver on the message column re-pins
+  // to the bottom on *every* growth, but only while the user is parked at the
+  // foot (atBottomRef) and no search-jump is pending — so someone reading
+  // scrollback is never yanked down.
+  const pinObserverRef = useRef<ResizeObserver | null>(null);
+  const observeContent = useCallback((node: HTMLDivElement | null) => {
+    pinObserverRef.current?.disconnect();
+    pinObserverRef.current = null;
+    if (!node || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      if (atBottomRef.current && !suppressAutoScrollRef.current) {
+        bottomRef.current?.scrollIntoView({ block: "end" });
+      }
+    });
+    ro.observe(node);
+    pinObserverRef.current = ro;
+  }, []);
+
   // Read the search-jump target once on mount and arm the scroll suppression. A
   // safety timer releases it if the target never materializes (e.g. it lives in an
   // older, not-yet-loaded slice of history), so normal autoscroll isn't stuck off.
@@ -375,6 +433,30 @@ export function ChatScreen({
       suppressAutoScrollRef.current = false;
     }, 1200);
   }, [loading, messages]);
+
+  // Land on the unread line when opening a chat with unread mail (Telegram-style):
+  // pin the "unread starts here" divider to the top so the new messages sit below
+  // it. Only runs while WE own the suppression (the capture in the open effect armed
+  // it); a search-jump owning the scroll, or the user taking over, both leave it off.
+  // We re-pin on every render while bodies stream in (the column grows above the
+  // line, like the bottom-pin), then hand scrolling back once they've settled.
+  useEffect(() => {
+    if (!firstUnreadId || loading) return;
+    if (!suppressAutoScrollRef.current || jumpTargetRef.current) return;
+    if (!messages.some((m) => m.id === firstUnreadId)) return; // not rendered yet
+    requestAnimationFrame(() => {
+      const el = scrollRef.current?.querySelector(`[data-unread-line="1"]`);
+      el?.scrollIntoView({ behavior: "auto", block: "start" });
+    });
+    // Bodies have stopped growing the column — release the scroll back to the user.
+    // The bottom-pin won't yank down: we're parked on the line, not at the foot.
+    if (!fetchingBodies) {
+      const id = setTimeout(() => {
+        suppressAutoScrollRef.current = false;
+      }, 400);
+      return () => clearTimeout(id);
+    }
+  }, [firstUnreadId, loading, fetchingBodies, messages]);
 
   function isNearBottom(): boolean {
     const el = scrollRef.current;
@@ -475,6 +557,9 @@ export function ChatScreen({
   // Load cached messages instantly, then open the thread (pull bodies + mark read).
   useEffect(() => {
     let alive = true;
+    // New thread: drop the previous chat's unread boundary so its divider can't
+    // leak onto this one before we recompute below.
+    setFirstUnreadId(null);
     // Paint the persisted snapshot first (plain-text bubbles, zero network) so the
     // chat opens instantly on a return visit and stays readable if the connection
     // is down; the fetch below then replaces it with the real rows and rich bodies.
@@ -502,6 +587,21 @@ export function ChatScreen({
         saveMessages(accountEmail, threadId, cached.thread, cached.contact, cached.messages);
         setLoading(false);
         shown = true;
+        // Freeze the "unread starts here" boundary for this open: the earliest
+        // incoming message still unseen in the authoritative cached rows (computed
+        // before the read commits below). Skip emoji-only replies — they render as
+        // reactions on their parent, not as standalone bubbles, so the divider
+        // could never anchor to them. Frozen via state: later renders/polls never
+        // move it. When there's a boundary (and no search-jump owns the scroll),
+        // land ON the line instead of the foot, reusing the search-jump suppression
+        // so the bottom-scroll + bottom-pin stand down (see the unread-scroll effect).
+        const firstUnread = cached.messages.find(
+          (m) => m.direction === "in" && !m.seen && !reactionEmoji(m.bodyText || m.snippet),
+        );
+        setFirstUnreadId(firstUnread?.id ?? null);
+        if (firstUnread && !jumpTargetRef.current && !suppressAutoScrollRef.current) {
+          suppressAutoScrollRef.current = true;
+        }
         scrollToBottom();
 
         const needsBodies = cached.messages.some((m) => !m.hasBody);
@@ -588,12 +688,12 @@ export function ChatScreen({
       setSyncNote(null);
     }
     try {
-      const { newCount } = await api.sync();
-      // Nothing new on the server → on-screen messages are unchanged. Skip the
-      // re-fetch/re-resolve, which would otherwise re-pull every inline image through
-      // the relay and churn (revoke + recreate) blob URLs on every poll tick. A manual
-      // refresh always refetches so the user still gets an explicit confirmation.
-      if (!manual && newCount === 0) return true;
+      const { newCount, changes } = await api.sync();
+      // Skip the re-fetch/re-resolve ONLY when nothing changed on the server — no new
+      // mail AND no flag updates (read receipts ✓✓, bounces) AND no deletes. This both
+      // avoids churning blob URLs every idle 12s tick AND still re-renders a flag-only
+      // change (e.g. the recipient just read your message). Manual always refetches.
+      if (!manual && newCount === 0 && !changes.flags && !changes.deletes) return true;
       const stick = isNearBottom();
       const full = await api.messages(tid, newCount > 0, false);
       if (threadIdRef.current !== tid) return true; // switched away — drop stale data
@@ -1675,6 +1775,35 @@ export function ChatScreen({
         </div>
       )}
 
+      {attachMenuOpen && (
+        <BottomSheet onClose={() => setAttachMenuOpen(false)} title={t("chat.attach.title")}>
+          <SheetRow
+            icon={<ImageIcon className="h-5 w-5" />}
+            label={t("chat.attach.gallery")}
+            onClick={() => {
+              setAttachMenuOpen(false);
+              galleryInputRef.current?.click();
+            }}
+          />
+          <SheetRow
+            icon={<Camera className="h-5 w-5" />}
+            label={t("chat.attach.camera")}
+            onClick={() => {
+              setAttachMenuOpen(false);
+              cameraInputRef.current?.click();
+            }}
+          />
+          <SheetRow
+            icon={<FolderOpen className="h-5 w-5" />}
+            label={t("chat.attach.files")}
+            onClick={() => {
+              setAttachMenuOpen(false);
+              fileInputRef.current?.click();
+            }}
+          />
+        </BottomSheet>
+      )}
+
       {showDetails &&
         (isGroup ? (
           // Groups get the full profile (roster + per-member messaging); a 1:1 keeps
@@ -1944,6 +2073,9 @@ export function ChatScreen({
           atBottomRef.current = isNearBottom();
         }}
         className="scroll-area flex flex-1 flex-col overflow-y-auto px-3 py-3"
+        // Reserve room for the floating composer so the last bubble settles just
+        // above it; while scrolling, earlier bubbles pass behind the glass bar.
+        style={{ paddingBottom: footerHeight }}
       >
         {/* Bubbles are already on screen (from cache) but their bodies are still
             being pulled from IMAP — a per-bubble shimmer + a tiny header line read
@@ -2008,7 +2140,7 @@ export function ChatScreen({
             <p className="text-sm">{isSelf ? t("savedMessages.empty") : t("chat.emptyThread")}</p>
           </div>
         ) : (
-          <div className="mx-auto mt-auto flex w-full max-w-xl flex-col gap-1.5">
+          <div ref={observeContent} className="mx-auto mt-auto flex w-full max-w-xl flex-col gap-1.5">
             {visibleMessages.map((m, i) => {
               const prev = visibleMessages[i - 1];
               const showDay = !prev || !sameDay(prev.date, m.date);
@@ -2020,8 +2152,17 @@ export function ChatScreen({
               // ordinary message look like an explicit reply to the one above it.
               // A reply that jumps *back* to an older message is the meaningful one.
               const replyParent = m.inReplyTo ? byMessageId.get(m.inReplyTo) : undefined;
+              // A forwarded message is never a reply to anything in THIS chat:
+              // the In-Reply-To it carries is just threading plumbing (a forward
+              // into an existing topic is sent as a reply under the hood). So a
+              // forward never shows the "reply" card and always earns its own
+              // "ציטוט מ:" card — you can't reply, inside another chat, to a
+              // message you forwarded from elsewhere.
+              const isForward = m.quotedPreview?.kind === "forward";
               const parent =
-                replyParent && replyParent.id !== prev?.id ? replyParent : undefined;
+                replyParent && replyParent.id !== prev?.id && !isForward
+                  ? replyParent
+                  : undefined;
               // Should the body-quote get its own prominent card? Only when it
               // brings in a *different* source than the one we're replying to —
               // i.e. an external forward (תמי). When it's just the history of the
@@ -2037,6 +2178,7 @@ export function ChatScreen({
                 .trim()
                 .toLowerCase();
               const quoteIsReplyHistory =
+                !isForward &&
                 !!replyParent &&
                 (replyParent.id === prev?.id || !qAuthor || qAuthor === replyAuthor);
               const showQuoteCard = !!m.quotedPreview && !quoteIsReplyHistory;
@@ -2069,6 +2211,9 @@ export function ChatScreen({
                   }
                 >
                   {showDay && <DaySeparator ms={m.date} />}
+                  {m.id === firstUnreadId && (
+                    <UnreadDivider label={t("chat.unreadDivider")} />
+                  )}
                   {subjectChanged && (
                     <SystemBubble text={t("chat.subjectChanged", { subject: m.subject!.trim() })} />
                   )}
@@ -2141,6 +2286,11 @@ export function ChatScreen({
         )}
       </div>
 
+      {/* Floating footer — composer + its panels sit ABOVE the message canvas
+          (absolute), not below it, so bubbles slide behind the translucent glass
+          bar while scrolling. The scroll area reserves footerHeight as padding so
+          nothing is permanently hidden. */}
+      <div ref={footerRef} className="absolute inset-x-0 bottom-0 z-10">
       {bodiesError && (
         <div className="flex items-center justify-center gap-2 px-3 py-1.5 text-xs" style={{ color: "var(--muted)" }}>
           <span>{t("chat.bodiesError")}</span>
@@ -2294,7 +2444,24 @@ export function ChatScreen({
       )}
 
       {/* Composer */}
-      <div className="flex items-end gap-2 px-2 py-2" style={{ background: "var(--chat-header)" }}>
+      <div className="relative flex items-end gap-2 px-2 py-2">
+        {/* Graduated ("progressive") blur. CSS can't ramp blur radius across an
+            element, so instead a full-cover backdrop-blur layer is faded in by a
+            top→bottom mask: sharp & see-through at the top, fully frosted at the
+            bottom. It sits behind the pill/send (-z-10) so it only frosts the
+            bubbles sliding underneath, never the composer's own content. */}
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-0 -z-10"
+          style={{
+            backdropFilter: "blur(14px)",
+            WebkitBackdropFilter: "blur(14px)",
+            background:
+              "linear-gradient(to bottom, transparent 0%, color-mix(in srgb, var(--chat-bg) 65%, transparent) 100%)",
+            maskImage: "linear-gradient(to bottom, transparent 0%, #000 70%)",
+            WebkitMaskImage: "linear-gradient(to bottom, transparent 0%, #000 70%)",
+          }}
+        />
         <input
           ref={fileInputRef}
           type="file"
@@ -2305,58 +2472,84 @@ export function ChatScreen({
             e.target.value = "";
           }}
         />
+        {/* Gallery — images & video. On phones this jumps straight to the photos
+            app instead of the generic file browser. */}
+        <input
+          ref={galleryInputRef}
+          type="file"
+          accept="image/*,video/*"
+          multiple
+          hidden
+          onChange={(e) => {
+            pickFiles(e.target.files);
+            e.target.value = "";
+          }}
+        />
+        {/* Camera — `capture` asks the OS to open the camera directly. */}
+        <input
+          ref={cameraInputRef}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          hidden
+          onChange={(e) => {
+            pickFiles(e.target.files);
+            e.target.value = "";
+          }}
+        />
         <div
-          className="flex flex-1 flex-col rounded-2xl px-3 py-1"
-          style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
+          className="flex min-w-0 flex-1 flex-col rounded-2xl px-3 py-1"
+          style={{
+            background: "var(--chat-panel)",
+            border: "1px solid var(--border)",
+            boxShadow: "0 1px 3px rgba(0,0,0,0.12), 0 1px 2px rgba(0,0,0,0.08)",
+          }}
         >
-          {/* Formatting toolbar */}
-          <div className="flex items-center gap-0.5 pb-0.5">
-            <FormatButton label={t("chat.fmt.bold")} onClick={() => format("bold")}>
-              <Bold className="h-4 w-4" />
-            </FormatButton>
-            <FormatButton label={t("chat.fmt.italic")} onClick={() => format("italic")}>
-              <Italic className="h-4 w-4" />
-            </FormatButton>
-            {prefs.composerAdvanced && (
-              <>
-                <FormatButton label={t("chat.fmt.underline")} onClick={() => format("underline")}>
-                  <Underline className="h-4 w-4" />
-                </FormatButton>
-                <FormatButton label={t("chat.fmt.strike")} onClick={() => format("strikeThrough")}>
-                  <Strikethrough className="h-4 w-4" />
-                </FormatButton>
-              </>
-            )}
-            <FormatButton label={t("chat.fmt.list")} onClick={() => format("insertUnorderedList")}>
-              <List className="h-4 w-4" />
-            </FormatButton>
-            <FormatButton label={t("chat.fmt.link")} onClick={addLink}>
-              <Link2 className="h-4 w-4" />
-            </FormatButton>
-            <FormatButton label={t("chat.fmt.color")} onClick={() => setPaletteOpen((v) => !v)}>
-              <Palette className="h-4 w-4" />
-            </FormatButton>
-            {prefs.composerAdvanced && (
-              <>
-                <FormatButton label={t("chat.fmt.clear")} onClick={() => format("removeFormat")}>
-                  <Eraser className="h-4 w-4" />
-                </FormatButton>
-                <FormatButton label={t("chat.fmt.signature")} onClick={insertSignature}>
-                  <PenLine className="h-4 w-4" />
-                </FormatButton>
-              </>
-            )}
-            <div className="flex-1" />
-            <FormatButton
-              label={t("chat.fmt.advanced")}
-              onClick={() => update({ composerAdvanced: !prefs.composerAdvanced })}
-            >
-              <Sliders
-                className="h-4 w-4"
-                style={{ color: prefs.composerAdvanced ? "var(--accent)" : undefined }}
-              />
-            </FormatButton>
-          </div>
+          {/* Formatting toolbar — hidden until opened with the tools button next
+              to the paperclip. Open, it sits above the editor (which grows taller
+              for rich writing) and wraps onto a second row on narrow phones; the
+              same Sliders button, now accent, moves up here to close it (ms-auto). */}
+          {prefs.composerAdvanced && (
+            <div className="flex flex-wrap items-center gap-0.5 pb-0.5">
+              <FormatButton label={t("chat.fmt.bold")} onClick={() => format("bold")}>
+                <Bold className="h-4 w-4" />
+              </FormatButton>
+              <FormatButton label={t("chat.fmt.italic")} onClick={() => format("italic")}>
+                <Italic className="h-4 w-4" />
+              </FormatButton>
+              <FormatButton label={t("chat.fmt.underline")} onClick={() => format("underline")}>
+                <Underline className="h-4 w-4" />
+              </FormatButton>
+              <FormatButton label={t("chat.fmt.strike")} onClick={() => format("strikeThrough")}>
+                <Strikethrough className="h-4 w-4" />
+              </FormatButton>
+              <FormatButton label={t("chat.fmt.list")} onClick={() => format("insertUnorderedList")}>
+                <List className="h-4 w-4" />
+              </FormatButton>
+              <FormatButton label={t("chat.fmt.link")} onClick={addLink}>
+                <Link2 className="h-4 w-4" />
+              </FormatButton>
+              <FormatButton label={t("chat.fmt.color")} onClick={() => setPaletteOpen((v) => !v)}>
+                <Palette className="h-4 w-4" />
+              </FormatButton>
+              <FormatButton label={t("chat.fmt.clear")} onClick={() => format("removeFormat")}>
+                <Eraser className="h-4 w-4" />
+              </FormatButton>
+              <FormatButton label={t("chat.fmt.signature")} onClick={insertSignature}>
+                <PenLine className="h-4 w-4" />
+              </FormatButton>
+              <FormatButton
+                className="ms-auto"
+                label={t("chat.fmt.advanced")}
+                onClick={() => {
+                  setPaletteOpen(false);
+                  update({ composerAdvanced: false });
+                }}
+              >
+                <Sliders className="h-4 w-4" style={{ color: "var(--accent)" }} />
+              </FormatButton>
+            </div>
+          )}
           {paletteOpen && (
             <div className="flex flex-wrap items-center gap-1 pb-1">
               <span className="text-[0.625rem]" style={{ color: "var(--muted)" }}>
@@ -2379,7 +2572,10 @@ export function ChatScreen({
               contentEditable
               role="textbox"
               aria-label={t("chat.message")}
-              dir="auto"
+              // While empty, align to the system language so the placeholder sits
+              // on the correct side (auto can't detect direction with no content);
+              // once there's text, auto detects it per the message's own script.
+              dir={composerEmpty ? dirFor(locale) : "auto"}
               data-placeholder={t("chat.message")}
               onInput={(e) => {
                 setComposerEmpty((e.currentTarget.innerText ?? "").trim().length === 0);
@@ -2413,11 +2609,32 @@ export function ChatScreen({
                   void send();
                 }
               }}
-              className={`composer-input ${prefs.composerAdvanced ? "max-h-64 min-h-[4.5rem]" : "max-h-32"} flex-1 overflow-y-auto py-1.5 text-sm outline-none`}
+              className={`composer-input ${prefs.composerAdvanced ? "max-h-64 min-h-[4.5rem]" : "max-h-32"} min-w-0 flex-1 overflow-y-auto py-1.5 text-sm outline-none`}
               style={composerStyle()}
             />
+            {/* Tools toggle — hidden by default sits next to the paperclip; tapping
+                it reveals the formatting toolbar above (and itself moves up there to
+                close). mousedown-prevented so opening tools doesn't steal the
+                editor's selection / dismiss the keyboard. */}
+            {!prefs.composerAdvanced && (
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => update({ composerAdvanced: true })}
+                className="mb-2 shrink-0"
+                aria-label={t("chat.fmt.advanced")}
+                title={t("chat.fmt.advanced")}
+              >
+                <Sliders className="h-5 w-5" style={{ color: "var(--muted)" }} />
+              </button>
+            )}
             <button
-              onClick={() => fileInputRef.current?.click()}
+              // Desktop's OS dialog already lets you reach photos and any folder,
+              // so a mouse skips the menu and opens it straight away. On touch we
+              // offer the WhatsApp-style source picker (gallery / camera / files).
+              onClick={() =>
+                finePointer ? fileInputRef.current?.click() : setAttachMenuOpen(true)
+              }
               className="mb-2 shrink-0"
               aria-label={t("chat.attachFile")}
             >
@@ -2439,6 +2656,7 @@ export function ChatScreen({
           <Send className="h-5 w-5" />
         </button>
       </div>
+      </div>
     </div>
   );
 }
@@ -2448,10 +2666,12 @@ function FormatButton({
   label,
   onClick,
   children,
+  className,
 }: {
   label: string;
   onClick: () => void;
   children: React.ReactNode;
+  className?: string;
 }) {
   return (
     <button
@@ -2460,7 +2680,7 @@ function FormatButton({
       title={label}
       onMouseDown={(e) => e.preventDefault()}
       onClick={onClick}
-      className="flex h-7 w-7 items-center justify-center rounded active:bg-black/10"
+      className={`flex h-7 w-7 shrink-0 items-center justify-center rounded active:bg-black/10${className ? ` ${className}` : ""}`}
       style={{ color: "var(--muted)" }}
     >
       {children}
@@ -2815,40 +3035,140 @@ function LinkPreview({ url }: { url: string }) {
   );
 }
 
-// A voice note / audio attachment, played inline rather than downloaded.
+// A voice note / audio attachment with a custom, in-theme player (the native
+// <audio controls> is bulky and off-brand, and has no download). Play/pause +
+// scrubber + duration + a download button, all on the app's accent/muted palette.
+//
+// Zero-state (att carries IMAP coordinates): fetch the part through the relay and
+// play from a blob URL THIS component owns — created on mount, revoked on unmount —
+// so the periodic poll's blob churn can't yank it out from under a not-yet-loaded
+// <audio>. Server path (no imapUid) uses the inline download endpoint directly.
 function AudioPlayer({ att }: { att: AttachmentDTO }) {
-  // Zero-state (att carries IMAP coordinates): fetch the part through the relay and
-  // play from a blob URL THIS component owns — created on mount, revoked on unmount —
-  // so the periodic poll's blob churn can't yank it out from under a not-yet-loaded
-  // <audio>. Server path (no imapUid) uses the inline download endpoint directly.
   const lazy = att.imapUid != null && !!att.mailbox;
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  const [status, setStatus] = useState<"loading" | "ready" | "error">(
+    lazy ? "loading" : "ready",
+  );
+  const audioRef = useRef<HTMLAudioElement>(null);
+  const [playing, setPlaying] = useState(false);
+  const [dur, setDur] = useState(0);
+  const [cur, setCur] = useState(0);
+  // The fetch can succeed yet the browser still can't decode the codec (e.g. an
+  // .amr / 3gp voice note). We degrade gracefully: disable play, keep download.
+  const [playable, setPlayable] = useState(true);
+
   useEffect(() => {
     if (!lazy) return;
     let cancelled = false;
     let created: string | null = null;
+    setStatus("loading");
     fetchAttachmentBlob(att.mailbox!, att.imapUid!, att.index)
       .then((f) => {
-        if (cancelled || !f) return;
+        if (cancelled) return;
+        if (!f) {
+          setStatus("error");
+          return;
+        }
         created = f.url;
         setBlobUrl(f.url);
+        setStatus("ready");
       })
       .catch(() => {
-        /* leave the player srcless — a failed fetch just shows empty controls */
+        if (!cancelled) setStatus("error");
       });
     return () => {
       cancelled = true;
       if (created) URL.revokeObjectURL(created);
     };
   }, [lazy, att.mailbox, att.imapUid, att.index]);
+
   const src = lazy ? blobUrl : `${att.url}?inline=1`;
+  // Download from the in-memory blob (zero-state) or the server endpoint otherwise.
+  const downloadHref = lazy ? blobUrl : att.url;
+  const fmt = (s: number) => {
+    if (!isFinite(s) || s < 0) s = 0;
+    return `${Math.floor(s / 60)}:${Math.floor(s % 60).toString().padStart(2, "0")}`;
+  };
+  const pct = dur ? (cur / dur) * 100 : 0;
+
   return (
-    <audio
-      controls
-      preload="none"
-      src={src ?? undefined}
-      className="w-full max-w-[240px]"
-    />
+    <div
+      className="flex items-center gap-2 rounded-lg px-2 py-1.5"
+      style={{ background: "rgba(0,0,0,0.06)" }}
+      dir="ltr"
+    >
+      <button
+        type="button"
+        onClick={() => {
+          const a = audioRef.current;
+          if (!a) return;
+          if (a.paused) a.play().catch(() => setPlayable(false));
+          else a.pause();
+        }}
+        disabled={status !== "ready" || !playable}
+        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full disabled:opacity-50"
+        style={{ background: "var(--accent)", color: "#fff" }}
+        aria-label={playing ? "Pause" : "Play"}
+      >
+        {status === "loading" ? (
+          <Loader2 className="h-4 w-4 animate-spin" />
+        ) : !playable ? (
+          <AlertCircle className="h-4 w-4" />
+        ) : playing ? (
+          <Pause className="h-4 w-4" />
+        ) : (
+          <Play className="h-4 w-4" />
+        )}
+      </button>
+
+      <div className="min-w-0 flex-1">
+        <div
+          className="h-1.5 w-full cursor-pointer overflow-hidden rounded-full"
+          style={{ background: "rgba(0,0,0,0.15)" }}
+          onClick={(e) => {
+            const a = audioRef.current;
+            if (!a || !dur) return;
+            const r = e.currentTarget.getBoundingClientRect();
+            a.currentTime = ((e.clientX - r.left) / r.width) * dur;
+          }}
+        >
+          <div
+            className="h-full rounded-full"
+            style={{ width: `${pct}%`, background: "var(--accent)" }}
+          />
+        </div>
+        <div className="mt-0.5 truncate text-[0.625rem]" style={{ color: "var(--muted)" }}>
+          {status === "error"
+            ? "—"
+            : !playable
+              ? att.filename || "audio"
+              : `${fmt(cur)} / ${fmt(dur)}`}
+        </div>
+      </div>
+
+      <a
+        href={downloadHref ?? undefined}
+        download={att.filename ?? "audio"}
+        className={`shrink-0 ${downloadHref ? "" : "pointer-events-none opacity-40"}`}
+        style={{ color: "var(--muted)" }}
+        aria-label="Download"
+      >
+        <Download className="h-4 w-4" />
+      </a>
+
+      <audio
+        ref={audioRef}
+        src={src ?? undefined}
+        preload="metadata"
+        onLoadedMetadata={(e) => setDur(e.currentTarget.duration)}
+        onTimeUpdate={(e) => setCur(e.currentTarget.currentTime)}
+        onPlay={() => setPlaying(true)}
+        onPause={() => setPlaying(false)}
+        onEnded={() => setPlaying(false)}
+        onError={() => setPlayable(false)}
+        className="hidden"
+      />
+    </div>
   );
 }
 
@@ -3742,6 +4062,24 @@ function QuietQuote({ content, isHtml }: { content: string; isHtml: boolean }) {
   );
 }
 
+// "Unread starts here" — a full-width accent rule with a centered label, marking
+// the first message the user hadn't read on open. data-unread-line is the scroll
+// anchor the open effect lands on.
+function UnreadDivider({ label }: { label: string }) {
+  return (
+    <div data-unread-line="1" className="my-2 flex items-center gap-2">
+      <span className="h-px flex-1" style={{ background: "var(--accent)", opacity: 0.4 }} />
+      <span
+        className="rounded-full px-3 py-1 text-[0.6875rem] font-medium shadow-sm"
+        style={{ background: "var(--chat-panel)", color: "var(--accent)" }}
+      >
+        {label}
+      </span>
+      <span className="h-px flex-1" style={{ background: "var(--accent)", opacity: 0.4 }} />
+    </div>
+  );
+}
+
 function DaySeparator({ ms }: { ms: number }) {
   return (
     <div className="my-3 flex justify-center">
@@ -3830,7 +4168,12 @@ function Bubble({
 }) {
   const t = useT();
   const out = message.direction === "out";
-  const text = message.bodyText?.trim() || message.snippet || "";
+  // The snippet stands in for a body that hasn't been fetched yet (perceived
+  // perf). But when the body IS loaded and parsed to nothing because it's
+  // entirely a quote/forward, there's no real text — and the snippet still holds
+  // the raw forwarded header. Suppress it then, so the content shows only inside
+  // the "ציטוט מ:" card instead of being duplicated as the bubble body.
+  const text = message.bodyText?.trim() || (message.quoted ? "" : message.snippet) || "";
   const empty = !message.hasBody && !message.snippet && !message.bodyHtml;
   const senderColor = avatarColor(message.fromEmail || message.fromName || "");
   // An optimistic bubble (still "sending" or "failed") — its actions (reply,
@@ -4552,6 +4895,7 @@ function ForwardSheet({
   // hints, and contact rows should read left-to-right.
   const dir = useLocale() === "he" ? "rtl" : "ltr";
   const [contacts, setContacts] = useState<ContactDTO[]>([]);
+  const [groups, setGroups] = useState<GroupThreadDTO[]>([]);
   const [q, setQ] = useState("");
   const [mode, setMode] = useState<"inline" | "plain" | "eml">("inline");
   const [sending, setSending] = useState(false);
@@ -4568,6 +4912,12 @@ function ForwardSheet({
     api
       .contacts()
       .then((r) => alive && setContacts(r.contacts))
+      .catch(() => {});
+    // Group conversations are forwardable targets too (forward by threadId fans out
+    // to all the thread's participants) — load them alongside the 1:1 contacts.
+    api
+      .groups()
+      .then((r) => alive && setGroups(r.groups))
       .catch(() => {});
     return () => {
       alive = false;
@@ -4594,6 +4944,10 @@ function ForwardSheet({
   const filtered = useMemo(
     () => contacts.filter((c) => contactMatchesQuery(c, ql)),
     [contacts, ql],
+  );
+  const filteredGroups = useMemo(
+    () => groups.filter((g) => groupMatchesQuery(g, ql)),
+    [groups, ql],
   );
   const manualEmail = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(q.trim()) ? q.trim().toLowerCase() : null;
   const emailGuesses = useMemo(() => {
@@ -4721,8 +5075,10 @@ function ForwardSheet({
           // Step 1 — pick a contact (→ its topics) or type a brand-new address.
           <>
             <div className="px-4 pb-2">
+              {/* No autoFocus: on mobile the on-screen keyboard popping open the instant
+                  the sheet appears covered the recipient list and shoved the panel up.
+                  The user taps the field when they actually want to search. */}
               <input
-                autoFocus
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
                 placeholder={t("chat.searchContactOrAddress")}
@@ -4741,6 +5097,11 @@ function ForwardSheet({
                     onClick={() => doForward({ to: [{ address: e, name: null }] })}
                   />
                 ))}
+              {filtered.length > 0 && filteredGroups.length > 0 && (
+                <div className="px-4 pb-1 pt-2 text-[0.6875rem] font-semibold uppercase tracking-wide" style={{ color: "var(--muted)" }}>
+                  {t("chats.tab.person")}
+                </div>
+              )}
               {filtered.slice(0, 40).map((c) => (
                 <SheetRow
                   key={c.id}
@@ -4750,7 +5111,24 @@ function ForwardSheet({
                   onClick={() => setPicked(c)}
                 />
               ))}
-              {filtered.length === 0 && emailGuesses.length === 0 && (
+              {filteredGroups.length > 0 && (
+                <div className="px-4 pb-1 pt-2 text-[0.6875rem] font-semibold uppercase tracking-wide" style={{ color: "var(--muted)" }}>
+                  {t("chats.section.groups")}
+                </div>
+              )}
+              {filteredGroups.slice(0, 40).map((g) => (
+                <SheetRow
+                  key={g.threadId}
+                  icon={<Users className="h-5 w-5" />}
+                  label={g.customName?.trim() || g.subject?.trim() || t("common.noSubject")}
+                  sub={g.participants
+                    .map((p) => displayNameFor(p.name, p.address ?? ""))
+                    .filter(Boolean)
+                    .join(", ")}
+                  onClick={() => doForward({ threadId: g.threadId })}
+                />
+              ))}
+              {filtered.length === 0 && filteredGroups.length === 0 && emailGuesses.length === 0 && (
                 <div className="px-4 py-6 text-center text-sm" style={{ color: "var(--muted)" }}>
                   {t("chat.noContactsFound")}
                 </div>

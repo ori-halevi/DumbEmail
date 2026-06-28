@@ -285,7 +285,13 @@ export const api = {
   // Sync through the stateless relay into OPFS (the server keeps nothing).
   sync: async () => {
     const { syncLocalFirst } = await import("./local-first");
-    return (await syncLocalFirst()) ?? { ok: true, newCount: 0 };
+    return (
+      (await syncLocalFirst()) ?? {
+        ok: true,
+        newCount: 0,
+        changes: { new: 0, flags: 0, deletes: 0 },
+      }
+    );
   },
 
   syncOlder: async () => {
@@ -313,9 +319,26 @@ export const api = {
     body: string;
     bodyHtml?: string | null;
     fromAddress?: string;
+    files?: File[];
   }): Promise<{ ok: true; threadId: string; contactId: string; message: MessageDTO }> => {
+    // Mirror api.send: base64-encode any attachments so they ride along in JSON.
+    const attachments = await Promise.all(
+      (input.files ?? []).map(async (f) => ({
+        filename: f.name || "attachment",
+        contentType: f.type || "application/octet-stream",
+        dataBase64: await fileToBase64(f),
+      })),
+    );
     const { composeLocalFirst } = await import("./local-first");
-    const r = await composeLocalFirst(input);
+    const r = await composeLocalFirst({
+      to: input.to,
+      cc: input.cc,
+      subject: input.subject,
+      body: input.body,
+      bodyHtml: input.bodyHtml,
+      fromAddress: input.fromAddress,
+      attachments,
+    });
     if (r) return r;
     throw new Error("zero-state: compose failed");
   },

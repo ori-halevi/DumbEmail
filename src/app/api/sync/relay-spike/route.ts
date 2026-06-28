@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import type Database from "better-sqlite3";
 import { requireActiveAccount } from "@/lib/auth/session";
 import { createMemoryDb, runWithDb } from "@/lib/db";
+import { markAccountSynced } from "@/lib/db/queries";
 import type { AccountRow, SyncStateRow } from "@/lib/db/types";
 import { syncAccount, backfillAccount, searchAndImport } from "@/lib/imap/sync";
 import { relayAccount, type ClientCredsPayload } from "@/lib/imap/relay-creds";
@@ -174,6 +175,14 @@ export async function POST(req: NextRequest) {
     const newCount = result.inserted;
     const backfillDone = result.done;
     const searchMore = (result as { more?: boolean }).more ?? false;
+
+    // Stamp the server's persistent `last_sync_at`. The sync engine already called
+    // markAccountSynced INSIDE runWithDb — but that hit the :memory: DB (which is
+    // discarded on close), so the on-disk account row never learned the sync
+    // happened. We're now OUTSIDE the runWithDb scope, so this targets diskDb. This
+    // is a legitimate account fact (a timestamp, not anyone's mail), so persisting
+    // it keeps the zero-state guarantee intact while making the admin board honest.
+    markAccountSynced(account.id);
 
     const memCount = (table: string) =>
       (mem.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;

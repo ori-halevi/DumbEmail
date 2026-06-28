@@ -16,6 +16,7 @@ export const maxDuration = 60;
 const MAX_BODY = 100_000;
 const MAX_BODY_HTML = 1_000_000;
 const MAX_RECIPIENTS = 100;
+const MAX_TOTAL_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 
 type Row = Record<string, unknown>;
 
@@ -38,6 +39,7 @@ export async function POST(req: NextRequest) {
     body?: string;
     bodyHtml?: string | null;
     fromAddress?: string;
+    attachments?: { filename: string; contentType: string; dataBase64: string }[];
     creds?: ClientCredsPayload;
   };
   if (!body.to?.length || !body.body) {
@@ -52,6 +54,14 @@ export async function POST(req: NextRequest) {
     (body.cc && body.cc.length > MAX_RECIPIENTS)
   ) {
     return NextResponse.json({ error: "ההודעה ארוכה מדי." }, { status: 413 });
+  }
+  // Bound attachments the same way the relay-send path does (base64 → ~3/4 bytes).
+  let totalAttachmentBytes = 0;
+  for (const a of body.attachments ?? []) {
+    totalAttachmentBytes += Math.floor((a.dataBase64?.length ?? 0) * 0.75);
+  }
+  if (totalAttachmentBytes > MAX_TOTAL_ATTACHMENT_BYTES) {
+    return NextResponse.json({ error: "הקבצים המצורפים גדולים מדי." }, { status: 413 });
   }
 
   const resolved = relayAccount(account, body.creds);
@@ -69,6 +79,11 @@ export async function POST(req: NextRequest) {
         body: body.body!,
         bodyHtml: body.bodyHtml ?? null,
         fromAddress: body.fromAddress,
+        attachments: (body.attachments ?? []).map((a) => ({
+          filename: a.filename,
+          contentType: a.contentType,
+          content: Buffer.from(a.dataBase64, "base64"),
+        })),
       }),
     );
 

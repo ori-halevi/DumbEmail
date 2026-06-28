@@ -2,17 +2,28 @@
 
 import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Mail, Loader2, ChevronDown, ChevronRight, KeyRound, BookOpen } from "lucide-react";
+import { Mail, Loader2, ChevronDown, ChevronRight, KeyRound, BookOpen, Globe, Check } from "lucide-react";
 import { api, ApiError } from "@/lib/client/api";
 import { clearSnapshots } from "@/lib/client/snapshot";
 import { AccountRow } from "@/components/AccountRow";
 import { ConnectGuide } from "@/components/ConnectGuide";
-import { useT } from "@/components/prefs/PrefsProvider";
+import { usePrefs } from "@/components/prefs/PrefsProvider";
+import { Flag } from "@/components/ui/Flag";
+import { BottomSheet, SheetRow } from "@/components/ui/BottomSheet";
 import type { SessionAccountDTO } from "@/lib/api/dto";
+import type { LangPref } from "@/lib/prefs/prefs";
+
+// Languages offered on the first screen, mirroring Settings and the welcome
+// screen. "system" follows the device language (the default) and shows a globe
+// instead of a flag — so a newcomer who can't read the current language can fix
+// that before they do anything else.
+const LANGS: LangPref[] = ["system", "he", "en"];
+const LANG_FLAG: Record<LangPref, "il" | "us" | null> = { system: null, he: "il", en: "us" };
 
 export function LoginForm() {
   const router = useRouter();
-  const t = useT();
+  const { t, prefs, setLang, locale } = usePrefs();
+  const [langOpen, setLangOpen] = useState(false);
   // "Add account" mode: reached from the profile menu while already logged in.
   // Same form, but it keeps the other accounts and offers a way back.
   const adding = useSearchParams().get("add") === "1";
@@ -102,147 +113,216 @@ export function LoginForm() {
   }
 
   return (
-    <div className="app-screen flex flex-col items-center justify-center px-5" style={{ background: "var(--chat-bg)" }}>
-      <div
-        className="w-full max-w-sm rounded-2xl p-6 shadow-xl"
-        style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
+    // Column shell with a dedicated scroll area. The card is centred when it fits
+    // but the area scrolls the moment it doesn't (advanced IMAP open, an error, a
+    // long connected-accounts list, a short/landscape viewport, or a large font
+    // scale) — so the top of the card AND the submit button are ALWAYS reachable.
+    // Centring directly on a fixed-height .app-screen, as before, silently clipped
+    // overflow with no way to scroll to it.
+    <div className="app-screen relative flex flex-col" style={{ background: "var(--chat-bg)" }}>
+      {/* Language switch — a discreet globe pinned in the top corner, identical to
+          the welcome screen. A globe (not a flag/word) reads as "language" no
+          matter which tongue the screen is currently in. */}
+      <button
+        type="button"
+        onClick={() => setLangOpen(true)}
+        aria-label={t("settings.language")}
+        className="absolute end-4 top-[max(0.875rem,env(safe-area-inset-top))] z-10 flex h-9 items-center gap-1.5 rounded-full px-2.5 transition-transform active:scale-95"
+        style={{
+          border: "1px solid var(--border)",
+          background: "color-mix(in srgb, var(--chat-panel) 75%, transparent)",
+          backdropFilter: "blur(8px)",
+          WebkitBackdropFilter: "blur(8px)",
+        }}
       >
-        {(adding || accounts.length > 0) && (
-          <button
-            type="button"
-            onClick={() => router.replace("/chats")}
-            className="-ms-1 mb-2 flex h-9 w-9 items-center justify-center rounded-full active:bg-black/10"
-            aria-label={t("common.back")}
-          >
-            <ChevronRight className="h-6 w-6" />
-          </button>
-        )}
-        <div className="mb-6 flex flex-col items-center text-center">
-          <img
-            src="/icon.svg?v=2"
-            alt="DumbEmail"
-            className="mb-3 h-16 w-16 rounded-2xl"
-          />
-          <h1 className="text-2xl font-bold">
-            {adding ? t("login.addTitle") : "DumbEmail"}
-          </h1>
-          <p className="mt-1 text-sm" style={{ color: "var(--muted)" }}>
-            {adding ? t("login.addTagline") : t("login.tagline")}
-          </p>
-        </div>
+        <Globe className="h-4 w-4" style={{ color: "var(--muted)" }} />
+        <Flag code={locale === "he" ? "il" : "us"} className="h-[13px] w-[18px] rounded-[2px]" />
+      </button>
 
-        <form onSubmit={onSubmit} className="flex flex-col gap-3">
-          <Field
-            icon={<Mail className="h-5 w-5" />}
-            type="text"
-            inputMode="email"
-            placeholder={t("login.email")}
-            value={email}
-            onChange={setEmail}
-            autoComplete="username"
-            required
-            dir="ltr"
-          />
-          {email.trim() && !email.includes("@") && (
-            <p className="-mt-2 px-1 text-[0.6875rem]" style={{ color: "var(--muted)" }} dir="ltr">
-              {t("login.assumedAddress", { email: `${email.trim()}@gmail.com` })}
-            </p>
-          )}
-          <Field
-            icon={<KeyRound className="h-5 w-5" />}
-            type="password"
-            placeholder={t("login.password")}
-            value={password}
-            onChange={setPassword}
-            autoComplete="current-password"
-            required
-            dir="ltr"
-          />
-
-          <button
-            type="button"
-            onClick={() => setAdvanced((v) => !v)}
-            className="flex items-center gap-1 self-start text-xs"
-            style={{ color: "var(--muted)" }}
+      <div className="flex-1 overflow-y-auto">
+        <div className="mx-auto flex min-h-full w-full max-w-sm flex-col justify-center px-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-[max(4rem,env(safe-area-inset-top))]">
+          <div
+            className="w-full rounded-3xl p-6 shadow-xl"
+            style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
           >
-            <ChevronDown className={`h-4 w-4 transition-transform ${advanced ? "rotate-180" : ""}`} />
-            {t("login.advanced")}
-          </button>
-          {advanced && (
-            <div className="flex gap-2">
-              <Field
-                placeholder={t("login.imapHost")}
-                value={imapHost}
-                onChange={setImapHost}
-                dir="ltr"
-                className="flex-1"
+            {(adding || accounts.length > 0) && (
+              <button
+                type="button"
+                onClick={() => router.replace("/chats")}
+                className="-ms-1 mb-2 flex h-9 w-9 items-center justify-center rounded-full transition-transform active:scale-90 active:bg-black/10"
+                aria-label={t("common.back")}
+              >
+                <ChevronRight className="h-6 w-6" />
+              </button>
+            )}
+            <div className="mb-6 flex flex-col items-center text-center">
+              <img
+                src="/icon.svg?v=2"
+                alt="DumbEmail"
+                className="mb-3 h-16 w-16 rounded-2xl"
+                style={{ boxShadow: "0 10px 30px color-mix(in srgb, var(--accent) 28%, transparent)" }}
               />
+              <h1 className="text-2xl font-bold leading-tight">
+                {adding ? t("login.addTitle") : "DumbEmail"}
+              </h1>
+              <p className="mt-1.5 text-sm leading-relaxed" style={{ color: "var(--muted)" }}>
+                {adding ? t("login.addTagline") : t("login.tagline")}
+              </p>
+            </div>
+
+            <form onSubmit={onSubmit} className="flex flex-col gap-3">
               <Field
-                placeholder={t("login.imapPort")}
-                value={imapPort}
-                onChange={setImapPort}
+                icon={<Mail className="h-5 w-5" />}
+                type="text"
+                inputMode="email"
+                placeholder={t("login.email")}
+                value={email}
+                onChange={setEmail}
+                autoComplete="username"
+                required
                 dir="ltr"
-                className="w-20"
-                inputMode="numeric"
               />
-            </div>
-          )}
+              {email.trim() && !email.includes("@") && (
+                <p className="-mt-2 px-1 text-[0.6875rem]" style={{ color: "var(--muted)" }} dir="ltr">
+                  {t("login.assumedAddress", { email: `${email.trim()}@gmail.com` })}
+                </p>
+              )}
+              <Field
+                icon={<KeyRound className="h-5 w-5" />}
+                type="password"
+                placeholder={t("login.password")}
+                value={password}
+                onChange={setPassword}
+                autoComplete="current-password"
+                required
+                dir="ltr"
+              />
 
-          {error && (
-            <div className="rounded-lg px-3 py-2 text-sm" style={{ background: "#fee2e2", color: "#b91c1c" }}>
-              {error}
-            </div>
-          )}
+              <button
+                type="button"
+                onClick={() => setAdvanced((v) => !v)}
+                className="flex items-center gap-1 self-start rounded-lg px-1 py-0.5 text-xs transition-colors"
+                style={{ color: "var(--muted)" }}
+              >
+                <ChevronDown className={`h-4 w-4 transition-transform ${advanced ? "rotate-180" : ""}`} />
+                {t("login.advanced")}
+              </button>
+              {advanced && (
+                <div className="flex gap-2">
+                  <Field
+                    placeholder={t("login.imapHost")}
+                    value={imapHost}
+                    onChange={setImapHost}
+                    dir="ltr"
+                    className="flex-1"
+                  />
+                  <Field
+                    placeholder={t("login.imapPort")}
+                    value={imapPort}
+                    onChange={setImapPort}
+                    dir="ltr"
+                    className="w-20"
+                    inputMode="numeric"
+                  />
+                </div>
+              )}
 
-          <button
-            type="submit"
-            disabled={loading}
-            className="mt-1 flex h-11 items-center justify-center gap-2 rounded-xl font-semibold text-white disabled:opacity-60"
-            style={{ background: "var(--accent)" }}
-          >
-            {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : t("login.submit")}
-          </button>
-        </form>
+              {error && (
+                <div className="rounded-lg px-3 py-2 text-sm" style={{ background: "#fee2e2", color: "#b91c1c" }}>
+                  {error}
+                </div>
+              )}
 
-        <button
-          type="button"
-          onClick={() => setShowGuide(true)}
-          className="mt-3 flex h-11 w-full items-center justify-center gap-2 rounded-xl text-sm font-semibold active:opacity-80"
-          style={{ background: "var(--chat-bg)", border: "1px solid var(--border)" }}
-        >
-          <BookOpen className="h-5 w-5" />
-          {t("guide.open")}
-        </button>
+              <button
+                type="submit"
+                disabled={loading}
+                className="mt-1 flex h-11 items-center justify-center gap-2 rounded-xl font-semibold text-white transition-transform active:scale-[0.98] disabled:opacity-60"
+                style={{
+                  background: "var(--accent)",
+                  boxShadow: "0 8px 22px color-mix(in srgb, var(--accent) 38%, transparent)",
+                }}
+              >
+                {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : t("login.submit")}
+              </button>
+            </form>
 
-        <p className="mt-3 text-center text-xs leading-relaxed" style={{ color: "var(--muted)" }}>
-          {t("login.gmailHelp")}
-        </p>
-
-        {/* Accounts already signed in this session — an escape hatch back into
-            the app for someone who hit /login by mistake. */}
-        {accounts.length > 0 && (
-          <div className="-mx-6 mt-4" style={{ borderTop: "1px solid var(--border)" }}>
-            <div
-              className="px-4 pb-1 pt-3 text-start text-[0.75rem] font-semibold uppercase tracking-wide"
-              style={{ color: "var(--muted)" }}
+            <button
+              type="button"
+              onClick={() => setShowGuide(true)}
+              className="mt-3 flex min-h-11 w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-center text-sm font-semibold leading-snug transition-transform active:scale-[0.98] active:opacity-80"
+              style={{
+                background: "color-mix(in srgb, var(--accent) 9%, transparent)",
+                border: "1px solid color-mix(in srgb, var(--accent) 28%, transparent)",
+                color: "var(--accent)",
+              }}
             >
-              {t("login.connected")}
-            </div>
-            <ul className="pb-1">
-              {accounts.map((a) => (
-                <li key={a.id}>
-                  <AccountRow
-                    account={a}
-                    active={a.id === activeId}
-                    disabled={busy}
-                    onClick={() => switchTo(a.id)}
+              <BookOpen className="h-5 w-5 shrink-0" />
+              {t("guide.open")}
+            </button>
+
+            <p className="mt-3 text-center text-xs leading-relaxed" style={{ color: "var(--muted)" }}>
+              {t("login.gmailHelp")}
+            </p>
+
+            {/* Accounts already signed in this session — an escape hatch back into
+                the app for someone who hit /login by mistake. */}
+            {accounts.length > 0 && (
+              <div className="-mx-6 mt-4" style={{ borderTop: "1px solid var(--border)" }}>
+                <div
+                  className="px-4 pb-1 pt-3 text-start text-[0.75rem] font-semibold uppercase tracking-wide"
+                  style={{ color: "var(--muted)" }}
+                >
+                  {t("login.connected")}
+                </div>
+                <ul className="pb-1">
+                  {accounts.map((a) => (
+                    <li key={a.id}>
+                      <AccountRow
+                        account={a}
+                        active={a.id === activeId}
+                        disabled={busy}
+                        onClick={() => switchTo(a.id)}
+                      />
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Language sheet — opened by the corner globe. Same rows as the Settings /
+          welcome-screen language picker, so the choice feels native to the app. */}
+      {langOpen && (
+        <BottomSheet onClose={() => setLangOpen(false)} title={t("settings.language")}>
+          <ul className="mx-3 mb-2 overflow-hidden rounded-2xl" style={{ background: "var(--chat-bg)" }}>
+            {LANGS.map((l, i) => {
+              const selected = prefs.lang === l;
+              const flag = LANG_FLAG[l];
+              return (
+                <li key={l} style={i > 0 ? { borderTop: "1px solid var(--border)" } : undefined}>
+                  <SheetRow
+                    icon={
+                      flag ? (
+                        <Flag code={flag} className="h-[18px] w-6" />
+                      ) : (
+                        <Globe className="h-5 w-5" style={{ color: "var(--muted)" }} />
+                      )
+                    }
+                    label={t(`lang.${l}`)}
+                    trailing={selected ? <Check className="h-5 w-5" style={{ color: "var(--accent)" }} /> : undefined}
+                    onClick={() => {
+                      setLang(l);
+                      setLangOpen(false);
+                    }}
                   />
                 </li>
-              ))}
-            </ul>
-          </div>
-        )}
-      </div>
+              );
+            })}
+          </ul>
+        </BottomSheet>
+      )}
 
       {showGuide && <ConnectGuide onClose={() => setShowGuide(false)} />}
     </div>
@@ -263,15 +343,15 @@ function Field({
 } & Omit<React.InputHTMLAttributes<HTMLInputElement>, "value" | "onChange">) {
   return (
     <div
-      className={`flex items-center gap-2 rounded-xl px-3 ${className ?? ""}`}
-      style={{ background: "var(--chat-bg)", border: "1px solid var(--border)" }}
+      className={`flex items-center gap-2 rounded-xl border px-3 transition-colors border-[color:var(--border)] focus-within:border-[color:var(--accent)] ${className ?? ""}`}
+      style={{ background: "var(--chat-bg)" }}
     >
       {icon && <span style={{ color: "var(--muted)" }}>{icon}</span>}
       <input
         {...rest}
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className="h-11 w-full bg-transparent text-sm outline-none"
+        className="h-11 w-full min-w-0 bg-transparent text-sm outline-none"
       />
     </div>
   );

@@ -5,7 +5,7 @@
 import type { ImapFlow, FetchMessageObject, FetchQueryObject } from "imapflow";
 import { parseMail } from "../mail/parse";
 import type { AccountRow, AttachmentMeta, MessageRow } from "../db/types";
-import { connectForAccount, pickSyncMailboxes } from "./client";
+import { pickSyncMailboxes } from "./client";
 import { withPooledClient } from "./pool";
 import { isGmail } from "./providers";
 import { classifySender, parseHeaderBlock, type SenderType } from "../mail/classify";
@@ -750,9 +750,8 @@ export async function backfillAccount(
 ): Promise<{ inserted: number; done: boolean }> {
   const touched: Touched = { contacts: new Set(), threads: new Set(), inserted: 0 };
   return withAccountLock(account.id, async () => {
-    let client: ImapFlow | undefined;
-    try {
-      client = await connectForAccount(account);
+    let done = false;
+    await withPooledClient(account, async (client) => {
       const mailboxes = await pickSyncMailboxes(client, account.imap_host);
 
       for (const mailbox of mailboxes) {
@@ -780,14 +779,12 @@ export async function backfillAccount(
       recompute(touched);
 
       // Done only when every syncable mailbox has reached the bottom (UID 1).
-      const done = mailboxes.every((mailbox) => {
+      done = mailboxes.every((mailbox) => {
         const s = getSyncState(account.id, mailbox);
         return !s || s.fully_backfilled === 1 || (s.oldest_uid ?? 1) <= 1;
       });
-      return { inserted: touched.inserted, done };
-    } finally {
-      if (client) await client.logout().catch(() => {});
-    }
+    });
+    return { inserted: touched.inserted, done };
   });
 }
 
@@ -806,12 +803,10 @@ export async function searchAndImport(
   const q = query.trim();
   if (q.length < 2) return { imported: 0, more: false };
   return withAccountLock(account.id, async () => {
-    let client: ImapFlow | undefined;
     const touched: Touched = { contacts: new Set(), threads: new Set(), inserted: 0 };
     let imported = 0;
     let more = false;
-    try {
-      client = await connectForAccount(account);
+    await withPooledClient(account, async (client) => {
       const mailboxes = await pickSyncMailboxes(client, account.imap_host);
       for (const mailbox of mailboxes) {
         if (imported >= max) {
@@ -850,12 +845,10 @@ export async function searchAndImport(
         }
       }
       recompute(touched);
-      // Report rows actually inserted (cross-mailbox Message-ID dedup may drop a
-      // few fetched ones), while paging above stays keyed off what we fetched.
-      return { imported: touched.inserted, more };
-    } finally {
-      if (client) await client.logout().catch(() => {});
-    }
+    });
+    // Report rows actually inserted (cross-mailbox Message-ID dedup may drop a
+    // few fetched ones), while paging above stays keyed off what we fetched.
+    return { imported: touched.inserted, more };
   });
 }
 
@@ -875,8 +868,7 @@ export async function setMessageFlag(
   if (msg.imap_uid > 0) {
     try {
       await withAccountLock(account.id, async () => {
-        const client = await connectForAccount(account);
-        try {
+        await withPooledClient(account, async (client) => {
           const lock = await client.getMailboxLock(msg.mailbox);
           try {
             const uid = String(msg.imap_uid);
@@ -885,9 +877,7 @@ export async function setMessageFlag(
           } finally {
             lock.release();
           }
-        } finally {
-          await client.logout().catch(() => {});
-        }
+        });
       });
     } catch {
       // Non-fatal: the local flag is already set; the next reconcile may diverge.
@@ -908,8 +898,7 @@ async function propagateSeen(
   if (adds.length === 0 && removes.length === 0) return;
   try {
     await withAccountLock(account.id, async () => {
-      const client = await connectForAccount(account);
-      try {
+      await withPooledClient(account, async (client) => {
         const mailboxes = new Set<string>();
         for (const a of adds) mailboxes.add(a.mailbox);
         for (const r of removes) mailboxes.add(r.mailbox);
@@ -926,9 +915,7 @@ async function propagateSeen(
             lock.release();
           }
         }
-      } finally {
-        await client.logout().catch(() => {});
-      }
+      });
     });
   } catch {
     // Non-fatal: local state already reflects the change; next reconcile heals.
@@ -1052,9 +1039,7 @@ export async function listFolderMessages(
   max = 60,
 ): Promise<{ supported: boolean; messages: FolderMessageItem[] }> {
   return withAccountLock(account.id, async () => {
-    let client: ImapFlow | undefined;
-    try {
-      client = await connectForAccount(account);
+    return withPooledClient(account, async (client) => {
       const mailbox =
         kind === "trash" ? await findTrashMailbox(client) : await findJunkMailbox(client);
       if (!mailbox) return { supported: false, messages: [] };
@@ -1106,9 +1091,7 @@ export async function listFolderMessages(
       } finally {
         lock.release();
       }
-    } finally {
-      if (client) await client.logout().catch(() => {});
-    }
+    });
   });
 }
 
@@ -1138,9 +1121,7 @@ export async function readFolderMessage(
   uid: number,
 ): Promise<FolderMessageBody | null> {
   return withAccountLock(account.id, async () => {
-    let client: ImapFlow | undefined;
-    try {
-      client = await connectForAccount(account);
+    return withPooledClient(account, async (client) => {
       const mailbox =
         kind === "trash" ? await findTrashMailbox(client) : await findJunkMailbox(client);
       if (!mailbox) return null;
@@ -1201,9 +1182,7 @@ export async function readFolderMessage(
       } finally {
         lock.release();
       }
-    } finally {
-      if (client) await client.logout().catch(() => {});
-    }
+    });
   });
 }
 
@@ -1222,9 +1201,7 @@ export async function actOnFolderMessage(
   action: "inbox" | "delete",
 ): Promise<void> {
   return withAccountLock(account.id, async () => {
-    let client: ImapFlow | undefined;
-    try {
-      client = await connectForAccount(account);
+    return withPooledClient(account, async (client) => {
       const mailbox =
         kind === "trash" ? await findTrashMailbox(client) : await findJunkMailbox(client);
       if (!mailbox) throw new Error("התיקייה לא נמצאה בשרת");
@@ -1244,9 +1221,7 @@ export async function actOnFolderMessage(
       } finally {
         lock.release();
       }
-    } finally {
-      if (client) await client.logout().catch(() => {});
-    }
+    });
   });
 }
 
@@ -1310,8 +1285,7 @@ export async function deleteMessage(account: AccountRow, messageId: string): Pro
   // we have a Message-ID to find the real copy by — so own sent mail reaches Trash.
   if (msg.imap_uid > 0 || msg.message_id) {
     await withAccountLock(account.id, async () => {
-      const client = await connectForAccount(account);
-      try {
+      await withPooledClient(account, async (client) => {
         const trash = await findTrashMailbox(client);
         let target: { mailbox: string; uid: number } | null =
           msg.imap_uid > 0 ? { mailbox: msg.mailbox, uid: msg.imap_uid } : null;
@@ -1331,9 +1305,7 @@ export async function deleteMessage(account: AccountRow, messageId: string): Pro
             lock.release();
           }
         }
-      } finally {
-        await client.logout().catch(() => {});
-      }
+      });
     });
   }
 
@@ -1369,8 +1341,7 @@ async function moveStubsToTrash(account: AccountRow, stubs: DeletableMessage[]):
   }
   if (byMailbox.size === 0 && unadopted.every((m) => !m)) return;
   await withAccountLock(account.id, async () => {
-    const client = await connectForAccount(account);
-    try {
+    await withPooledClient(account, async (client) => {
       const trash = await findTrashMailbox(client);
       // Fold any not-yet-adopted local mirrors into the move set by locating their
       // real server copies via Message-ID (Sent / All-Mail — never Trash).
@@ -1395,9 +1366,7 @@ async function moveStubsToTrash(account: AccountRow, stubs: DeletableMessage[]):
           lock.release();
         }
       }
-    } finally {
-      await client.logout().catch(() => {});
-    }
+    });
   });
 }
 
@@ -1449,8 +1418,7 @@ async function applyInboxChange(
   const gmail = isGmail(account.imap_host);
   try {
     await withAccountLock(account.id, async () => {
-      const client = await connectForAccount(account);
-      try {
+      await withPooledClient(account, async (client) => {
         // Group the movable messages (uid > 0) by their current mailbox.
         const byMailbox = new Map<string, InboxStub[]>();
         for (const s of targets) {
@@ -1502,9 +1470,7 @@ async function applyInboxChange(
             }
           }
         }
-      } finally {
-        await client.logout().catch(() => {});
-      }
+      });
     });
   } catch {
     /* offline / connect failure — still flip locally so the UI is consistent */

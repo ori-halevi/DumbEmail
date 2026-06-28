@@ -188,7 +188,7 @@ export function AdminScreen({ myEmail }: { myEmail: string }) {
               <OverviewSection overview={overview} pendingCount={pendingCount} onReviewUsers={() => setTab("users")} />
             )}
             {tab === "users" && <UsersSection accounts={accounts} myEmail={myEmail} onChanged={load} when={when} />}
-            {tab === "activity" && <ActivitySection accounts={accounts} when={when} />}
+            {tab === "activity" && <ActivitySection accounts={accounts} when={when} onRefresh={load} />}
             {tab === "data" && <DataSection inventory={inventory} accounts={accounts} when={when} />}
             {tab === "maintenance" && <MaintenanceSection accounts={accounts} onChanged={load} />}
           </>
@@ -348,37 +348,289 @@ function UsersSection({
   );
 }
 
-// ── Activity ────────────────────────────────────────────────────────────────
+// ── Activity (sync board) ────────────────────────────────────────────────────
+//
+// The server persists ZERO per-event history in zero-state — the only durable
+// usage signal is each account's single `last_sync_at` stamp. So this board is
+// built entirely from that one column (already on AdminAccountDTO): no new data
+// is collected and no new endpoint is needed. It answers "who is actually using
+// the app, and when did they last sync" over a rolling 24-hour window.
 
-function ActivitySection({ accounts, when }: { accounts: AdminAccountDTO[]; when: (ms: number | null) => string }) {
+const DAY_MS = 24 * 60 * 60 * 1000;
+const WEEK_MS = 7 * DAY_MS;
+const LIVE_MS = 15 * 60 * 1000; // "active now" threshold
+
+type SyncedAccount = AdminAccountDTO & { lastSyncAt: number };
+
+const AVATAR_COLORS = ["#2563eb", "#7c3aed", "#db2777", "#dc2626", "#ea580c", "#ca8a04", "#16a34a", "#0891b2"];
+function avatarColor(email: string): string {
+  let h = 0;
+  for (let i = 0; i < email.length; i++) h = (h * 31 + email.charCodeAt(i)) >>> 0;
+  return AVATAR_COLORS[h % AVATAR_COLORS.length];
+}
+function avatarInitial(email: string): string {
+  const c = email.trim()[0];
+  return c ? c.toUpperCase() : "?";
+}
+
+// A clock that ticks every minute so relative times stay fresh without churn.
+function useNow(intervalMs: number): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), intervalMs);
+    return () => clearInterval(id);
+  }, [intervalMs]);
+  return now;
+}
+
+function relParts(ms: number, now: number): { key: MessageKey; count?: number } {
+  const d = Math.max(0, now - ms);
+  if (d < 60_000) return { key: "admin.act.justNow" };
+  if (d < 3_600_000) return { key: "admin.act.minutesAgo", count: Math.floor(d / 60_000) };
+  if (d < DAY_MS) return { key: "admin.act.hoursAgo", count: Math.floor(d / 3_600_000) };
+  return { key: "admin.act.daysAgo", count: Math.floor(d / DAY_MS) };
+}
+
+function ActivitySection({
+  accounts,
+  when,
+  onRefresh,
+}: {
+  accounts: AdminAccountDTO[];
+  when: (ms: number | null) => string;
+  onRefresh: () => Promise<void>;
+}) {
   const { t } = usePrefs();
-  // Signups are the one real, durable account event on the server (last-sync is
-  // never recorded server-side in zero-state), so the timeline is who joined when.
-  const events = useMemo(
-    () => [...accounts].map((a) => ({ email: a.email, ts: a.createdAt })).sort((x, y) => y.ts - x.ts),
-    [accounts],
-  );
+  const now = useNow(60_000);
+  const [showSignups, setShowSignups] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
 
-  if (events.length === 0)
+  async function refresh() {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await onRefresh();
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
+  const { recent, earlier, never, active7d } = useMemo(() => {
+    const synced = accounts.filter((a): a is SyncedAccount => a.lastSyncAt != null);
+    synced.sort((a, b) => b.lastSyncAt - a.lastSyncAt);
+    return {
+      recent: synced.filter((a) => now - a.lastSyncAt <= DAY_MS),
+      earlier: synced.filter((a) => now - a.lastSyncAt > DAY_MS),
+      never: accounts.filter((a) => a.lastSyncAt == null),
+      active7d: synced.filter((a) => now - a.lastSyncAt <= WEEK_MS).length,
+    };
+  }, [accounts, now]);
+
+  const signups = useMemo(() => [...accounts].sort((a, b) => b.createdAt - a.createdAt), [accounts]);
+
+  if (accounts.length === 0)
     return <p className="py-10 text-center text-sm" style={{ color: "var(--muted)" }}>{t("admin.act.empty")}</p>;
 
   return (
-    <div className="flex flex-col gap-3">
-      <p className="text-sm" style={{ color: "var(--muted)" }}>{t("admin.act.intro")}</p>
-      <ul className="flex flex-col">
-        {events.map((e, i) => (
-          <li key={`${e.email}-${i}`} className="flex items-center gap-3 py-2.5" style={{ borderBottom: "1px solid var(--border)" }}>
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full" style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}>
-              <UserPlus className="h-4 w-4" style={{ color: "var(--accent)" }} />
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className="truncate text-[0.875rem] font-medium" dir="ltr">{e.email}</div>
-              <div className="text-[0.75rem]" style={{ color: "var(--muted)" }}>{t("admin.act.signup")}</div>
-            </div>
-            <span className="shrink-0 text-[0.75rem]" style={{ color: "var(--muted)" }}>{when(e.ts)}</span>
-          </li>
+    <div className="flex flex-col gap-4">
+      <div className="flex items-start gap-2">
+        <p className="flex-1 text-sm" style={{ color: "var(--muted)" }}>{t("admin.act.boardIntro")}</p>
+        <button
+          onClick={refresh}
+          disabled={refreshing}
+          aria-label={t("common.refresh")}
+          className="flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[0.75rem] font-semibold disabled:opacity-60"
+          style={{ background: "var(--chat-panel)", border: "1px solid var(--border)", color: "var(--accent)" }}
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+          {t("common.refresh")}
+        </button>
+      </div>
+
+      {/* At-a-glance counters */}
+      <div className="grid grid-cols-3 gap-2.5">
+        <StatChip value={recent.length} label={t("admin.act.active24")} accent="#15803d" />
+        <StatChip value={active7d} label={t("admin.act.active7d")} accent="var(--accent)" />
+        <StatChip value={never.length} label={t("admin.act.neverSynced")} accent={never.length ? "#b45309" : undefined} />
+      </div>
+
+      {/* 24-hour timeline track (one dot per account that synced in the window) */}
+      <SyncTimeline users={recent} now={now} />
+
+      {/* Recent activity feed */}
+      <section>
+        <SectionLabel Icon={Activity} text={t("admin.act.recent")} count={recent.length} />
+        {recent.length === 0 ? (
+          <p className="py-6 text-center text-[0.8125rem]" style={{ color: "var(--muted)" }}>{t("admin.act.noRecent")}</p>
+        ) : (
+          <ul className="flex flex-col">
+            {recent.map((a) => (
+              <SyncRow key={a.id} account={a} now={now} when={when} />
+            ))}
+          </ul>
+        )}
+      </section>
+
+      {/* Synced, but more than 24h ago */}
+      {earlier.length > 0 && (
+        <section>
+          <SectionLabel Icon={Clock} text={t("admin.act.earlier")} count={earlier.length} />
+          <ul className="flex flex-col">
+            {earlier.map((a) => (
+              <SyncRow key={a.id} account={a} now={now} when={when} dim />
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {/* Never synced */}
+      {never.length > 0 && (
+        <section>
+          <SectionLabel Icon={Ban} text={t("admin.act.neverSynced")} count={never.length} />
+          <ul className="flex flex-col">
+            {never.map((a) => (
+              <li
+                key={a.id}
+                className="flex items-center gap-3 py-2.5"
+                style={{ borderBottom: "1px solid var(--border)" }}
+              >
+                <Avatar email={a.email} muted />
+                <span className="min-w-0 flex-1 truncate text-[0.875rem]" dir="ltr" style={{ color: "var(--muted)" }}>
+                  {a.email}
+                </span>
+                <span className="shrink-0 text-[0.75rem]" style={{ color: "var(--muted)" }}>—</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {/* Sign-ups (creation timeline), kept as a collapsible secondary view */}
+      <div className="overflow-hidden rounded-xl" style={{ border: "1px solid var(--border)" }}>
+        <button
+          onClick={() => setShowSignups((s) => !s)}
+          aria-expanded={showSignups}
+          className="flex w-full items-center gap-2 px-3 py-2.5 text-start"
+        >
+          <UserPlus className="h-4 w-4" style={{ color: "var(--muted)" }} />
+          <span className="flex-1 text-[0.8125rem] font-semibold">{t("admin.act.signupsSection")}</span>
+          <span className="text-[0.75rem] tabular-nums" style={{ color: "var(--muted)" }}>{signups.length}</span>
+          <ChevronDown
+            className="h-4 w-4 transition-transform"
+            style={{ color: "var(--muted)", transform: showSignups ? "rotate(180deg)" : undefined }}
+          />
+        </button>
+        {showSignups && (
+          <ul className="flex flex-col px-3" style={{ borderTop: "1px solid var(--border)" }}>
+            {signups.map((a) => (
+              <li key={a.id} className="flex items-center gap-3 py-2.5" style={{ borderBottom: "1px solid var(--border)" }}>
+                <Avatar email={a.email} />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[0.875rem] font-medium" dir="ltr">{a.email}</div>
+                  <div className="text-[0.75rem]" style={{ color: "var(--muted)" }}>{t("admin.act.signup")}</div>
+                </div>
+                <span className="shrink-0 text-[0.75rem]" style={{ color: "var(--muted)" }}>{when(a.createdAt)}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function StatChip({ value, label, accent }: { value: number; label: string; accent?: string }) {
+  return (
+    <div className="rounded-xl p-2.5 text-center" style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}>
+      <div className="text-[1.375rem] font-bold leading-none tabular-nums" style={{ color: accent ?? "var(--fg)" }}>
+        {value}
+      </div>
+      <div className="mt-1 text-[0.6875rem] font-medium leading-tight" style={{ color: "var(--muted)" }}>{label}</div>
+    </div>
+  );
+}
+
+function SectionLabel({ Icon, text, count }: { Icon: LucideIcon; text: string; count: number }) {
+  return (
+    <div className="mb-1 flex items-center gap-2 text-[0.8125rem] font-semibold">
+      <Icon className="h-4 w-4" style={{ color: "var(--accent)" }} />
+      <span>{text}</span>
+      <span
+        className="rounded-full px-1.5 py-0.5 text-[0.6875rem] font-semibold tabular-nums"
+        style={{ background: "var(--chat-bg)", color: "var(--muted)", border: "1px solid var(--border)" }}
+      >
+        {count}
+      </span>
+    </div>
+  );
+}
+
+function Avatar({ email, live, muted }: { email: string; live?: boolean; muted?: boolean }) {
+  return (
+    <span
+      className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[0.8125rem] font-bold text-white"
+      style={{ background: muted ? "var(--muted)" : avatarColor(email), opacity: muted ? 0.55 : 1 }}
+    >
+      {avatarInitial(email)}
+      {live && (
+        <span className="absolute -end-0.5 -top-0.5 flex h-3 w-3">
+          <span className="absolute inline-flex h-full w-full animate-ping rounded-full opacity-75" style={{ background: "#22c55e" }} />
+          <span className="relative inline-flex h-3 w-3 rounded-full" style={{ background: "#22c55e", border: "2px solid var(--chat-bg)" }} />
+        </span>
+      )}
+    </span>
+  );
+}
+
+function SyncRow({ account, now, when, dim }: { account: SyncedAccount; now: number; when: (ms: number | null) => string; dim?: boolean }) {
+  const { t } = usePrefs();
+  const age = now - account.lastSyncAt;
+  const live = age < LIVE_MS;
+  const { key, count } = relParts(account.lastSyncAt, now);
+  return (
+    <li className="flex items-center gap-3 py-2.5" style={{ borderBottom: "1px solid var(--border)", opacity: dim ? 0.65 : 1 }}>
+      <Avatar email={account.email} live={live} />
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-[0.875rem] font-medium" dir="ltr">{account.email}</div>
+        <div className="flex items-center gap-1.5 text-[0.75rem]" style={{ color: live ? "#15803d" : "var(--muted)" }}>
+          <RefreshCw className="h-3 w-3 shrink-0" />
+          {count != null ? t(key, { count }) : t(key)}
+        </div>
+      </div>
+      <span className="shrink-0 text-[0.6875rem] tabular-nums" style={{ color: "var(--muted)" }}>{when(account.lastSyncAt)}</span>
+    </li>
+  );
+}
+
+// Horizontal 24h track: left = 24h ago, right = now. dir="ltr" keeps the axis
+// chronological regardless of UI locale; labels are localized underneath.
+function SyncTimeline({ users, now }: { users: SyncedAccount[]; now: number }) {
+  const { t } = usePrefs();
+  if (users.length === 0) return null;
+  return (
+    <div className="rounded-xl p-3" style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}>
+      <div className="mb-2.5 text-[0.75rem] font-medium" style={{ color: "var(--muted)" }}>{t("admin.act.timelineTitle")}</div>
+      <div dir="ltr" className="relative h-7">
+        <div className="absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 rounded-full" style={{ background: "var(--border)" }} />
+        {[0.25, 0.5, 0.75].map((f) => (
+          <div key={f} className="absolute top-1/2 h-2 w-px -translate-y-1/2" style={{ left: `${f * 100}%`, background: "var(--border)" }} />
         ))}
-      </ul>
+        {users.map((u) => {
+          const pos = Math.min(100, Math.max(0, (1 - (now - u.lastSyncAt) / DAY_MS) * 100));
+          return (
+            <span
+              key={u.id}
+              title={u.email}
+              className="absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full"
+              style={{ left: `${pos}%`, background: avatarColor(u.email), border: "2px solid var(--chat-panel)" }}
+            />
+          );
+        })}
+      </div>
+      <div dir="ltr" className="mt-1 flex justify-between text-[0.625rem]" style={{ color: "var(--muted)" }}>
+        <span>{t("admin.act.ago24h")}</span>
+        <span>{t("admin.act.now")}</span>
+      </div>
     </div>
   );
 }

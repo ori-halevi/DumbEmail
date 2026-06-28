@@ -12,6 +12,7 @@ import {
   resolveLocale,
   type Prefs,
 } from "@/lib/prefs/prefs";
+import { THEMES } from "@/lib/themes";
 
 // Runs before first paint: apply the saved theme + language so non-default users
 // don't see a flash of the default before React hydrates. Handles the legacy
@@ -47,15 +48,27 @@ export const metadata: Metadata = {
   icons: { icon: "/icon.svg?v=2", apple: "/icons/apple-touch-icon.png?v=2" },
 };
 
-export const viewport: Viewport = {
-  width: "device-width",
-  initialScale: 1,
-  // Allow zoom — disabling it is an accessibility barrier for low-vision users.
-  maximumScale: 5,
-  userScalable: true,
-  // Matches the default (Light) header; the prefs provider updates this at runtime.
-  themeColor: "#f0f2f5",
-};
+// Resolve the mobile browser-chrome colour from the saved theme on the SERVER, so
+// the status bar is correct on first paint AND stays correct across client-side
+// navigations — App Router re-applies this viewport's theme-color on every
+// navigation, so a static value would snap the chrome back to light each time.
+// (PrefsProvider still updates it live when the theme is switched in-app.)
+export async function generateViewport(): Promise<Viewport> {
+  const cookieStore = await cookies();
+  const prefs: Prefs = {
+    ...DEFAULT_PREFS,
+    ...parsePrefsCookie(cookieStore.get(PREFS_COOKIE)?.value),
+  };
+  const themeColor = THEMES.find((t) => t.key === prefs.theme)?.themeColor ?? "#f0f2f5";
+  return {
+    width: "device-width",
+    initialScale: 1,
+    // Allow zoom — disabling it is an accessibility barrier for low-vision users.
+    maximumScale: 5,
+    userScalable: true,
+    themeColor,
+  };
+}
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   // Resolve the initial language + theme on the server so the first paint is

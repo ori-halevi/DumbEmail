@@ -1,8 +1,24 @@
 import type { MetadataRoute } from "next";
 
+// The Web Share Target spec isn't in Next's Manifest type yet — extend it so the
+// OS "Share → DumbEmail" entry (files + text) is declared without a cast hole.
+type ShareTargetManifest = MetadataRoute.Manifest & {
+  share_target?: {
+    action: string;
+    method: "POST";
+    enctype: "multipart/form-data";
+    params: {
+      title?: string;
+      text?: string;
+      url?: string;
+      files?: { name: string; accept: string[] }[];
+    };
+  };
+};
+
 // Web App Manifest — makes DumbEmail installable as an app (rich install prompt,
 // own icon, standalone window). Next auto-injects the <link rel="manifest">.
-export default function manifest(): MetadataRoute.Manifest {
+export default function manifest(): ShareTargetManifest {
   return {
     name: "DumbEmail",
     short_name: "DumbEmail",
@@ -20,5 +36,18 @@ export default function manifest(): MetadataRoute.Manifest {
       { src: "/icons/icon-512.png?v=2", sizes: "512x512", type: "image/png", purpose: "maskable" },
       { src: "/icon.svg?v=2", sizes: "any", type: "image/svg+xml" },
     ],
+    // "Share to DumbEmail" from anywhere on the device. The OS POSTs the shared
+    // files/text to the service worker, which stashes them and routes to /share.
+    share_target: {
+      action: "/share-target",
+      method: "POST",
+      enctype: "multipart/form-data",
+      params: {
+        title: "title",
+        text: "text",
+        url: "url",
+        files: [{ name: "files", accept: ["*/*"] }],
+      },
+    },
   };
 }

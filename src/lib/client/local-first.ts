@@ -202,9 +202,15 @@ async function ensureAccountId(): Promise<string | null> {
 
 /** Run a sync through the stateless relay (refresh). Returns the API-shaped
  *  result, or null to fall back to the server sync route. */
-export async function syncLocalFirst(): Promise<{ ok: true; newCount: number } | null> {
+export async function syncLocalFirst(): Promise<
+  | { ok: true; newCount: number; changes: { new: number; flags: number; deletes: number } }
+  | null
+> {
   const r = await runClientSync();
-  return { ok: true, newCount: r.newCount };
+  // Surface `changes` (flag updates / deletes), not just newCount: a read receipt
+  // (✓✓) or bounce arrives as a FLAG change with no new message, and the open chat
+  // needs to know to re-render it.
+  return { ok: true, newCount: r.newCount, changes: r.changes };
 }
 
 /** Addresses the user can send "as" (the composer's From picker), from OPFS.
@@ -607,6 +613,7 @@ export async function composeLocalFirst(input: {
   body: string;
   bodyHtml?: string | null;
   fromAddress?: string;
+  attachments?: { filename: string; contentType: string; dataBase64: string }[];
 }): Promise<{ ok: true; threadId: string; contactId: string; message: MessageDTO } | null> {
   const accountId = await currentAccountId();
   if (!accountId) return null;

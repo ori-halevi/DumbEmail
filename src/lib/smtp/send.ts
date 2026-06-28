@@ -835,7 +835,14 @@ function forwardBlock(m: MessageRow, withHeader: boolean): { text: string; html:
     (m.subject ? `נושא: ${escapeForwardHtml(m.subject)}<br>` : "") +
     (toList ? `אל: ${escapeForwardHtml(toList)}<br>` : "") +
     `</div>`;
-  return { text: `${headerText}\n${text}`, html: `${headerHtml}<br>${html}` };
+  // Wrap in a <blockquote> so the receiving end recognises this as quoted
+  // forward content (splitQuotedHtml keys on the tag) and renders it as a
+  // "ציטוט מ:" card instead of dumping the raw attribution block as the message
+  // body. Plain mail clients just show a standard indented quote.
+  return {
+    text: `${headerText}\n${text}`,
+    html: `<blockquote style="margin:0;border:0;padding:0">${headerHtml}<br>${html}</blockquote>`,
+  };
 }
 
 // Re-attach the originals' (non-inline) files, loaded from the cache.

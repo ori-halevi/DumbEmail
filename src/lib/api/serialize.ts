@@ -305,15 +305,19 @@ function renderBody(
     const opts = { resolveCid, blockRemoteImages: true };
     const html = sanitizeEmailHtml(split.visible, opts) || null;
     const quoted = split.quoted ? sanitizeEmailHtml(split.quoted, opts) || null : null;
-    // Keep a quote-trimmed plain-text projection for previews / fallback.
-    const text = rawText ? splitQuotedText(rawText).visible || rawText : null;
-    // Preview from the plain-text quote when available (cleanest source);
-    // otherwise flatten the HTML quote to text and read its gist.
-    const quotedPlain = rawText
-      ? splitQuotedText(rawText).quoted
-      : split.quoted
-        ? htmlToText(split.quoted)
-        : "";
+    const ptSplit = rawText ? splitQuotedText(rawText) : null;
+    // Plain-text projection of the body, used only when there's no html part.
+    // Mirror the html split: when the visible html collapsed to nothing because
+    // the whole message was a forward/quote (a bare forward), the text fallback
+    // collapses too — otherwise the forwarded content renders twice, once as the
+    // raw body and again inside the quoted card.
+    const text = !html && quoted ? null : ptSplit ? ptSplit.visible || rawText : null;
+    // Preview from the plain-text quote when we have one (cleanest source);
+    // otherwise flatten the HTML quote. The fallback matters for a bare forward:
+    // its plain-text part keeps the divider "visible", so the plain split yields
+    // no quoted block and we'd lose the "ציטוט מ:" card without it.
+    const quotedPlain =
+      (ptSplit?.quoted || "") || (split.quoted ? htmlToText(split.quoted) : "");
     const quotedPreview = quoted ? previewQuote(quotedPlain) : null;
     return { html, text, quoted, quotedPreview };
   }

@@ -55,7 +55,8 @@ const CONTACTS_BASE = `
                    AND t.is_group = 0 AND m.in_inbox = 1) AS in_inbox,
          (SELECT COUNT(*) FROM threads t
                  WHERE t.account_id = c.account_id AND t.contact_id = c.id
-                   AND t.is_group = 0 AND t.message_count > 0) AS thread_count
+                   AND t.is_group = 0
+                   AND EXISTS(SELECT 1 FROM messages m WHERE m.thread_id = t.id)) AS thread_count
     FROM contacts c
     LEFT JOIN contact_state cs
       ON cs.account_id = c.account_id AND cs.contact_id = c.id
@@ -120,14 +121,18 @@ export interface ThreadRowLocal {
 }
 
 /** A contact's 1:1 conversations (topics), recency-sorted. Mirrors
- *  listThreadsByContact() — empty "ghost" threads (message_count 0) are hidden. */
+ *  listThreadsByContact() — empty "ghost" threads are hidden. We gate on the ACTUAL
+ *  presence of a message (EXISTS) rather than the cached `message_count`: a thread a
+ *  message was re-filed away from can carry a stale non-zero count yet own no rows,
+ *  and would otherwise show in the list with a badge but open empty. */
 export async function getThreadsForContactLocal(
   accountId: string,
   contactId: string,
 ): Promise<ThreadRowLocal[]> {
   return clientAll<ThreadRowLocal>(
     `SELECT * FROM threads
-      WHERE account_id = ? AND contact_id = ? AND is_group = 0 AND message_count > 0
+      WHERE account_id = ? AND contact_id = ? AND is_group = 0
+        AND EXISTS(SELECT 1 FROM messages m WHERE m.thread_id = threads.id)
       ORDER BY (last_message_at IS NULL), last_message_at DESC`,
     [accountId, contactId],
   );
@@ -159,7 +164,8 @@ export async function getGroupsLocal(accountId: string): Promise<GroupThreadRowL
        FROM threads t
        LEFT JOIN thread_state ts
          ON ts.account_id = t.account_id AND ts.thread_id = t.id
-      WHERE t.account_id = ? AND t.is_group = 1 AND t.message_count > 0
+      WHERE t.account_id = ? AND t.is_group = 1
+        AND EXISTS(SELECT 1 FROM messages m WHERE m.thread_id = t.id)
       ORDER BY (t.last_message_at IS NULL), t.last_message_at DESC`,
     [accountId],
   );

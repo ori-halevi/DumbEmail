@@ -71,6 +71,9 @@ function onSentinelEntry(): boolean {
   return typeof window !== "undefined" && !!window.history.state?.[TAG];
 }
 
+// A pending next-tick check that a sentinel actually got parked (see scheduleEnsure).
+let ensureTimer: ReturnType<typeof setTimeout> | null = null;
+
 function attach() {
   if (!listening) {
     window.addEventListener("popstate", onPop);
@@ -83,6 +86,29 @@ function detach() {
     window.removeEventListener("popstate", onPop);
     listening = false;
   }
+  if (ensureTimer != null) {
+    clearTimeout(ensureTimer);
+    ensureTimer = null;
+  }
+}
+
+// Belt-and-suspenders for mobile browsers / PWAs, which sometimes silently DROP a
+// pushState issued from inside a popstate handler. Every re-arm that can run inside
+// onPop schedules this: on the very next tick (outside the popstate call stack,
+// where pushState is reliable) it checks that a sentinel is actually on top and
+// re-pushes if it vanished. Without it, a dropped re-arm leaves the next Back with
+// nothing to absorb, so it leaks to real navigation and ejects the user — the
+// long-standing "Back kicks me out of the main screen" report. Idempotent: a no-op
+// whenever the synchronous push already stuck (i.e. on every desktop browser), so
+// it can never change behaviour where things already work.
+function scheduleEnsure() {
+  if (ensureTimer != null) return;
+  ensureTimer = setTimeout(() => {
+    ensureTimer = null;
+    if (listening && (stack.length > 0 || bottomGuard) && !onSentinelEntry()) {
+      window.history.pushState({ ...(window.history.state ?? {}), [TAG]: true }, "");
+    }
+  }, 0);
 }
 
 function pushSentinel() {
@@ -99,6 +125,7 @@ function pushSentinel() {
 function armNew() {
   attach();
   pushSentinel();
+  scheduleEnsure();
 }
 
 // Re-arm after a pop, or the root guard: only park a sentinel if we're NOT already
@@ -108,6 +135,7 @@ function armNew() {
 function arm() {
   attach();
   if (!onSentinelEntry()) pushSentinel();
+  scheduleEnsure();
 }
 
 function onPop() {

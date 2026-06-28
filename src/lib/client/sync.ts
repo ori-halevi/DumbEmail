@@ -105,15 +105,40 @@ function parseAddrArray(json: unknown): AddrJson[] {
 // — recomputeContact scopes to is_group=0, so it must see the corrected is_group.
 // Mirrors recomputeThread / recomputeThreadParticipants / recomputeContact in
 // db/queries.ts.
-async function recomputeAggregates(delta: {
-  contacts: Row[];
-  threads: Row[];
-  messages: Row[];
-}): Promise<void> {
+async function recomputeAggregates(
+  delta: {
+    contacts: Row[];
+    threads: Row[];
+    messages: Row[];
+  },
+  // Threads a re-filed message is LEAVING this round (its thread_id changed). The
+  // relay only ships the DESTINATION thread in the delta, never the one a message
+  // moved away from — so without recomputing them here the abandoned thread keeps a
+  // stale message_count and lingers as an empty "ghost" topic in the list (it
+  // survives the `message_count > 0` filter yet opens empty). See
+  // sourceThreadsToRecompute. Mostly empty in steady state.
+  extraThreadIds: string[] = [],
+): Promise<void> {
   const ids = (rows: Row[], col: string) =>
     rows.map((r) => r[col]).filter((v): v is string => typeof v === "string" && !!v);
-  const threadIds = [...new Set([...ids(delta.threads, "id"), ...ids(delta.messages, "thread_id")])];
-  const contactIds = [...new Set([...ids(delta.contacts, "id"), ...ids(delta.messages, "contact_id")])];
+  const threadIds = [
+    ...new Set([...ids(delta.threads, "id"), ...ids(delta.messages, "thread_id"), ...extraThreadIds]),
+  ];
+  const contactIdSet = new Set<string>([
+    ...ids(delta.contacts, "id"),
+    ...ids(delta.messages, "contact_id"),
+  ]);
+  // A re-filed message can leave a thread owned by a DIFFERENT contact; recompute
+  // those owners too so their 1:1 aggregates (count/snippet/unread) stay correct.
+  if (extraThreadIds.length) {
+    const ph = extraThreadIds.map(() => "?").join(", ");
+    const owners = await clientAll<{ contact_id: string | null }>(
+      `SELECT DISTINCT contact_id FROM threads WHERE id IN (${ph})`,
+      extraThreadIds,
+    );
+    for (const o of owners) if (o.contact_id) contactIdSet.add(o.contact_id);
+  }
+  const contactIds = [...contactIdSet];
   if (!threadIds.length && !contactIds.length) return;
 
   const self = (getActiveAccountEmail() ?? "").trim().toLowerCase();
@@ -182,6 +207,37 @@ async function recomputeAggregates(delta: {
   }
 
   if (steps.length) await clientBatch(steps);
+}
+
+// Look at the messages this round is about to upsert and find every thread they're
+// currently filed under in OPFS whose id DIFFERS from the incoming thread_id — i.e.
+// a message being re-filed into a different thread (its key drifted, or a gm_thrid
+// redirect that missed an earlier incremental round now merges it). Those leaving
+// threads must be recomputed (their message_count drops, often to 0) or they linger
+// as empty "ghost" topics. MUST be called BEFORE the upsert commits, while the old
+// thread_id is still in the store. Returns the distinct source thread ids.
+async function sourceThreadsToRecompute(messages: Row[]): Promise<string[]> {
+  const pairs = messages
+    .map((m) => ({ id: m.id, threadId: m.thread_id }))
+    .filter(
+      (p): p is { id: string; threadId: string } =>
+        typeof p.id === "string" && !!p.id && typeof p.threadId === "string" && !!p.threadId,
+    );
+  if (!pairs.length) return [];
+  const out = new Set<string>();
+  for (let i = 0; i < pairs.length; i += 200) {
+    const chunk = pairs.slice(i, i + 200);
+    const newById = new Map(chunk.map((p) => [p.id, p.threadId]));
+    const rows = await clientAll<{ id: string; thread_id: string | null }>(
+      `SELECT id, thread_id FROM messages WHERE id IN (${chunk.map(() => "?").join(", ")})`,
+      chunk.map((p) => p.id),
+    );
+    for (const r of rows) {
+      const dest = newById.get(r.id);
+      if (r.thread_id && dest && r.thread_id !== dest) out.add(r.thread_id);
+    }
+  }
+  return [...out];
 }
 
 // A single in-flight sync, shared by all callers. Two overlapping syncs (a manual
@@ -434,11 +490,16 @@ async function doClientSync(mode: "new" | "older" = "new"): Promise<SyncResult> 
     steps.push({ sql: `DELETE FROM sync_state WHERE account_id = ?`, params: [accId] });
   }
 
+  // Capture (BEFORE the upsert commits) the threads any incoming message is leaving,
+  // so they're recomputed below and don't linger as empty ghost topics.
+  const movedFromThreadIds = await sourceThreadsToRecompute(resp.delta.messages);
+
   await clientBatch(steps);
 
   // Re-derive thread/contact aggregates (participants/is_group + counts) from the
   // now-persisted OPFS rows; the relay's values are computed over partial :memory:.
-  await recomputeAggregates(resp.delta);
+  // Also recompute the threads any message was re-filed away from (movedFromThreadIds).
+  await recomputeAggregates(resp.delta, movedFromThreadIds);
 
   // Authoritative anchor for "which account is active": the relay is always
   // authenticated as the server session's active mailbox, so the account it just
@@ -507,10 +568,12 @@ async function doSearchRemoteClient(
   steps.push({ upsert: "contacts", rows: resp.delta.contacts });
   steps.push({ upsert: "threads", rows: resp.delta.threads });
   steps.push({ upsert: "messages", rows: resp.delta.messages });
+  // Capture leaving threads before the upsert (search can re-file too), same as sync.
+  const movedFromThreadIds = await sourceThreadsToRecompute(resp.delta.messages);
   await clientBatch(steps);
   // Same partial-:memory: caveat as a normal sync — re-derive aggregates from OPFS
   // so imported search hits aren't hidden by a 0 message_count / wrong is_group.
-  await recomputeAggregates(resp.delta);
+  await recomputeAggregates(resp.delta, movedFromThreadIds);
   // Same authoritative anchor as the new-mail sync above (the relay authed as the
   // active mailbox), recorded after the batch commits.
   if (resp.delta.account) {

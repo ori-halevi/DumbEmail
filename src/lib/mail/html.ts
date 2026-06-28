@@ -138,18 +138,51 @@ function safeColor(raw: string | null | undefined): string | null {
   return null;
 }
 
-// The one bit of presentation we preserve: a safe text/background color pulled
-// from a tag's style/color/bgcolor, re-emitted as a minimal style="" — so
-// colorful messages survive (both incoming mail and our own composer output).
+// A safe font-family list (letters/digits/spaces/commas/quotes/hyphens only —
+// no url()/expression()/braces), bounded in length. Quotes are legit in family
+// lists ("Times New Roman") and are escaped by escapeAttr at emit time.
+function safeFontFamily(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const v = raw.trim();
+  if (!v || v.length > 120) return null;
+  if (!/^[a-zA-Z0-9\s,'"_-]+$/.test(v)) return null;
+  return v;
+}
+
+// A safe, clamped font-size — so our own composed size survives and incoming
+// mail's sizing stays sane (a stray huge value from a marketing email can't
+// blow up a bubble). px/pt bounded to 8–48; em/rem/% to a small factor.
+function safeFontSize(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const m = /^(\d{1,3}(?:\.\d+)?)(px|pt|em|rem|%)$/.exec(raw.trim().toLowerCase());
+  if (!m) return null;
+  const n = parseFloat(m[1]);
+  const unit = m[2];
+  if (unit === "px" || unit === "pt") return n >= 8 && n <= 48 ? `${m[1]}${unit}` : null;
+  if (unit === "%") return n >= 50 && n <= 300 ? `${m[1]}%` : null;
+  return n > 0 && n <= 3 ? `${m[1]}${unit}` : null; // em/rem
+}
+
+// The presentation we preserve inline: a safe text/background color plus the
+// author's font family and (clamped) size — pulled from a tag's style/color/
+// bgcolor and re-emitted as a minimal style="". Keeps colorful AND custom-font
+// messages faithful (both incoming mail and our own composer output, whose
+// font/size preference would otherwise be stripped on the round-trip).
 function colorStyle(attrs: string): string {
   const style = getAttr(attrs, "style") ?? "";
   const fg = /(?:^|;)\s*color\s*:\s*([^;]+)/i.exec(style)?.[1];
   const bg = /(?:^|;)\s*background(?:-color)?\s*:\s*([^;]+)/i.exec(style)?.[1];
+  const fam = /(?:^|;)\s*font-family\s*:\s*([^;]+)/i.exec(style)?.[1];
+  const size = /(?:^|;)\s*font-size\s*:\s*([^;]+)/i.exec(style)?.[1];
   const color = safeColor(fg ?? getAttr(attrs, "color"));
   const background = safeColor(bg ?? getAttr(attrs, "bgcolor"));
+  const family = safeFontFamily(fam);
+  const fontSize = safeFontSize(size);
   const parts: string[] = [];
   if (color) parts.push(`color:${color}`);
   if (background) parts.push(`background-color:${background}`);
+  if (family) parts.push(`font-family:${family}`);
+  if (fontSize) parts.push(`font-size:${fontSize}`);
   // escapeAttr the assembled value (as we do for href/src/alt) so a stray quote in
   // a value can never terminate the style="" attribute early and inject markup.
   return parts.length ? ` style="${escapeAttr(parts.join(";"))}"` : "";

@@ -3,13 +3,21 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { Sparkles, MessageSquarePlus, Smartphone, Server, ShieldCheck, ChevronLeft, Loader2, Check } from "lucide-react";
+import { Sparkles, MessageSquarePlus, Smartphone, Server, ShieldCheck, ChevronLeft, Loader2, Check, Globe } from "lucide-react";
 import { api } from "@/lib/client/api";
 import { usePrefs } from "@/components/prefs/PrefsProvider";
+import { Flag } from "@/components/ui/Flag";
+import { BottomSheet, SheetRow } from "@/components/ui/BottomSheet";
 import { formatBytes } from "@/components/AccountDataView";
 import { initClientDb, clientAll } from "@/lib/client/db/client-db";
 import { displayNameFor } from "@/lib/utils";
 import { THEMES, type ThemeKey, type ThemeMeta } from "@/lib/themes";
+import type { LangPref } from "@/lib/prefs/prefs";
+
+// Languages offered on the welcome screen, mirroring Settings. "system" follows
+// the device/browser language (the default) and shows a globe instead of a flag.
+const LANGS: LangPref[] = ["system", "he", "en"];
+const LANG_FLAG: Record<LangPref, "il" | "us" | null> = { system: null, he: "il", en: "us" };
 
 // The clean "fresh start" screen. Shown by chats/layout whenever an account has no
 // started_at — a brand-new mailbox OR one just reset by "fresh start" (the two are
@@ -25,9 +33,10 @@ export function StartScreen({
   displayName: string | null;
 }) {
   const router = useRouter();
-  const { t, prefs, setTheme } = usePrefs();
+  const { t, prefs, setTheme, setLang, locale } = usePrefs();
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState(false);
+  const [langOpen, setLangOpen] = useState(false);
   // The two reassurance numbers: what lives on THIS device (our OPFS store) and the
   // little the server keeps. null while loading.
   const [localBytes, setLocalBytes] = useState<number | null>(null);
@@ -71,12 +80,34 @@ export function StartScreen({
       className="app-screen relative flex w-full flex-col"
       style={{ background: "var(--chat-panel)" }}
     >
+      {/* Language switch — a single discreet globe pinned in the top corner, so the
+          canvas below stays clean. A globe (not a flag/word) reads as "language" to
+          a newcomer no matter which tongue the screen is currently in. Tapping it
+          opens the same bottom sheet used everywhere else in the app. */}
+      <button
+        type="button"
+        onClick={() => setLangOpen(true)}
+        aria-label={t("settings.language")}
+        className="absolute end-4 top-[max(0.875rem,env(safe-area-inset-top))] z-10 flex h-9 items-center gap-1.5 rounded-full px-2.5 transition-transform active:scale-95"
+        style={{
+          border: "1px solid var(--border)",
+          background: "color-mix(in srgb, var(--chat-bg) 75%, transparent)",
+          backdropFilter: "blur(8px)",
+          WebkitBackdropFilter: "blur(8px)",
+        }}
+      >
+        <Globe className="h-4 w-4" style={{ color: "var(--muted)" }} />
+        {/* The currently-active locale's flag, so the control still shows state at a
+            glance even though "system" has no flag of its own. */}
+        <Flag code={locale === "he" ? "il" : "us"} className="h-[13px] w-[18px] rounded-[2px]" />
+      </button>
+
       {/* Full-width scroll area (no padding here → the scrollbar hugs the window
           edge, so nothing reads as a narrow centred column). Horizontal padding
           lives on the inner content instead. The big bottom padding lets the last
           theme card scroll clear of the floating button below. */}
       <div className="flex-1 overflow-y-auto">
-        <div className="mx-auto flex min-h-full w-full max-w-md flex-col items-center justify-center px-6 pb-32 pt-9 text-center">
+        <div className="mx-auto flex min-h-full w-full max-w-md flex-col items-center justify-center px-6 pb-32 pt-14 text-center">
           {/* Hero mark */}
           <div
             className="mb-5 flex h-20 w-20 items-center justify-center rounded-3xl"
@@ -172,6 +203,38 @@ export function StartScreen({
           )}
         </div>
       </div>
+
+      {/* Language sheet — opened by the corner globe. Same idiom and rows as the
+          Settings/profile language picker, so the choice feels native to the app. */}
+      {langOpen && (
+        <BottomSheet onClose={() => setLangOpen(false)} title={t("settings.language")}>
+          <ul className="mx-3 mb-2 overflow-hidden rounded-2xl" style={{ background: "var(--chat-bg)" }}>
+            {LANGS.map((l, i) => {
+              const selected = prefs.lang === l;
+              const flag = LANG_FLAG[l];
+              return (
+                <li key={l} style={i > 0 ? { borderTop: "1px solid var(--border)" } : undefined}>
+                  <SheetRow
+                    icon={
+                      flag ? (
+                        <Flag code={flag} className="h-[18px] w-6" />
+                      ) : (
+                        <Globe className="h-5 w-5" style={{ color: "var(--muted)" }} />
+                      )
+                    }
+                    label={t(`lang.${l}`)}
+                    trailing={selected ? <Check className="h-5 w-5" style={{ color: "var(--accent)" }} /> : undefined}
+                    onClick={() => {
+                      setLang(l);
+                      setLangOpen(false);
+                    }}
+                  />
+                </li>
+              );
+            })}
+          </ul>
+        </BottomSheet>
+      )}
     </div>
   );
 }

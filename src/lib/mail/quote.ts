@@ -216,6 +216,27 @@ const HTML_MARKERS = [
   /<hr[^>]*\bid="[^"]*\b(?:stopSpelling|divRplyFwdMsg)\b/i, // Outlook
 ];
 
+// The textual "forwarded / original message" divider as it survives *inside* the
+// HTML body — even after the wrapping <blockquote>/gmail_quote was stripped on a
+// round-trip (providers drop our style attrs and rewrap), or for clients that
+// never used one (Outlook, Apple Mail). Splitting on this too means a forward is
+// recognised regardless of which tags survive, so it always renders as a
+// "ציטוט מ:" card instead of leaking its raw From/Date/Subject block into the bubble.
+const HTML_FWD_DIVIDER =
+  /-{2,}\s*(?:forwarded message|original message|הודעה שהועברה|הודעה מקורית)/i;
+
+// Does this HTML carry any actual visible text (vs. just empty wrapper tags like
+// `<div dir="auto">`)? Used to collapse a bare forward to an empty visible part.
+function htmlHasText(html: string): boolean {
+  return (
+    html
+      .replace(/<[^>]+>/g, "")
+      .replace(/&nbsp;|&#0*160;/gi, " ")
+      .replace(/&[a-z0-9#]+;/gi, "")
+      .trim().length > 0
+  );
+}
+
 /** Split raw HTML at the first quoted-reply marker. */
 export function splitQuotedHtml(html: string): Split {
   if (!html) return { visible: "", quoted: "" };
@@ -224,9 +245,34 @@ export function splitQuotedHtml(html: string): Split {
     const m = re.exec(html);
     if (m && (cut < 0 || m.index < cut)) cut = m.index;
   }
-  // No marker, or the message *is* a quote from the very top → keep it all.
-  if (cut <= 0) return { visible: html, quoted: "" };
-  return { visible: trimTrailingHtml(html.slice(0, cut)), quoted: html.slice(cut) };
+  // The textual forward divider, wherever it sits — back up to the start of its
+  // enclosing tag so the cut lands on a clean boundary (and any note typed above
+  // the forward stays in the visible part).
+  const dm = HTML_FWD_DIVIDER.exec(html);
+  if (dm) {
+    const back = html.lastIndexOf("<", dm.index);
+    const idx = back >= 0 ? back : dm.index;
+    if (cut < 0 || idx < cut) cut = idx;
+  }
+  // No marker at all → keep everything visible.
+  if (cut < 0) return { visible: html, quoted: "" };
+  // A quote that starts at the very top, with nothing above it. A *forward*
+  // should still split out so it earns a "quoted from" card; a bare reply
+  // history we keep fully visible (collapsing it would leave an empty bubble).
+  if (cut === 0) {
+    return FWD_DIVIDER.test(html)
+      ? { visible: "", quoted: html }
+      : { visible: html, quoted: "" };
+  }
+  const visible = trimTrailingHtml(html.slice(0, cut));
+  const quoted = html.slice(cut);
+  // A forward with nothing meaningful above it (just an empty wrapper) — drop the
+  // visible part so the forwarded content shows only inside its card, never as a
+  // stray empty bubble.
+  if (FWD_DIVIDER.test(quoted) && !htmlHasText(visible)) {
+    return { visible: "", quoted };
+  }
+  return { visible, quoted };
 }
 
 // Strip the trailing whitespace, <br>s and empty block tags that mail clients

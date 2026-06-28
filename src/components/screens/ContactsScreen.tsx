@@ -17,7 +17,7 @@ import { SyncBurst, type Burst } from "@/components/SyncBurst";
 import { ContactTooltip } from "@/components/ContactTooltip";
 import { useOnEscape } from "@/components/util/useOnEscape";
 import { useLongPress } from "@/components/util/useLongPress";
-import { useBackClose, useExitConfirm } from "@/components/util/useBackClose";
+import { useBackClose } from "@/components/util/useBackClose";
 import { useKeyboardViewport } from "@/components/util/useKeyboardViewport";
 import { usePullToReveal } from "@/components/util/usePullToReveal";
 import { useHasFinePointer } from "@/components/util/useIsDesktop";
@@ -43,6 +43,18 @@ const TABS = [
 ] as const;
 
 type TabKey = (typeof TABS)[number]["key"];
+
+// We stash the active filter tab in history.state under this key (mobile only).
+// Living in history is what lets the device Back walk filter→"all" reliably (the
+// entry is created during the tab tap, so the browser honours it as a Back stop)
+// and survive both a Back-from-chat remount and a page reload.
+const TAB_STATE_KEY = "__chatsTab";
+
+function tabFromHistoryState(): TabKey {
+  if (typeof window === "undefined") return "all";
+  const k = window.history.state?.[TAB_STATE_KEY];
+  return typeof k === "string" && TABS.some((t) => t.key === k) ? (k as TabKey) : "all";
+}
 
 // Heights for the pull-to-reveal stack at the top of the chat list: the folder
 // drawer (Archive / Starred / Spam / Trash) and the sync spinner strip that the
@@ -96,14 +108,43 @@ export function ContactsScreen({
     }
   }
 
-  // Switching tab also records it, so returning to this screen (e.g. Back from a
-  // group chat) restores the same bucket — React state alone is lost on remount.
+  // Switch the active filter tab. The device Back must walk a filter tab back to
+  // "all" (and only leave from "all") — and crucially it must do so RELIABLY on
+  // mobile. The hard-won lesson: a history entry pushed without a user gesture
+  // (e.g. from an effect, or from inside a popstate handler) is SKIPPED by the
+  // browser's anti-back-trap heuristic on a real Back press, so it can't hold the
+  // line — that's what kept ejecting people straight out of the app. The fix is to
+  // park the active tab in history.state DURING this very tap (a genuine user
+  // gesture), which the browser keeps as a real Back stop. Back is then purely
+  // native: it pops that entry, popstate reads the new state, the tab follows. No
+  // re-pushing from popstate anywhere.
   function selectTab(key: TabKey) {
+    if (key === tab) return;
     setTab(key);
-    try {
-      sessionStorage.setItem("chats:tab", key);
-    } catch {
-      /* storage unavailable (private mode) — tab just won't persist */
+    // Desktop: the tab is just a local filter of the shell's leading pane; the
+    // browser Back must stay free to navigate the chat spine, so never touch
+    // history here — persist as a lightweight preference instead.
+    if (paneMode) {
+      try {
+        sessionStorage.setItem("chats:tab", key);
+      } catch {
+        /* storage unavailable (private mode) — tab just won't persist */
+      }
+      return;
+    }
+    const cur = window.history.state ?? {};
+    const atFilterDepth = typeof cur[TAB_STATE_KEY] === "string";
+    if (key === "all") {
+      // Leaving the filter bucket: pop the parked entry so we're back at the base
+      // (popstate then reconciles the tab; we've already set it for instant paint).
+      if (atFilterDepth) window.history.back();
+    } else if (!atFilterDepth) {
+      // "all" → a filter bucket: park ONE gesture-made Back stop. A device Back
+      // here pops it and returns to "all".
+      window.history.pushState({ ...cur, [TAB_STATE_KEY]: key }, "");
+    } else {
+      // filter → another filter: swap in place, keeping just the one Back stop.
+      window.history.replaceState({ ...cur, [TAB_STATE_KEY]: key }, "");
     }
   }
 
@@ -133,34 +174,35 @@ export function ContactsScreen({
 
   // Telegram-style multi-select over the chat list: long-press a row to enter,
   // tap to add/remove, then act on the whole selection (mark read/unread, mute,
-  // archive, delete). Scoped to ONE kind at a time — groups on the Groups tab,
-  // contacts on every other tab — so a bulk action always has a single API to
-  // call. The selection is cleared whenever the tab or the search changes.
+  // archive, delete). Kind-aware — each selected row remembers whether it's a
+  // contact (contactState / deleteContact) or a group (threadState / deleteThread)
+  // so the "all" tab can mix both and every bulk action still dispatches each row
+  // to the right API. Cleared whenever the tab or the search changes.
+  type SelectKind = "contact" | "group";
   const [selectMode, setSelectMode] = useState(false);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [selectedIds, setSelectedIds] = useState<Map<string, SelectKind>>(new Map());
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
-  const selectKind: "group" | "contact" = tab === "group" ? "group" : "contact";
-  const enterSelect = (id: string) => {
+  const enterSelect = (id: string, kind: SelectKind = "contact") => {
     setSelectMode(true);
-    setSelectedIds(new Set([id]));
+    setSelectedIds(new Map([[id, kind]]));
   };
-  const toggleSelect = (id: string) =>
+  const toggleSelect = (id: string, kind: SelectKind = "contact") =>
     setSelectedIds((prev) => {
-      const next = new Set(prev);
+      const next = new Map(prev);
       if (next.has(id)) next.delete(id);
-      else next.add(id);
+      else next.set(id, kind);
       if (next.size === 0) setSelectMode(false);
       return next;
     });
   const exitSelect = () => {
     setSelectMode(false);
-    setSelectedIds(new Set());
+    setSelectedIds(new Map());
   };
   // Leaving the current bucket (tab switch or a search) drops the selection — its
   // ids belong to the list we're leaving, so carrying them over would be wrong.
   useEffect(() => {
     setSelectMode(false);
-    setSelectedIds(new Set());
+    setSelectedIds(new Map());
   }, [tab, search]);
   const [showStarred, setShowStarred] = useState(false);
   const [showSpam, setShowSpam] = useState(false);
@@ -228,18 +270,20 @@ export function ContactsScreen({
   // inbox — mirroring the ✕ in the selection bar (same as ThreadsScreen).
   useBackClose(exitSelect, selectMode);
 
-  // On any tab other than "all", Back first returns to "all" (the home bucket) —
-  // only from "all" does it head for the exit. So you can never leave the app
-  // straight from a filtered tab; Back walks you back to the default view first.
-  // Registered below the overlay/search/select guards (so those still close
-  // first) and above the exit-confirm, so it sits just before "leave the app".
-  useBackClose(() => selectTab("all"), tab !== "all");
-
-  // At the root inbox on the "all" tab, leaving the app takes two Back presses:
-  // the first shows a hint, a second (within a couple seconds) actually exits.
-  // On desktop the inbox is just the leading pane of the shell, so the browser's
-  // own Back must stay native (no exit-confirm hijack) — disable it in paneMode.
-  const exitPrompting = useExitConfirm(2000, !paneMode);
+  // Reflect the device Back/Forward onto the visible tab. On mobile a filter tab
+  // lives as a real (gesture-made) history entry, so a Back pops it and lands on
+  // the "all" base — read the new state and follow it. We only READ here and never
+  // push, so this can't fight the browser (the old approach re-pushed a guard entry
+  // from inside popstate, which mobile browsers drop — that was the eject bug).
+  // From "all" there is no entry to pop, so Back leaves the app natively: the
+  // unreliable "press Back twice to exit" hint is gone (it can't be made to work on
+  // the web — a Back press grants no user gesture, so its re-armed entry is skipped).
+  useEffect(() => {
+    if (paneMode) return; // desktop: tabs are local; Back walks the chat spine
+    const onPop = () => setTab(tabFromHistoryState());
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, [paneMode]);
 
   // Swipe between tabs (Telegram-style): drag the list sideways to step through
   // the tab row. Direction-aware — in RTL the tabs read right-to-left, so a
@@ -530,12 +574,22 @@ export function ContactsScreen({
     return () => clearTimeout(t);
   }, [status, statusError, syncing, loadingOlder]);
 
-  // Restore the last-used tab on mount (set to "all" for SSR to match, then
-  // adjust on the client to avoid a hydration mismatch).
+  // Adopt the right tab on mount (kept "all" for SSR to avoid a hydration mismatch,
+  // adjusted on the client). On mobile it lives in history.state — so Back from a
+  // chat, which remounts this screen on the parked filter entry, restores that
+  // bucket, and a reload keeps it too. On desktop it's a local sessionStorage pref.
   useEffect(() => {
-    const saved = sessionStorage.getItem("chats:tab");
-    if (saved && TABS.some((t) => t.key === saved)) setTab(saved as TabKey);
-  }, []);
+    if (paneMode) {
+      try {
+        const saved = sessionStorage.getItem("chats:tab");
+        if (saved && TABS.some((t) => t.key === saved)) setTab(saved as TabKey);
+      } catch {
+        /* storage unavailable */
+      }
+    } else {
+      setTab(tabFromHistoryState());
+    }
+  }, [paneMode]);
 
   // Boot: paint the persisted top-chats snapshot instantly (no boot spinner on a
   // return visit), then fetch the full list and sync. Reading localStorage in an
@@ -754,7 +808,13 @@ export function ContactsScreen({
   }, [collapseArchive]);
 
   const counts = useMemo(() => {
-    const c = { all: visibleBase.length, person: 0, group: liveGroups.length, channel: 0, bot: 0 };
+    const c = {
+      all: visibleBase.length + liveGroups.length,
+      person: 0,
+      group: liveGroups.length,
+      channel: 0,
+      bot: 0,
+    };
     for (const x of visibleBase) {
       if (x.senderType === "channel") c.channel++;
       else if (x.senderType === "bot") c.bot++;
@@ -795,6 +855,24 @@ export function ContactsScreen({
         Number(b.pinned) - Number(a.pinned) || (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0),
     );
   }, [contacts, visibleBase, search, tab, selfLc]);
+
+  // The "all" tab is the whole mailbox — people AND groups, interleaved by recency
+  // (WhatsApp/Telegram style) so a group never hides behind its dedicated tab.
+  // Pinned contacts ride to the top (groups have no pin); the rest sort newest-first.
+  type AllItem = { kind: "contact"; c: ContactDTO } | { kind: "group"; g: GroupThreadDTO };
+  const allItems = useMemo<AllItem[]>(() => {
+    const items: AllItem[] = [
+      ...filtered.map((c) => ({ kind: "contact" as const, c })),
+      ...filteredGroups.map((g) => ({ kind: "group" as const, g })),
+    ];
+    return items.sort((a, b) => {
+      const ap = a.kind === "contact" ? Number(a.c.pinned) : 0;
+      const bp = b.kind === "contact" ? Number(b.c.pinned) : 0;
+      const at = a.kind === "contact" ? a.c.lastMessageAt ?? 0 : a.g.lastMessageAt ?? 0;
+      const bt = b.kind === "contact" ? b.c.lastMessageAt ?? 0 : b.g.lastMessageAt ?? 0;
+      return bp - ap || bt - at;
+    });
+  }, [filtered, filteredGroups]);
 
   // As soon as the search box looks like an email that isn't already a contact,
   // offer to open a chat with that address (assuming @gmail.com on a bare "@").
@@ -914,43 +992,40 @@ export function ContactsScreen({
 
   // Apply a state patch (mark read/unread, mute, archive) to every selected row.
   async function bulkApply(patch: { muted?: boolean; archived?: boolean; seen?: boolean }) {
-    const ids = [...selectedIds];
-    if (ids.length === 0) return;
-    const isGroup = selectKind === "group";
-    if (isGroup) {
-      setGroups((prev) =>
-        prev.map((g) =>
-          selectedIds.has(g.threadId)
-            ? {
-                ...g,
-                muted: patch.muted ?? g.muted,
-                archived: patch.archived ?? g.archived,
-                inInbox: patch.archived !== undefined ? !patch.archived : g.inInbox,
-                unreadCount: patch.seen !== undefined ? (patch.seen ? 0 : 1) : g.unreadCount,
-              }
-            : g,
-        ),
-      );
-    } else {
-      setContacts((prev) =>
-        prev.map((c) =>
-          selectedIds.has(c.id)
-            ? {
-                ...c,
-                muted: patch.muted ?? c.muted,
-                archived: patch.archived ?? c.archived,
-                inInbox: patch.archived !== undefined ? !patch.archived : c.inInbox,
-                unreadCount: patch.seen !== undefined ? (patch.seen ? 0 : 1) : c.unreadCount,
-              }
-            : c,
-        ),
-      );
-    }
+    const entries = [...selectedIds]; // [id, kind][] — may mix both kinds on "all"
+    if (entries.length === 0) return;
+    setGroups((prev) =>
+      prev.map((g) =>
+        selectedIds.get(g.threadId) === "group"
+          ? {
+              ...g,
+              muted: patch.muted ?? g.muted,
+              archived: patch.archived ?? g.archived,
+              inInbox: patch.archived !== undefined ? !patch.archived : g.inInbox,
+              unreadCount: patch.seen !== undefined ? (patch.seen ? 0 : 1) : g.unreadCount,
+            }
+          : g,
+      ),
+    );
+    setContacts((prev) =>
+      prev.map((c) =>
+        selectedIds.get(c.id) === "contact"
+          ? {
+              ...c,
+              muted: patch.muted ?? c.muted,
+              archived: patch.archived ?? c.archived,
+              inInbox: patch.archived !== undefined ? !patch.archived : c.inInbox,
+              unreadCount: patch.seen !== undefined ? (patch.seen ? 0 : 1) : c.unreadCount,
+            }
+          : c,
+      ),
+    );
     exitSelect();
-    const call = isGroup
-      ? (id: string) => api.threadState(id, patch)
-      : (id: string) => api.contactState(id, patch);
-    await Promise.allSettled(ids.map(call));
+    await Promise.allSettled(
+      entries.map(([id, kind]) =>
+        kind === "group" ? api.threadState(id, patch) : api.contactState(id, patch),
+      ),
+    );
     // Reconcile from the server (an archive move / single-dot unread can't be
     // perfectly predicted locally). A failing reload is non-fatal — a later sync
     // heals it — so swallow it rather than throw an unhandled rejection.
@@ -964,29 +1039,28 @@ export function ContactsScreen({
   // Delete every selected chat/group: purge on the server, drop the ones that
   // succeeded, and report a partial failure honestly.
   async function bulkDelete() {
-    const ids = [...selectedIds];
-    if (ids.length === 0) return;
-    const isGroup = selectKind === "group";
+    const entries = [...selectedIds]; // [id, kind][] — may mix both kinds on "all"
+    if (entries.length === 0) return;
     setDeleteBusy(true);
-    const call = isGroup
-      ? (id: string) => api.deleteThread(id)
-      : (id: string) => api.deleteContact(id);
-    const results = await Promise.allSettled(ids.map(call));
-    const purged = new Set<string>();
+    const results = await Promise.allSettled(
+      entries.map(([id, kind]) => (kind === "group" ? api.deleteThread(id) : api.deleteContact(id))),
+    );
+    const purgedGroups = new Set<string>();
+    const purgedContacts = new Set<string>();
     results.forEach((r, i) => {
-      if (r.status === "fulfilled") purged.add(ids[i]);
+      if (r.status !== "fulfilled") return;
+      const [id, kind] = entries[i];
+      if (kind === "group") purgedGroups.add(id);
+      else purgedContacts.add(id);
     });
-    if (isGroup) {
-      for (const id of purged) dropThread(accountEmail, id);
-      setGroups((prev) => prev.filter((g) => !purged.has(g.threadId)));
-    } else {
-      for (const id of purged) dropContact(accountEmail, id);
-      setContacts((prev) => prev.filter((c) => !purged.has(c.id)));
-    }
+    for (const id of purgedGroups) dropThread(accountEmail, id);
+    for (const id of purgedContacts) dropContact(accountEmail, id);
+    if (purgedGroups.size) setGroups((prev) => prev.filter((g) => !purgedGroups.has(g.threadId)));
+    if (purgedContacts.size) setContacts((prev) => prev.filter((c) => !purgedContacts.has(c.id)));
     setDeleteBusy(false);
     setConfirmBulkDelete(false);
     exitSelect();
-    if (purged.size < ids.length) {
+    if (purgedGroups.size + purgedContacts.size < entries.length) {
       setStatusError(true);
       setStatus(t("delete.failed"));
     }
@@ -1051,17 +1125,14 @@ export function ContactsScreen({
   // single-row logic: any unread → the toggle reads all; any in-Inbox → archives
   // all; any unmuted → mutes all.
   const anySelectedUnread =
-    selectKind === "group"
-      ? groups.some((g) => selectedIds.has(g.threadId) && g.unreadCount > 0)
-      : contacts.some((c) => selectedIds.has(c.id) && c.unreadCount > 0);
+    groups.some((g) => selectedIds.get(g.threadId) === "group" && g.unreadCount > 0) ||
+    contacts.some((c) => selectedIds.get(c.id) === "contact" && c.unreadCount > 0);
   const anySelectedInInbox =
-    selectKind === "group"
-      ? groups.some((g) => selectedIds.has(g.threadId) && g.inInbox)
-      : contacts.some((c) => selectedIds.has(c.id) && c.inInbox);
+    groups.some((g) => selectedIds.get(g.threadId) === "group" && g.inInbox) ||
+    contacts.some((c) => selectedIds.get(c.id) === "contact" && c.inInbox);
   const anySelectedUnmuted =
-    selectKind === "group"
-      ? groups.some((g) => selectedIds.has(g.threadId) && !g.muted)
-      : contacts.some((c) => selectedIds.has(c.id) && !c.muted);
+    groups.some((g) => selectedIds.get(g.threadId) === "group" && !g.muted) ||
+    contacts.some((c) => selectedIds.get(c.id) === "contact" && !c.muted);
 
   return (
     <div className={`app-screen relative flex flex-col ${paneMode ? "pane-fill" : "mx-auto max-w-2xl"}`} style={{ background: "var(--chat-panel)" }}>
@@ -1417,19 +1488,55 @@ export function ContactsScreen({
                         onMenu={() => setMenuGroup(g)}
                         selectionMode={selectMode}
                         selected={selectedIds.has(g.threadId)}
-                        onToggle={() => toggleSelect(g.threadId)}
+                        onToggle={() => toggleSelect(g.threadId, "group")}
                         onLongPress={() =>
                           search.trim()
                             ? setMenuGroup(g)
                             : selectMode
-                              ? toggleSelect(g.threadId)
-                              : enterSelect(g.threadId)
+                              ? toggleSelect(g.threadId, "group")
+                              : enterSelect(g.threadId, "group")
                         }
                       />
                     ))}
                   </ul>
                 )
-              : filtered.length > 0 && (
+              : tab === "all" && !search.trim()
+                ? allItems.length > 0 && (
+                    <ul>
+                      {allItems.map((item) =>
+                        item.kind === "group" ? (
+                          <GroupThreadRow
+                            key={`g:${item.g.threadId}`}
+                            group={item.g}
+                            active={item.g.contactId === activeContactId}
+                            onMenu={() => setMenuGroup(item.g)}
+                            selectionMode={selectMode}
+                            selected={selectedIds.has(item.g.threadId)}
+                            onToggle={() => toggleSelect(item.g.threadId, "group")}
+                            onLongPress={() =>
+                              selectMode
+                                ? toggleSelect(item.g.threadId, "group")
+                                : enterSelect(item.g.threadId, "group")
+                            }
+                          />
+                        ) : (
+                          <ContactRow
+                            key={`c:${item.c.id}`}
+                            contact={item.c}
+                            active={item.c.id === activeContactId}
+                            onMenu={() => setMenuContact(item.c)}
+                            selectionMode={selectMode}
+                            selected={selectedIds.has(item.c.id)}
+                            onToggle={() => toggleSelect(item.c.id)}
+                            onLongPress={() =>
+                              selectMode ? toggleSelect(item.c.id) : enterSelect(item.c.id)
+                            }
+                          />
+                        ),
+                      )}
+                    </ul>
+                  )
+                : filtered.length > 0 && (
                   <>
                     {search.trim().length >= 1 && (
                       <SectionHeader>{t("chats.section.contacts")}</SectionHeader>
@@ -1545,7 +1652,11 @@ export function ContactsScreen({
 
             {/* Load older — only on the unfiltered list */}
             {!search &&
-              (tab === "group" ? filteredGroups.length > 0 : filtered.length > 0) && (
+              (tab === "group"
+                ? filteredGroups.length > 0
+                : tab === "all"
+                  ? allItems.length > 0
+                  : filtered.length > 0) && (
               <div className="p-3">
                 <button
                   onClick={loadOlder}
@@ -1586,7 +1697,11 @@ export function ContactsScreen({
             ) : (
               <>
                 {/* Empty states */}
-                {(tab === "group" ? filteredGroups.length === 0 : filtered.length === 0) &&
+                {(tab === "group"
+                  ? filteredGroups.length === 0
+                  : tab === "all"
+                    ? allItems.length === 0
+                    : filtered.length === 0) &&
                   !search && (
                     <CenterMsg
                       grow
@@ -1648,20 +1763,27 @@ export function ContactsScreen({
         />
       )}
 
-      {confirmBulkDelete && (
+      {confirmBulkDelete &&
+        (() => {
+          // Group copy only when every selected row is a group; a mix (or contacts)
+          // falls back to the generic "chats" wording, which reads fine for both.
+          const allGroups =
+            selectedIds.size > 0 && [...selectedIds.values()].every((k) => k === "group");
+          return (
         <ConfirmDialog
           title={
-            selectKind === "group"
+            allGroups
               ? t("delete.groupsTitle", { count: selectedIds.size })
               : t("delete.contactsTitle", { count: selectedIds.size })
           }
-          body={selectKind === "group" ? t("delete.groupsBody") : t("delete.contactsBody")}
+          body={allGroups ? t("delete.groupsBody") : t("delete.contactsBody")}
           confirmLabel={t("delete.cta")}
           busy={deleteBusy}
           onConfirm={() => void bulkDelete()}
           onCancel={() => setConfirmBulkDelete(false)}
         />
-      )}
+          );
+        })()}
 
       {renameContact && (
         <RenameSheet
@@ -1789,22 +1911,6 @@ export function ContactsScreen({
             <FabMenuItem icon={<UserPlus className="h-5 w-5" style={{ color: "var(--accent)" }} />} label={t("chats.newChat")} onClick={() => setCompose("direct")} />
             <FabMenuItem icon={<Users className="h-5 w-5" style={{ color: "var(--accent)" }} />} label={t("chats.newGroup")} onClick={() => setCompose("group")} />
           </div>
-        </div>
-      )}
-
-      {/* "Press Back again to exit" — shown after the first exit-Back at the root */}
-      {exitPrompting && (
-        <div
-          className="pointer-events-none absolute inset-x-0 bottom-6 z-40 flex justify-center px-4"
-          role="status"
-          aria-live="polite"
-        >
-          <span
-            className="rounded-full px-4 py-2 text-[0.8125rem] font-medium text-white shadow-lg"
-            style={{ background: "rgba(0,0,0,0.82)" }}
-          >
-            {t("chats.pressBackToExit")}
-          </span>
         </div>
       )}
 
