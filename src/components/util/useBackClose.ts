@@ -17,9 +17,13 @@ import { useCallbackRef } from "@/components/util/useCallbackRef";
 //   • open overlays (sheets / menus / popovers / dialogs)  → useBackClose
 //   • transient in-screen modes (search box, multi-select) → useBackClose
 //   • the root inbox's "press Back again to exit" confirm   → useExitConfirm
-// Each parks ONE throwaway history entry (a tagged "sentinel") so a Back is
-// caught and the overlay/mode closes instead of the page navigating. Once it's
-// gone, the next Back is a normal native pop up the spine again.
+// Each open overlay/mode parks its OWN throwaway history entry (a tagged
+// "sentinel") so a Back is caught and that one overlay/mode closes instead of the
+// page navigating. Stack three modals → three sentinels → three Backs peel them
+// one at a time, the topmost first; once they're gone, the next Back is a normal
+// native pop up the spine again. Giving every overlay its own entry (rather than
+// sharing one and re-pushing from inside the popstate handler) is what makes
+// nested modals close deterministically on mobile and under rapid Back-mashing.
 //
 // The subtlety this module exists to get right: the popstate listener is module-
 // global, so once a screen arms a sentinel (e.g. the root) its listener stays
@@ -81,24 +85,34 @@ function detach() {
   }
 }
 
+function pushSentinel() {
+  window.history.pushState({ ...(window.history.state ?? {}), [TAG]: true }, "");
+}
+
+// Open-time / "still open" arm: park a DEDICATED sentinel for this registration,
+// even if we're already sitting on another overlay's sentinel. That's the crux of
+// nested modals: N stacked overlays then own N history entries, so each native
+// Back pops exactly ONE of them — deterministically, and WITHOUT us having to
+// re-push a sentinel from inside the popstate handler (which is unreliable on
+// mobile browsers/PWAs and under rapid Back-mashing, and was what let a Back leak
+// through to real navigation and eject the user).
+function armNew() {
+  attach();
+  pushSentinel();
+}
+
+// Re-arm after a pop, or the root guard: only park a sentinel if we're NOT already
+// on one. After popping the top overlay we normally land on the overlay-below's
+// sentinel (already there) and must not stack a duplicate; at the root we land on
+// the real route and do need a fresh one.
 function arm() {
   attach();
-  // Park a sentinel on top to absorb the next Back — unless we're already on one.
-  if (!onSentinelEntry()) {
-    window.history.pushState({ ...(window.history.state ?? {}), [TAG]: true }, "");
-  }
+  if (!onSentinelEntry()) pushSentinel();
 }
 
 function onPop() {
   // Our listener fired, so one of our sentinels was on top and just got consumed.
   detach();
-
-  // Landed back ONTO another of our sentinels (nested overlays, or returning to a
-  // guarded screen) — keep guarding it; nothing to dismiss yet.
-  if (onSentinelEntry()) {
-    attach();
-    return;
-  }
 
   const top = stack[stack.length - 1];
   if (top) {
@@ -108,18 +122,23 @@ function onPop() {
     // from "all", even right after the Back that brought them there.
     bottomGuardInterrupted?.();
     if (top() === "keep") {
-      // Stepped back one internal level and still open → keep guarding it.
-      arm();
+      // Stepped back one internal level and still open → re-park ITS OWN sentinel.
+      // We consumed it on the way in here, and the overlay is still the top, so it
+      // needs a dedicated entry again (the overlay below, if any, keeps its own
+      // beneath us). armNew always pushes, so a nested "keep" never ends up sharing
+      // a sentinel with the overlay below it.
+      armNew();
     } else {
       // The overlay closed. Drop it from the stack NOW (synchronously) — its own
-      // unmount will try to splice again, harmlessly — so we know immediately
-      // whether anything's left to guard, WITHOUT leaving a stale sentinel parked
-      // on top. (Leaving one, then trying to walk past it with a history.back()
-      // from inside this very popstate handler, is what used to over-navigate and
-      // eject you from the app on the way out of a deep screen.)
+      // unmount will try to splice again, harmlessly. We do NOT push a new sentinel
+      // here: if another overlay is still open, ITS sentinel is already the entry
+      // right beneath us (each overlay parks its own at open time), so we just keep
+      // listening for it. Only the root guard, with no overlays left, needs a fresh
+      // sentinel parked on the bare route.
       const i = stack.lastIndexOf(top);
       if (i !== -1) stack.splice(i, 1);
-      if (stack.length > 0 || bottomGuard) arm();
+      if (stack.length > 0) attach(); // next overlay's sentinel is already beneath us
+      else if (bottomGuard) arm(); // root guard on the bare route → park one
       else detach(); // nothing left → no sentinel; Back is native up the spine.
     }
     return;
@@ -149,7 +168,7 @@ function onPop() {
 
 function register(handler: Handler): () => void {
   stack.push(handler);
-  arm();
+  armNew(); // dedicated sentinel per overlay — see armNew (this is what fixes nested modals)
   return () => {
     const i = stack.lastIndexOf(handler);
     if (i !== -1) stack.splice(i, 1);
@@ -178,6 +197,12 @@ function resetForScreen() {
   detach();
   bottomGuard = null;
 }
+
+// Test-only handle on the internals so the back-button algorithm can be driven
+// headlessly (no React, no browser) — see scripts/backclose-selftest.ts. The app
+// never touches this; `register`/`registerBottomGuard` are exactly what the hooks
+// call, and `onSentinelEntry`/the module stack are what they mutate.
+export const __backTest = { register, registerBottomGuard, resetForScreen, stackLen: () => stack.length };
 
 // `open` defaults to true for the common case where the overlay component is
 // mounted only while open (mount == open). Components that stay mounted and
