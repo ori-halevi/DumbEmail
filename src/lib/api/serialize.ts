@@ -259,6 +259,7 @@ export function messageDTO(m: MessageRow): MessageDTO {
     bodyText: body.text,
     bodyHtml: body.html,
     quoted: body.quoted,
+    quotedHtml: body.quotedHtml,
     quotedPreview: body.quotedPreview,
     hasBody: m.has_body === 1,
     seen: m.seen === 1,
@@ -298,6 +299,7 @@ function renderBody(
   html: string | null;
   text: string | null;
   quoted: string | null;
+  quotedHtml: boolean;
   quotedPreview: QuotePreview | null;
 } {
   if (rawHtml && rawHtml.trim()) {
@@ -319,7 +321,9 @@ function renderBody(
     const quotedPlain =
       (ptSplit?.quoted || "") || (split.quoted ? htmlToText(split.quoted) : "");
     const quotedPreview = quoted ? previewQuote(quotedPlain) : null;
-    return { html, text, quoted, quotedPreview };
+    // `quoted` here is sanitized HTML — even for a bare forward whose visible
+    // `html` collapsed to null, the quoted remainder is still HTML.
+    return { html, text, quoted, quotedHtml: quoted != null, quotedPreview };
   }
   if (rawText) {
     const split = splitQuotedText(rawText);
@@ -327,8 +331,9 @@ function renderBody(
       html: null,
       text: split.visible || rawText,
       quoted: split.quoted || null,
+      quotedHtml: false,
       quotedPreview: split.quoted ? previewQuote(split.quoted) : null,
     };
   }
-  return { html: null, text: null, quoted: null, quotedPreview: null };
+  return { html: null, text: null, quoted: null, quotedHtml: false, quotedPreview: null };
 }

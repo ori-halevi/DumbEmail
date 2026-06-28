@@ -292,9 +292,12 @@ export interface MessageDTO {
   bodyText: string | null;
   // Sanitized visible HTML — preferred for display when present (rich text).
   bodyHtml: string | null;
-  // The trimmed quoted/forwarded remainder, shown behind a toggle. It's HTML
-  // when bodyHtml is non-null, otherwise plain text.
+  // The trimmed quoted/forwarded remainder, shown behind a toggle.
   quoted: string | null;
+  // Whether `quoted` is HTML (vs. plain text) — render it accordingly. Tracks the
+  // source part, NOT bodyHtml: a bare forward collapses its visible body to null
+  // while the quoted remainder is still HTML.
+  quotedHtml: boolean;
   // A clean, boilerplate-free glimpse of what the quoted block says (author +
   // snippet), or null when there's nothing worth previewing (e.g. a bare
   // signature). Drives the prominent "quoted message" card over the plain "•••".

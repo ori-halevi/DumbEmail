@@ -503,6 +503,7 @@ export function ChatScreen({
       bodyText,
       bodyHtml,
       quoted: null,
+      quotedHtml: false,
       quotedPreview: null,
       hasBody: true,
       seen: true,
@@ -4440,7 +4441,7 @@ function Bubble({
         {showQuoteCard && message.quoted && message.quotedPreview && (
           <QuotedCard
             content={message.quoted}
-            isHtml={message.bodyHtml != null}
+            isHtml={message.quotedHtml}
             preview={message.quotedPreview}
           />
         )}
@@ -4466,7 +4467,7 @@ function Bubble({
         )}
 
         {message.quoted && !showQuoteCard && (
-          <QuietQuote content={message.quoted} isHtml={message.bodyHtml != null} />
+          <QuietQuote content={message.quoted} isHtml={message.quotedHtml} />
         )}
 
         {linkUrl && <LinkPreview url={linkUrl} />}
