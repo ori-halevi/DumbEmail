@@ -10,7 +10,7 @@ import { Flag } from "@/components/ui/Flag";
 import { LogoutDialog } from "@/components/LogoutDialog";
 import { usePrefs } from "@/components/prefs/PrefsProvider";
 import { api } from "@/lib/client/api";
-import { clearSnapshots } from "@/lib/client/snapshot";
+import { clearSnapshots, readAccountsCache, saveAccountsCache } from "@/lib/client/snapshot";
 import type { SessionAccountDTO } from "@/lib/api/dto";
 import type { LangPref } from "@/lib/prefs/prefs";
 import { avatarColor, displayNameFor } from "@/lib/utils";
@@ -44,10 +44,16 @@ export function ProfileSheet({
   const { t, prefs, setLang } = usePrefs();
   const name = displayNameFor(displayName, email);
 
-  // All logged-in accounts (for the switcher). Fetched on open so the unread
-  // badges are fresh. Falls back to just the active one if the call fails.
-  const [accounts, setAccounts] = useState<SessionAccountDTO[]>([]);
-  const [activeId, setActiveId] = useState<string | null>(null);
+  // All logged-in accounts (for the switcher). Seeded synchronously from the
+  // device-level cache (or, first time, just the active account built from props)
+  // so the rows paint on open at their final height — no pop-in shift that moves
+  // the buttons below under the user's thumb. `api.me()` then refreshes in place.
+  const [accounts, setAccounts] = useState<SessionAccountDTO[]>(() => {
+    const cached = readAccountsCache();
+    if (cached) return cached.accounts;
+    return [{ id: email, email, displayName, status: "approved", unreadCount: 0 }];
+  });
+  const [activeId, setActiveId] = useState<string | null>(() => readAccountsCache()?.activeId ?? email);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   // Opens the log-out dialog (log out only vs. erase everything / right to be
@@ -65,6 +71,8 @@ export function ProfileSheet({
         if (!alive) return;
         if (r.accounts?.length) setAccounts(r.accounts);
         if (r.activeId) setActiveId(r.activeId);
+        // Cache for the next open so the rows are right from the first frame.
+        if (r.accounts?.length) saveAccountsCache(r.accounts, r.activeId ?? null);
       })
       .catch(() => {});
     return () => {

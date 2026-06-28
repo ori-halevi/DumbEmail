@@ -24,7 +24,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "@/lib/client/api";
-import type { ContactDTO, ThreadDTO } from "@/lib/api/dto";
+import type { ContactDTO, GroupThreadDTO, ThreadDTO } from "@/lib/api/dto";
 import { Avatar } from "@/components/Avatar";
 import { Header } from "@/components/Header";
 import { ContactProfileSheet } from "@/components/ContactProfileSheet";
@@ -59,6 +59,9 @@ export function ThreadsScreen({
   const router = useRouter();
   const [contact, setContact] = useState<ContactDTO | null>(null);
   const [threads, setThreads] = useState<ThreadDTO[]>([]);
+  // Group threads this contact also takes part in — shown beneath their private
+  // topics so you can reach a shared conversation without opening the profile.
+  const [groups, setGroups] = useState<GroupThreadDTO[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showProfile, setShowProfile] = useState(false);
@@ -230,6 +233,12 @@ export function ThreadsScreen({
         if (alive) setLoading(false);
       }
     })();
+    // Groups-in-common load alongside the private topics (best-effort: a failure
+    // just leaves the shared-groups section out, the topic list still renders).
+    api
+      .contactProfile(contactId)
+      .then((r) => alive && setGroups(r.groups))
+      .catch(() => alive && setGroups([]));
     return () => {
       alive = false;
     };
@@ -431,26 +440,47 @@ export function ThreadsScreen({
               {tr("common.retry")}
             </button>
           </Center>
-        ) : threads.length === 0 ? (
+        ) : threads.length === 0 && groups.length === 0 ? (
           <Center>
             {isSelf ? <Bookmark className="h-10 w-10" /> : <MessageSquare className="h-10 w-10" />}
             <p className="text-sm">{isSelf ? tr("savedMessages.empty") : tr("threads.empty")}</p>
           </Center>
         ) : (
-          <ul className="p-2 pb-24">
-            {threads.map((t) => (
-              <TopicRow
-                key={t.id}
-                thread={t}
-                contactId={contactId}
-                selectionMode={selectionMode}
-                selected={selectedIds.has(t.id)}
-                active={t.id === selectedThreadId}
-                onToggle={() => toggleSelect(t.id)}
-                onLongPress={() => (selectionMode ? toggleSelect(t.id) : enterSelect(t.id))}
-              />
-            ))}
-          </ul>
+          <div className="p-2 pb-24">
+            {threads.length > 0 && (
+              <ul>
+                {threads.map((t) => (
+                  <TopicRow
+                    key={t.id}
+                    thread={t}
+                    contactId={contactId}
+                    selectionMode={selectionMode}
+                    selected={selectedIds.has(t.id)}
+                    active={t.id === selectedThreadId}
+                    onToggle={() => toggleSelect(t.id)}
+                    onLongPress={() => (selectionMode ? toggleSelect(t.id) : enterSelect(t.id))}
+                  />
+                ))}
+              </ul>
+            )}
+            {/* Shared groups follow the private topics — plain links (not part of
+                the topic multi-select, which only acts on 1:1 conversations). */}
+            {groups.length > 0 && (
+              <>
+                <div
+                  className="px-3 pb-1.5 pt-3 text-[0.6875rem] font-semibold uppercase tracking-wide"
+                  style={{ color: "var(--muted)" }}
+                >
+                  {tr("threads.sharedGroups")}
+                </div>
+                <ul>
+                  {groups.map((g) => (
+                    <GroupRow key={g.threadId} group={g} active={g.threadId === selectedThreadId} />
+                  ))}
+                </ul>
+              </>
+            )}
+          </div>
         )}
       </div>
 
@@ -667,6 +697,56 @@ function TopicRow({
         }}
       >
         {body}
+      </Link>
+    </li>
+  );
+}
+
+// One shared-group row — a quiet link into the group conversation (the `?g=1`
+// marks it as a group so the chat opens with the right context). Mirrors
+// TopicRow's look but carries no selection state.
+function GroupRow({ group: g, active = false }: { group: GroupThreadDTO; active?: boolean }) {
+  const tr = useT();
+  return (
+    <li className="mb-2">
+      <Link
+        href={`/chats/${g.contactId}/${g.threadId}?g=1`}
+        className="row-hover flex select-none items-center gap-3 rounded-xl px-3 py-3 active:scale-[0.99]"
+        style={{
+          background: active ? "var(--chat-header)" : "var(--chat-panel)",
+          border: `1px solid ${active ? "var(--accent)" : "var(--border)"}`,
+        }}
+      >
+        <div
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full"
+          style={{ background: "var(--chat-bg)" }}
+        >
+          <Users className="h-5 w-5" style={{ color: "var(--accent)" }} />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="truncate text-[0.9375rem] font-semibold" dir="auto">
+              {g.customName?.trim() || g.subject?.trim() || tr("common.noSubject")}
+            </span>
+            <span className="shrink-0 text-[0.6875rem]" style={{ color: "var(--muted)" }}>
+              {formatListStamp(g.lastMessageAt)}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="min-w-0 flex-1 truncate text-[0.8125rem]" style={{ color: "var(--muted)" }} dir="auto">
+              {`👥 ${g.participants.length + 1}`}
+              {g.snippet ? ` · ${g.snippet}` : ""}
+            </span>
+            {g.unreadCount > 0 && (
+              <span
+                className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 text-[0.6875rem] font-bold text-white"
+                style={{ background: "var(--accent)" }}
+              >
+                {g.unreadCount}
+              </span>
+            )}
+          </div>
+        </div>
       </Link>
     </li>
   );

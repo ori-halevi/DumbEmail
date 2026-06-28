@@ -50,4 +50,6 @@ export const ADDITIVE_COLUMNS: AdditiveColumn[] = [
   // Onboarding gate: when the user first pressed "start" on the empty Chats screen.
   // NULL for a fresh OR freshly-wiped mailbox (→ show the invite, don't auto-sync).
   { table: "accounts", column: "started_at", decl: "INTEGER" },
+  // IMAP RFC822.SIZE captured at sync — lets openThread skip the per-open size FETCH.
+  { table: "messages", column: "rfc822_size", decl: "INTEGER" },
 ];

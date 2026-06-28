@@ -3,7 +3,12 @@ import type { NextRequest } from "next/server";
 import type Database from "better-sqlite3";
 import { requireActiveAccount } from "@/lib/auth/session";
 import { createMemoryDb, runWithDb } from "@/lib/db";
-import { getContact, getThread, getThreadMessages } from "@/lib/db/queries";
+import {
+  getContact,
+  getThread,
+  getThreadMessages,
+  getInlineAttachmentsForThread,
+} from "@/lib/db/queries";
 import { openThread } from "@/lib/imap/sync";
 import { contactDTO, messageDTO, threadDTO } from "@/lib/api/serialize";
 import type { AccountRow } from "@/lib/db/types";
@@ -82,22 +87,54 @@ export async function POST(req: NextRequest) {
 
     // Read back + serialize with the real server serializer (inside the scope so
     // the queries hit the :memory: DB).
-    const { freshThread, contactRow, msgs } = runWithDb(mem, () => {
+    const { freshThread, contactRow, msgs, inlineRows } = runWithDb(mem, () => {
       const ft = getThread(account.id, threadId);
       const cr = ft ? getContact(account.id, ft.contact_id) : undefined;
       const ms = getThreadMessages(account.id, threadId);
-      return { freshThread: ft, contactRow: cr, msgs: ms };
+      // Only when we actually fetched bodies are there freshly-downloaded inline
+      // bytes to ship; the metadata-only preloads (withBodies=false) skip this.
+      const inl = withBodies || markRead ? getInlineAttachmentsForThread(account.id, threadId) : [];
+      return { freshThread: ft, contactRow: cr, msgs: ms, inlineRows: inl };
     });
     if (!freshThread) {
       return NextResponse.json({ error: "thread not found" }, { status: 404 });
     }
 
+    // Inline image bytes we ALREADY downloaded while fetching bodies — shipped so
+    // the client renders cid: images without a second IMAP round-trip per part (that
+    // trip re-pays the full ~1s connect + mailbox-SELECT). Bounded so a thread full
+    // of large embedded images can't bloat the response; anything past the budget is
+    // dropped and the client's lazy per-part fetch (unchanged) covers it.
+    const INLINE_BUDGET = 8 * 1024 * 1024;
+    const inlineParts: {
+      messageId: string;
+      index: number;
+      contentType: string | null;
+      dataBase64: string;
+    }[] = [];
+    let inlineBytes = 0;
+    for (const r of inlineRows) {
+      if (!r.data) continue;
+      if (inlineBytes + r.data.length > INLINE_BUDGET) continue;
+      inlineBytes += r.data.length;
+      inlineParts.push({
+        messageId: r.message_id,
+        index: r.idx,
+        contentType: r.content_type,
+        dataBase64: r.data.toString("base64"),
+      });
+    }
+    const messageDTOs = msgs.map(messageDTO);
+
     return NextResponse.json({
       ok: true,
       thread: threadDTO(freshThread),
       contact: contactRow ? contactDTO(contactRow) : null,
-      messages: msgs.map(messageDTO),
+      messages: messageDTOs,
       bodiesError,
+      // Inline image bytes (cid:) the relay already had — the client uses these
+      // directly instead of a per-part relay-attachment round-trip.
+      inlineParts,
       // Raw rows (now with any fetched bodies) so the client can persist them —
       // ids are the client's own (stable), so they upsert in place.
       rawMessages: msgs as unknown as Row[],

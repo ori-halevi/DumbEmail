@@ -53,8 +53,8 @@ export const viewport: Viewport = {
   // Allow zoom — disabling it is an accessibility barrier for low-vision users.
   maximumScale: 5,
   userScalable: true,
-  // Matches the default (Midnight) header; the prefs provider updates this at runtime.
-  themeColor: "#232c47",
+  // Matches the default (Light) header; the prefs provider updates this at runtime.
+  themeColor: "#f0f2f5",
 };
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {

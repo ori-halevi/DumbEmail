@@ -59,6 +59,7 @@ import {
   ArchiveRestore,
 } from "lucide-react";
 import { api } from "@/lib/client/api";
+import { fetchAttachmentBlob } from "@/lib/client/attachments";
 import type {
   AddressDTO,
   AttachmentDTO,
@@ -281,6 +282,13 @@ export function ChatScreen({
   // Whether the thread is parked at its foot — kept live by the scroll handler so
   // the keyboard callback can consult the state from *before* the keyboard opened.
   const atBottomRef = useRef(true);
+  // Live "is the soft keyboard actually up?" flag, kept by the viewport hook
+  // below. The DOM can't be trusted for this on mobile: dismissing the keyboard
+  // (back gesture / swipe-down) leaves the composer as document.activeElement,
+  // so a focus check would read "open" when it's visually closed. The visual
+  // viewport inset is the real signal — used to keep the send / send-now / undo
+  // taps neutral toward the keyboard (never pop it open, never dismiss it).
+  const keyboardOpenRef = useRef(false);
   // When the keyboard opens the surface is clamped to the space above it: the
   // message list shrinks by the keyboard's height while its scrollTop is left
   // untouched, so a thread that was parked at the foot now has the keyboard-sized
@@ -289,9 +297,18 @@ export function ChatScreen({
   // state captured *before* the clamp (atBottomRef, not a fresh isNearBottom()
   // which the clamp has already thrown off) so a user reading scrollback isn't
   // yanked down. On close, the same re-pin keeps the foot in view.
-  useKeyboardViewport(screenRef, true, () => {
+  useKeyboardViewport(screenRef, true, (open) => {
+    keyboardOpenRef.current = open;
     if (atBottomRef.current) scrollToBottom();
   });
+
+  // Make an action button (send / send-now / undo) neutral toward the on-screen
+  // keyboard. Only hold the editor's focus (preventing the tap from stealing it)
+  // when the keyboard is actually up, so it stays up; when it's down, let the tap
+  // proceed so the still-focused composer can't re-pop the keyboard open.
+  const keepKeyboardNeutral = useCallback((e: React.MouseEvent) => {
+    if (keyboardOpenRef.current) e.preventDefault();
+  }, []);
 
   // This chat's parent in the spine — used by the header chevron (Header's
   // backHref) and as the cold-deep-link fallback. A 1:1 topic sits under the
@@ -511,7 +528,7 @@ export function ChatScreen({
         // read them, so commit the read: flip \Seen, drop the badge, auto-send any
         // pending MDN. Backing out mid-load short-circuits before we reach here.
         if (needsRead && alive) {
-          void api.messages(threadId, false, true).catch(() => {});
+          void api.messages(threadId, false, true, false).catch(() => {});
         }
       } catch (e) {
         // Don't throw the user to a hard error when we're simply offline (the global
@@ -548,7 +565,7 @@ export function ChatScreen({
       // A manual retry means the user is here and waiting — commit the read now that
       // the bodies arrived (the body fetch above deliberately didn't).
       if (full.messages.some((m) => !m.seen)) {
-        void api.messages(threadId, false, true).catch(() => {});
+        void api.messages(threadId, false, true, false).catch(() => {});
       }
     } catch {
       if (threadIdRef.current === tid) setBodiesError(true);
@@ -572,6 +589,11 @@ export function ChatScreen({
     }
     try {
       const { newCount } = await api.sync();
+      // Nothing new on the server → on-screen messages are unchanged. Skip the
+      // re-fetch/re-resolve, which would otherwise re-pull every inline image through
+      // the relay and churn (revoke + recreate) blob URLs on every poll tick. A manual
+      // refresh always refetches so the user still gets an explicit confirmation.
+      if (!manual && newCount === 0) return true;
       const stick = isNearBottom();
       const full = await api.messages(tid, newCount > 0, false);
       if (threadIdRef.current !== tid) return true; // switched away — drop stale data
@@ -582,7 +604,7 @@ export function ChatScreen({
       // New mail landed in the chat the user is actively looking at (this poll only
       // runs while visible, and we're still on `tid`) → mark it read, like WhatsApp.
       if (newCount > 0) {
-        void api.messages(tid, false, true).catch(() => {});
+        void api.messages(tid, false, true, false).catch(() => {});
       }
       if (manual)
         setSyncNote(newCount > 0 ? t("chat.syncAdded", { count: newCount }) : t("chat.syncNone"));
@@ -599,17 +621,28 @@ export function ChatScreen({
   // Live updates: poll for new mail while the chat is open. Skips while the tab is
   // hidden or the device is offline, and backs off exponentially after consecutive
   // failures so a dead/unreachable server isn't hammered every 25s.
+  //
+  // NOTE: this is FOREGROUND delivery only — it runs while the app is open and
+  // visible (each tick warms the pooled IMAP connection, so polls stay cheap).
+  // Delivering messages while the app is CLOSED is a different mechanism entirely:
+  // it needs a server-side IMAP watcher (IDLE/poll holding the user's creds) + Web
+  // Push + Notification permission — which collides with the zero-state model
+  // (server stores nothing). That's a separate project; revisit this poll then.
   useEffect(() => {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout>;
     let fails = 0;
-    const BASE = 25_000;
+    // Active-chat cadence: short, because the pooled IMAP connection keeps each poll
+    // cheap (no re-connect). Must stay well under the pool's idle TTL so consecutive
+    // polls reuse the same warm connection. Backoff stretches it out after failures.
+    const BASE = 12_000;
     const MAX = 5 * 60_000;
+    const isLive = () =>
+      document.visibilityState === "visible" &&
+      !(typeof navigator !== "undefined" && !navigator.onLine);
     const tick = async () => {
       if (cancelled) return;
-      const hidden = document.visibilityState !== "visible";
-      const offline = typeof navigator !== "undefined" && !navigator.onLine;
-      if (!hidden && !offline) {
+      if (isLive()) {
         const ok = await refresh(false);
         fails = ok ? 0 : Math.min(fails + 1, 5);
       }
@@ -617,9 +650,19 @@ export function ChatScreen({
       timer = setTimeout(() => void tick(), Math.min(BASE * 2 ** fails, MAX));
     };
     timer = setTimeout(() => void tick(), BASE);
+    // Returning to the tab shouldn't wait up to a full interval to catch up — poll
+    // at once (through the same guarded refresh, so a mid-flight tick is a no-op),
+    // and clear the backoff since the user is back and engaged.
+    const onVisible = () => {
+      if (cancelled || !isLive()) return;
+      fails = 0;
+      void refresh(false);
+    };
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [refresh]);
 
@@ -1135,6 +1178,10 @@ export function ChatScreen({
   async function send() {
     const el = editorRef.current;
     if (!el) return;
+    // Remember whether the keyboard was actually up when send fired, so we can
+    // keep it exactly as it was — see the el.focus() below. (Not a focus check:
+    // mobile keeps the composer focused even after the keyboard is dismissed.)
+    const keyboardWasOpen = keyboardOpenRef.current;
     const text = (el.innerText ?? "").replace(/ /g, " ").trim();
     const html = el.innerHTML;
     if (!text && files.length === 0) return;
@@ -1178,9 +1225,10 @@ export function ChatScreen({
     pendingTempIdRef.current = tempId;
     mergeIn([buildOptimistic(tempId, sendBody, sendHtml, replyTo, files.length)]);
     el.innerHTML = "";
-    // Keep the editor focused (caret back in the now-empty box) so the keyboard
-    // doesn't dismiss — you can fire off the next message without re-tapping.
-    el.focus();
+    // Stay neutral toward the on-screen keyboard: only put the caret back in the
+    // (now-empty) box if the keyboard was already up, so a tap-to-send never POPS
+    // it open when it was closed — and never dismisses it when it was open.
+    if (keyboardWasOpen) el.focus();
     if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
     api.deleteDraft(threadId).catch(() => {});
     setComposerEmpty(true);
@@ -2046,6 +2094,7 @@ export function ChatScreen({
                     undoTotal={prefs.undoSendSeconds}
                     onSendNow={() => flushPendingNow()}
                     onUndo={undoPending}
+                    onActionMouseDown={keepKeyboardNeutral}
                     selectionMode={selectionMode}
                     selected={selectedIds.has(m.id)}
                     onToggleSelect={() => toggleSelect(m.id)}
@@ -2377,9 +2426,10 @@ export function ChatScreen({
           </div>
         </div>
         <button
-          // Keep focus in the editor when tapping send (don't let the button
-          // steal it) so the on-screen keyboard stays open for the next message.
-          onMouseDown={(e) => e.preventDefault()}
+          // Neutral toward the on-screen keyboard: hold the editor's focus only
+          // while the keyboard is up (so it stays up for the next message), and
+          // never pop it open when it's down — see keepKeyboardNeutral.
+          onMouseDown={keepKeyboardNeutral}
           onClick={send}
           disabled={composerEmpty && files.length === 0}
           className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white disabled:opacity-50"
@@ -2767,24 +2817,83 @@ function LinkPreview({ url }: { url: string }) {
 
 // A voice note / audio attachment, played inline rather than downloaded.
 function AudioPlayer({ att }: { att: AttachmentDTO }) {
+  // Zero-state (att carries IMAP coordinates): fetch the part through the relay and
+  // play from a blob URL THIS component owns — created on mount, revoked on unmount —
+  // so the periodic poll's blob churn can't yank it out from under a not-yet-loaded
+  // <audio>. Server path (no imapUid) uses the inline download endpoint directly.
+  const lazy = att.imapUid != null && !!att.mailbox;
+  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!lazy) return;
+    let cancelled = false;
+    let created: string | null = null;
+    fetchAttachmentBlob(att.mailbox!, att.imapUid!, att.index)
+      .then((f) => {
+        if (cancelled || !f) return;
+        created = f.url;
+        setBlobUrl(f.url);
+      })
+      .catch(() => {
+        /* leave the player srcless — a failed fetch just shows empty controls */
+      });
+    return () => {
+      cancelled = true;
+      if (created) URL.revokeObjectURL(created);
+    };
+  }, [lazy, att.mailbox, att.imapUid, att.index]);
+  const src = lazy ? blobUrl : `${att.url}?inline=1`;
   return (
     <audio
       controls
       preload="none"
-      src={`${att.url}?inline=1`}
+      src={src ?? undefined}
       className="w-full max-w-[240px]"
     />
   );
 }
 
-// A downloadable attachment, served from the cache by the parts endpoint.
+// A downloadable attachment. In zero-state the bytes aren't pre-fetched (att carries
+// IMAP coordinates instead): we pull the part via the relay on click, then trigger
+// the download — so a chat full of files doesn't download them all on open. In the
+// server path (no imapUid) the plain href download endpoint still works.
 function AttachmentChip({ att }: { att: AttachmentDTO }) {
   const t = useT();
+  const [busy, setBusy] = useState(false);
+  const lazy = att.imapUid != null && !!att.mailbox;
+  const downloadLazy = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const f = await fetchAttachmentBlob(att.mailbox!, att.imapUid!, att.index);
+      if (f) {
+        const a = document.createElement("a");
+        a.href = f.url;
+        a.download = att.filename ?? f.filename ?? "attachment";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        // Give the browser time to start the download before reclaiming the blob.
+        setTimeout(() => URL.revokeObjectURL(f.url), 10_000);
+      }
+    } catch {
+      /* a failed download just leaves the chip tappable to retry */
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <a
-      href={att.url}
-      download={att.filename ?? undefined}
-      className="flex items-center gap-2 rounded-lg px-2 py-1.5 active:opacity-80"
+      href={lazy ? undefined : att.url}
+      download={lazy ? undefined : att.filename ?? undefined}
+      onClick={
+        lazy
+          ? (e) => {
+              e.preventDefault();
+              void downloadLazy();
+            }
+          : undefined
+      }
+      className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 active:opacity-80"
       style={{ background: "rgba(0,0,0,0.06)" }}
       dir="rtl"
     >
@@ -2799,7 +2908,10 @@ function AttachmentChip({ att }: { att: AttachmentDTO }) {
           </div>
         )}
       </div>
-      <Download className="h-4 w-4 shrink-0" style={{ color: "var(--muted)" }} />
+      <Download
+        className={`h-4 w-4 shrink-0 ${busy ? "animate-pulse" : ""}`}
+        style={{ color: "var(--muted)" }}
+      />
     </a>
   );
 }
@@ -3615,15 +3727,15 @@ function QuietQuote({ content, isHtml }: { content: string; isHtml: boolean }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   return (
-    <div className="mt-1">
+    <div className="mt-0.5">
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
-        className="rounded px-1.5 text-[0.6875rem] font-semibold leading-none"
+        className="rounded px-2 py-0.5 text-[0.6875rem] font-semibold leading-none"
         style={{ background: "rgba(0,0,0,0.08)", color: "var(--muted)" }}
         aria-label={open ? t("chat.hideQuoted") : t("chat.showQuoted")}
       >
-        {open ? t("chat.hideQuote") : "•••"}
+        {open ? t("chat.hideQuote") : t("chat.showQuote")}
       </button>
       {open && <QuotedFull content={content} isHtml={isHtml} />}
     </div>
@@ -3663,6 +3775,7 @@ function Bubble({
   undoTotal,
   onSendNow,
   onUndo,
+  onActionMouseDown,
   selectionMode,
   selected,
   onToggleSelect,
@@ -3701,6 +3814,9 @@ function Bubble({
   undoTotal?: number;
   onSendNow?: () => void;
   onUndo?: () => void;
+  // Keep the undo / send-now taps neutral toward the on-screen keyboard (hold the
+  // composer focus only while the keyboard is up) — supplied by the parent.
+  onActionMouseDown?: (e: React.MouseEvent) => void;
   selectionMode: boolean;
   selected: boolean;
   onToggleSelect: () => void;
@@ -4156,12 +4272,14 @@ function Bubble({
               non-technical user plainly sees the message is still cancellable. */}
           {awaitingUndo ? (
             <div className="flex items-center gap-2">
-              {/* mousedown-prevented + type=button so a tap never moves focus:
-                  the on-screen keyboard stays exactly as it was (open or closed),
-                  neutral toward the composer — unlike the old banner that blurred. */}
+              {/* type=button + a keyboard-neutral mousedown so a tap never changes
+                  the on-screen keyboard: it holds the composer focus only while the
+                  keyboard is up (stays up), and never re-pops it open when it's down
+                  — unlike the old banner that blurred (and the old always-prevent
+                  handler that re-opened the keyboard off the still-focused editor). */}
               <button
                 type="button"
-                onMouseDown={(e) => e.preventDefault()}
+                onMouseDown={onActionMouseDown}
                 onClick={onUndo}
                 className="flex items-center gap-1 text-[0.7rem] font-medium active:scale-95"
                 style={{ color: "var(--muted)" }}
@@ -4170,7 +4288,7 @@ function Bubble({
               </button>
               <button
                 type="button"
-                onMouseDown={(e) => e.preventDefault()}
+                onMouseDown={onActionMouseDown}
                 onClick={onSendNow}
                 className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[0.7rem] font-semibold text-white shadow-sm active:scale-95"
                 style={{ background: "var(--accent)" }}

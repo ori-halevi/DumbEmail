@@ -9,7 +9,7 @@
 // stays small. Everything is best-effort: any storage error (private mode,
 // quota, SSR where `localStorage` is undefined) degrades silently to "nothing
 // cached", and the app falls back to a normal network load.
-import type { ContactDTO, GroupThreadDTO, MessageDTO, ThreadDTO } from "@/lib/api/dto";
+import type { ContactDTO, GroupThreadDTO, MessageDTO, SessionAccountDTO, ThreadDTO } from "@/lib/api/dto";
 
 // How many top chats we keep instant + offline-navigable.
 const TOP_N = 5;
@@ -239,6 +239,34 @@ export function dropContact(account: string, contactId: string): void {
   b.contacts = b.contacts.filter((c) => c.id !== contactId);
   delete b.threadsByContact[contactId];
   writeBundle(account, b);
+}
+
+// ── Accounts switcher: the device's logged-in accounts ──────────────────────
+// A device-level (not per-account) cache of the multi-account switcher list, so
+// the profile menu paints its account rows instantly on open instead of popping
+// them in after `api.me()` answers (which shifts the rows below and invites a
+// mis-tap). Best-effort like the rest; refreshed in place on every menu open.
+// Uses the `snap:` prefix so a full logout (clearSnapshots) drops it for free.
+const ACCOUNTS_KEY = "snap:accounts:v1";
+
+export function saveAccountsCache(accounts: SessionAccountDTO[], activeId: string | null): void {
+  try {
+    localStorage.setItem(ACCOUNTS_KEY, JSON.stringify({ accounts, activeId }));
+  } catch {
+    /* storage unavailable / quota — skip; the menu seeds from props instead */
+  }
+}
+
+export function readAccountsCache(): { accounts: SessionAccountDTO[]; activeId: string | null } | null {
+  try {
+    const raw = localStorage.getItem(ACCOUNTS_KEY);
+    if (!raw) return null;
+    const v = JSON.parse(raw) as { accounts?: SessionAccountDTO[]; activeId?: string | null };
+    if (!Array.isArray(v.accounts) || !v.accounts.length) return null;
+    return { accounts: v.accounts, activeId: v.activeId ?? null };
+  } catch {
+    return null;
+  }
 }
 
 // Drop ONE account's snapshot bundle (every schema version), leaving other

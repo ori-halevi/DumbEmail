@@ -6,6 +6,7 @@ import type { ImapFlow, FetchMessageObject, FetchQueryObject } from "imapflow";
 import { parseMail } from "../mail/parse";
 import type { AccountRow, AttachmentMeta, MessageRow } from "../db/types";
 import { connectForAccount, pickSyncMailboxes } from "./client";
+import { withPooledClient } from "./pool";
 import { isGmail } from "./providers";
 import { classifySender, parseHeaderBlock, type SenderType } from "../mail/classify";
 import { parseIcs } from "../mail/ical";
@@ -96,6 +97,9 @@ function envelopeQuery(host: string): FetchQueryObject {
     envelope: true,
     flags: true,
     internalDate: true,
+    // RFC822.SIZE captured here so openThread can enforce its render ceiling without
+    // a separate per-message size FETCH on first open.
+    size: true,
     bodyStructure: true,
     headers: [
       "references",
@@ -398,6 +402,7 @@ function ingestEnvelope(
     gmLabels,
     dnTo,
     inInbox,
+    rfc822Size: typeof msg.size === "number" ? msg.size : null,
   });
 
   // Tag both the conversation and the contact as person / channel / bot from
@@ -642,76 +647,76 @@ function recompute(touched: Touched): void {
 export async function syncAccount(account: AccountRow): Promise<number> {
   const touched: Touched = { contacts: new Set(), threads: new Set(), inserted: 0 };
   return withAccountLock(account.id, async () => {
-    let client: ImapFlow | undefined;
     try {
-      client = await connectForAccount(account);
-      const mailboxes = await pickSyncMailboxes(client, account.imap_host);
+      await withPooledClient(account, async (client) => {
+        const mailboxes = await pickSyncMailboxes(client, account.imap_host);
 
-      for (const mailbox of mailboxes) {
-        const lock = await client.getMailboxLock(mailbox);
-        try {
-          const mb = client.mailbox;
-          if (!mb || mb.exists === 0) continue;
-          const state = getSyncState(account.id, mailbox);
+        for (const mailbox of mailboxes) {
+          const lock = await client.getMailboxLock(mailbox);
+          try {
+            const mb = client.mailbox;
+            if (!mb || mb.exists === 0) continue;
+            const state = getSyncState(account.id, mailbox);
 
-          // UID space changed (or first run) → do an initial recent batch.
-          const validityChanged =
-            state &&
-            state.uid_validity !== null &&
-            state.uid_validity !== Number(mb.uidValidity);
+            // UID space changed (or first run) → do an initial recent batch.
+            const validityChanged =
+              state &&
+              state.uid_validity !== null &&
+              state.uid_validity !== Number(mb.uidValidity);
 
-          if (!state || validityChanged) {
-            // A UIDVALIDITY rollover invalidates every stored UID for this
-            // mailbox — drop the stale rows before re-pulling, or later body/
-            // flag fetches by UID would hit the wrong messages.
-            if (validityChanged) {
-              transaction(() => deleteMailboxMessages(account.id, mailbox));
+            if (!state || validityChanged) {
+              // A UIDVALIDITY rollover invalidates every stored UID for this
+              // mailbox — drop the stale rows before re-pulling, or later body/
+              // flag fetches by UID would hit the wrong messages.
+              if (validityChanged) {
+                transaction(() => deleteMailboxMessages(account.id, mailbox));
+              }
+              const start = Math.max(1, mb.exists - INITIAL_BATCH + 1);
+              const { minUid, maxUid } = await fetchRange(
+                client,
+                account,
+                mailbox,
+                `${start}:${mb.exists}`,
+                false,
+                touched,
+              );
+              upsertSyncState({
+                accountId: account.id,
+                mailbox,
+                uidValidity: Number(mb.uidValidity),
+                highestUid: maxUid,
+                oldestUid: minUid || null,
+                fullyBackfilled: start <= 1,
+              });
+            } else {
+              // Fetch everything above what we've already seen, capped so a huge
+              // backlog stops after NEW_FETCH_CAP and the next sync continues.
+              const from = state.highest_uid + 1;
+              const { maxUid } = await fetchRange(
+                client,
+                account,
+                mailbox,
+                `${from}:*`,
+                true,
+                touched,
+                NEW_FETCH_CAP,
+              );
+              upsertSyncState({
+                accountId: account.id,
+                mailbox,
+                uidValidity: Number(mb.uidValidity),
+                highestUid: Math.max(maxUid, state.highest_uid),
+                oldestUid: state.oldest_uid,
+                fullyBackfilled: state.fully_backfilled === 1,
+              });
+              // Refresh read/flag state and prune expunged messages.
+              await reconcileMailbox(client, account, mailbox, touched);
             }
-            const start = Math.max(1, mb.exists - INITIAL_BATCH + 1);
-            const { minUid, maxUid } = await fetchRange(
-              client,
-              account,
-              mailbox,
-              `${start}:${mb.exists}`,
-              false,
-              touched,
-            );
-            upsertSyncState({
-              accountId: account.id,
-              mailbox,
-              uidValidity: Number(mb.uidValidity),
-              highestUid: maxUid,
-              oldestUid: minUid || null,
-              fullyBackfilled: start <= 1,
-            });
-          } else {
-            // Fetch everything above what we've already seen, capped so a huge
-            // backlog stops after NEW_FETCH_CAP and the next sync continues.
-            const from = state.highest_uid + 1;
-            const { maxUid } = await fetchRange(
-              client,
-              account,
-              mailbox,
-              `${from}:*`,
-              true,
-              touched,
-              NEW_FETCH_CAP,
-            );
-            upsertSyncState({
-              accountId: account.id,
-              mailbox,
-              uidValidity: Number(mb.uidValidity),
-              highestUid: Math.max(maxUid, state.highest_uid),
-              oldestUid: state.oldest_uid,
-              fullyBackfilled: state.fully_backfilled === 1,
-            });
-            // Refresh read/flag state and prune expunged messages.
-            await reconcileMailbox(client, account, mailbox, touched);
+          } finally {
+            lock.release();
           }
-        } finally {
-          lock.release();
         }
-      }
+      });
       markAccountSynced(account.id);
       return touched.inserted;
     } catch (err) {
@@ -730,7 +735,6 @@ export async function syncAccount(account: AccountRow): Promise<number> {
       } catch (e) {
         console.error("[sync] recompute failed:", e);
       }
-      if (client) await client.logout().catch(() => {});
     }
   });
 }
@@ -1575,8 +1579,7 @@ export async function openThread(
   if (missing.length > 0 || unseen.length > 0) {
     try {
       await withAccountLock(account.id, async () => {
-        const client = await connectForAccount(account);
-        try {
+        await withPooledClient(account, async (client) => {
           const mailboxes = new Set<string>();
           for (const m of missing) mailboxes.add(m.mailbox);
           for (const m of unseen) mailboxes.add(m.mailbox);
@@ -1584,28 +1587,66 @@ export async function openThread(
           for (const mailbox of mailboxes) {
             const lock = await client.getMailboxLock(mailbox);
             try {
-              for (const m of missing.filter((x) => x.mailbox === mailbox)) {
-                // Probe the advertised size first (cheap — no body download). Skip
-                // rendering anything over the ceiling so we never pull a giant raw
-                // message into RAM. Persist a placeholder so we don't re-probe it
-                // on every thread open and the bubble doesn't stay stuck on "…".
-                const probe = await client.fetchOne(
-                  String(m.imap_uid),
-                  { size: true },
-                  { uid: true },
-                );
-                if (probe && typeof probe.size === "number" && probe.size > MAX_RENDER_BYTES) {
-                  const placeholder = "[ההודעה גדולה מדי להצגה באפליקציה]";
-                  setMessageBody(m.id, placeholder, null, makeSnippet(placeholder), null, false, null);
-                  bodiesFetched++;
-                  continue;
+              // This mailbox's missing-body messages, indexed by UID so the two
+              // streaming fetches below can map each result back to its row. Only
+              // server-backed rows (imap_uid > 0) — a uid 0 (an un-adopted local
+              // mirror) can't be fetched AND, joined into a UID set, would make the
+              // whole batched fetch command fail. The old per-message fetchOne("0")
+              // simply returned nothing; the batch must exclude it explicitly.
+              const mine = missing.filter((x) => x.mailbox === mailbox && x.imap_uid > 0);
+              const byUid = new Map<number, MessageRow>();
+              for (const m of mine) byUid.set(m.imap_uid, m);
+              const uidList = mine.map((m) => m.imap_uid);
+
+              // Pass 1 — sizes in ONE streaming command (was a probe round-trip per
+              // message), used only to enforce the render ceiling. A UID that doesn't
+              // come back (vanished / no size) is left for the source fetch, exactly
+              // as the old per-message probe fell through when it returned nothing.
+              const tooBig = new Set<number>();
+              // Use the size captured at envelope sync (no round-trip). Only rows
+              // synced before rfc822_size existed (NULL) need a size FETCH to keep the
+              // render ceiling honest.
+              const unknownSize: number[] = [];
+              for (const m of mine) {
+                if (typeof m.rfc822_size === "number" && m.rfc822_size > 0) {
+                  if (m.rfc822_size > MAX_RENDER_BYTES) tooBig.add(m.imap_uid);
+                } else {
+                  unknownSize.push(m.imap_uid);
                 }
-                const full = await client.fetchOne(
-                  String(m.imap_uid),
-                  { source: true },
+              }
+              if (unknownSize.length) {
+                for await (const info of client.fetch(
+                  unknownSize.join(","),
+                  { uid: true, size: true },
                   { uid: true },
-                );
-                if (!full || !full.source) continue;
+                )) {
+                  if (typeof info.size === "number" && info.size > MAX_RENDER_BYTES) {
+                    tooBig.add(info.uid);
+                  }
+                }
+              }
+              // Persist a placeholder for the oversized ones so we never download
+              // their raw source and don't re-probe them on the next open.
+              for (const uid of tooBig) {
+                const m = byUid.get(uid);
+                if (!m) continue;
+                const placeholder = "[ההודעה גדולה מדי להצגה באפליקציה]";
+                setMessageBody(m.id, placeholder, null, makeSnippet(placeholder), null, false, null);
+                bodiesFetched++;
+              }
+
+              // Pass 2 — full source for the rest in ONE streaming command (was N
+              // sequential fetchOne calls; this removes the per-message round-trip
+              // latency that dominates over the browser→relay→IMAP hops). Each message
+              // is processed EXACTLY as before: same parseMail (charset repair) and the
+              // same simpleParser attachment indexing the lazy attachment fetch relies on.
+              const renderUids = uidList.filter((u) => !tooBig.has(u));
+              const sourceStream = renderUids.length
+                ? client.fetch(renderUids.join(","), { uid: true, source: true }, { uid: true })
+                : [];
+              for await (const full of sourceStream) {
+                const m = byUid.get(full.uid);
+                if (!m || !full.source) continue;
                 const parsed = await parseMail(full.source);
                 const text = parsed.text ?? (parsed.html ? htmlToText(parsed.html) : "");
                 const html = typeof parsed.html === "string" ? parsed.html : null;
@@ -1684,9 +1725,7 @@ export async function openThread(
               lock.release();
             }
           }
-        } finally {
-          await client.logout().catch(() => {});
-        }
+        });
       });
     } catch {
       // Non-fatal: fall back to cached bodies/snippets. Signal it so the UI can

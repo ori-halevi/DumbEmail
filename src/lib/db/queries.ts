@@ -441,6 +441,9 @@ export interface InsertMessageInput {
   // Whether this message is currently in the Inbox (Gmail: has the \Inbox label;
   // others: lives in the INBOX mailbox). Drives the Inbox-vs-Archived split.
   inInbox: boolean;
+  // IMAP RFC822.SIZE (full message bytes), captured from the envelope fetch. NULL
+  // when the server omitted it; openThread falls back to a size FETCH for those.
+  rfc822Size: number | null;
 }
 
 /** True if this Message-ID was "deleted for me" — so sync must not re-import it. */
@@ -475,8 +478,8 @@ export function insertMessageEnvelope(m: InsertMessageInput): boolean {
         (id, account_id, thread_id, contact_id, mailbox, imap_uid, message_id,
          in_reply_to, refs, from_email, from_name, to_json, cc_json, subject,
          date, internal_date, direction, snippet, has_body, seen, flagged, has_attachments, attachments_json,
-         list_unsubscribe, list_id, auth_results, gm_thrid, gm_labels, dn_to, in_inbox)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         list_unsubscribe, list_id, auth_results, gm_thrid, gm_labels, dn_to, in_inbox, rfc822_size)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       uuid(),
@@ -508,6 +511,7 @@ export function insertMessageEnvelope(m: InsertMessageInput): boolean {
       m.gmLabels,
       m.dnTo,
       m.inInbox ? 1 : 0,
+      m.rfc822Size,
     );
   if (res.changes > 0) return true;
   // Already cached. If the server now reports this same RFC message in a DIFFERENT
@@ -791,6 +795,33 @@ export function getAttachment(
         WHERE account_id = ? AND message_id = ? AND idx = ?`,
     )
     .get(accountId, messageId, idx) as AttachmentRow | undefined;
+}
+
+/**
+ * Inline attachment parts (with their bytes) for a whole thread's messages. Lets
+ * the relay ship the cid: images it ALREADY downloaded while fetching bodies, so
+ * the client renders them without a second IMAP round-trip per image (which would
+ * re-pay the full connect + mailbox-SELECT cost). Only parts that embed in the body
+ * (inline = 1, set from a live cid reference at fetch time) and that actually have
+ * cached bytes; chips (inline = 0) stay on the lazy per-part path.
+ */
+export function getInlineAttachmentsForThread(
+  accountId: string,
+  threadId: string,
+): { message_id: string; idx: number; content_type: string | null; data: Buffer | null }[] {
+  return db
+    .prepare(
+      `SELECT a.message_id, a.idx, a.content_type, a.data
+         FROM attachments a
+         JOIN messages m ON m.id = a.message_id
+        WHERE m.account_id = ? AND m.thread_id = ? AND a.inline = 1 AND a.data IS NOT NULL`,
+    )
+    .all(accountId, threadId) as {
+    message_id: string;
+    idx: number;
+    content_type: string | null;
+    data: Buffer | null;
+  }[];
 }
 
 /** Messages in a thread that still lack a full body (for lazy fetch). */

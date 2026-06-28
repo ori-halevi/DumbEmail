@@ -186,6 +186,11 @@ export interface AttachmentDTO {
   contentType: string;
   size: number;
   url: string; // same-origin download endpoint
+  // Zero-state only: when set (by resolveAttachmentBlobs), the chip's bytes were
+  // NOT pre-fetched — the client downloads this part lazily via the relay on click,
+  // using these IMAP coordinates. Absent in the server path, where `url` works.
+  mailbox?: string;
+  imapUid?: number;
 }
 
 export interface LinkPreviewDTO {

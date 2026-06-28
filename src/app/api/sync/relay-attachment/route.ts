@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { simpleParser } from "mailparser";
 import { requireActiveAccount } from "@/lib/auth/session";
-import { connectForAccount } from "@/lib/imap/client";
+import { withPooledClient } from "@/lib/imap/pool";
 import { relayAccount, type ClientCredsPayload } from "@/lib/imap/relay-creds";
 import { accountRateLimit } from "@/lib/security/route-limit";
 
@@ -43,32 +43,35 @@ export async function POST(req: NextRequest) {
   const resolved = relayAccount(account, body.creds);
   if (resolved.res) return resolved.res;
   const acct = resolved.acct;
-  let client;
+  // Capture the validated args as consts so their narrowing survives into the
+  // pooled-client closure below (TS widens captured `body` fields back otherwise).
+  const mailbox = body.mailbox;
+  const uid = body.uid;
+  const index = body.index;
   try {
-    client = await connectForAccount(acct);
-    const lock = await client.getMailboxLock(body.mailbox);
-    try {
-      const msg = await client.fetchOne(String(body.uid), { source: true }, { uid: true });
-      if (!msg || !msg.source) {
-        return NextResponse.json({ error: "message not found" }, { status: 404 });
+    return await withPooledClient(acct, async (client) => {
+      const lock = await client.getMailboxLock(mailbox);
+      try {
+        const msg = await client.fetchOne(String(uid), { source: true }, { uid: true });
+        if (!msg || !msg.source) {
+          return NextResponse.json({ error: "message not found" }, { status: 404 });
+        }
+        const parsed = await simpleParser(msg.source);
+        const att = parsed.attachments?.[index];
+        if (!att) return NextResponse.json({ error: "attachment not found" }, { status: 404 });
+        return NextResponse.json({
+          ok: true,
+          filename: att.filename ?? "attachment",
+          contentType: att.contentType ?? "application/octet-stream",
+          contentId: att.contentId ?? null,
+          dataBase64: Buffer.from(att.content).toString("base64"),
+        });
+      } finally {
+        lock.release();
       }
-      const parsed = await simpleParser(msg.source);
-      const att = parsed.attachments?.[body.index];
-      if (!att) return NextResponse.json({ error: "attachment not found" }, { status: 404 });
-      return NextResponse.json({
-        ok: true,
-        filename: att.filename ?? "attachment",
-        contentType: att.contentType ?? "application/octet-stream",
-        contentId: att.contentId ?? null,
-        dataBase64: Buffer.from(att.content).toString("base64"),
-      });
-    } finally {
-      lock.release();
-    }
+    });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: `relay-attachment נכשל: ${msg}` }, { status: 502 });
-  } finally {
-    if (client) await client.logout().catch(() => {});
   }
 }

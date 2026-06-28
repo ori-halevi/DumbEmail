@@ -270,6 +270,8 @@ function synthSentRow(m: SentInsert): MessageRow {
     bounce_reason: null,
     // A just-sent message keeps its conversation active/visible in the Inbox list.
     in_inbox: 1,
+    // No server RFC822.SIZE for a local mirror; the real Sent copy fills it on sync.
+    rfc822_size: null,
   };
 }
 

@@ -191,6 +191,10 @@ CREATE TABLE IF NOT EXISTS messages (
   -- The Inbox-vs-Archived split derives from this: a conversation is "active"
   -- iff any of its messages is in_inbox.
   in_inbox         INTEGER NOT NULL DEFAULT 1,
+  -- IMAP RFC822.SIZE: full raw message size in bytes, captured at envelope sync so
+  -- openThread can enforce the render ceiling without a separate size FETCH on first
+  -- open. NULL on rows synced before this column existed (→ size-fetch fallback).
+  rfc822_size      INTEGER,
   UNIQUE(account_id, message_id)
 );
 CREATE INDEX IF NOT EXISTS idx_messages_thread_date

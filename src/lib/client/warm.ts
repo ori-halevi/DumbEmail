@@ -44,7 +44,9 @@ export async function warmInbox(
       pages.push(`/chats/${c.id}`);
       const first = threads[0];
       if (first) {
-        const m = await api.messages(first.id, false);
+        // resolveBlobs=false: warm only snapshots the cache — resolving would do
+        // IMAP fetches and stash session-only blob URLs that die before next visit.
+        const m = await api.messages(first.id, false, false, false);
         saveMessages(account, first.id, m.thread, m.contact, m.messages);
         pages.push(`/chats/${c.id}/${first.id}`);
       }
@@ -55,7 +57,7 @@ export async function warmInbox(
 
   for (const g of groups.slice(0, TOP_N)) {
     try {
-      const m = await api.messages(g.threadId, false);
+      const m = await api.messages(g.threadId, false, false, false);
       saveMessages(account, g.threadId, m.thread, m.contact, m.messages);
       pages.push(`/chats/${g.contactId}/${g.threadId}`);
     } catch {

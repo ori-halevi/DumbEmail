@@ -80,6 +80,10 @@ export const en = {
   "start.weight.local": "On your device",
   "start.weight.server": "On our server",
   "start.weight.link": "See exactly what we keep about you",
+  "start.theme.title": "Pick your look",
+  "start.theme.hint": "Tap to try it — you can change it anytime in Settings.",
+  "start.theme.in": "Hey! 👋",
+  "start.theme.out": "Love this look",
 
   // ── pending / suspended ──
   "pending.title": "Awaiting approval",
@@ -132,6 +136,7 @@ export const en = {
 
   // ── threads list / shared media ──
   "threads.empty": "No conversations with this contact.",
+  "threads.sharedGroups": "Groups in common",
   "threads.sharedMedia": "Shared media",
   "threads.noMedia":
     "No media yet. Files appear here after you open the conversations that contain them.",
@@ -735,6 +740,7 @@ export const en = {
   "chat.hideQuoted": "Hide quoted text",
   "chat.showQuoted": "Show quoted text",
   "chat.hideQuote": "Hide quote",
+  "chat.showQuote": "Show quote",
   "chat.collapseQuoted": "Hide the quoted message",
   "chat.expandQuoted": "Show the quoted message",
   "chat.forwardedMessage": "Forwarded message",

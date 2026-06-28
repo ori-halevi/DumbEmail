@@ -48,6 +48,8 @@ const IS_DEV = process.env.NODE_ENV !== "production";
 //                inherits this policy).
 //   img-src      https/data/blob — avatars (remote logos), opted-in remote email
 //                images, and blob: URLs for relay-fetched attachments/inline cid.
+//   media-src    'self' blob: — blob: URLs for relay-fetched audio/video attachments
+//                (without it these fall back to default-src 'self' and are blocked).
 //   connect-src  'self' — every relay call is same-origin (ws: in dev for HMR).
 //   worker-src   'self' blob: — the OPFS DB worker (bundled chunk, sometimes blob).
 //   frame-src    'self' — the "show original" srcdoc iframe.
@@ -60,6 +62,7 @@ function buildCsp(nonce: string): string {
     `script-src 'self' 'nonce-${nonce}' 'wasm-unsafe-eval'${scriptExtra}`,
     `style-src 'self' 'unsafe-inline'`,
     `img-src 'self' data: blob: https:`,
+    `media-src 'self' blob:`,
     `font-src 'self' data:`,
     `connect-src 'self'${connectExtra}`,
     `worker-src 'self' blob:`,

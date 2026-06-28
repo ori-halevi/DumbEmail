@@ -976,6 +976,11 @@ export async function messagesLocalFirst(
   // false for the body fetch and true only once the load resolved while still on the
   // thread, so backing out mid-load never confirms an unread message.
   markRead = false,
+  // Resolve attachment/inline blobs (a DISPLAY concern). Callers that discard the
+  // result — warm (snapshot prefetch) and the markRead-only commit — pass false, so
+  // we don't waste relay-attachment fetches, save dead blob URLs, or revoke the
+  // on-screen thread's blobs. Defaults true (the display path).
+  resolveBlobs = true,
 ): Promise<{
   thread: ThreadDTO;
   contact: ContactDTO | null;
@@ -1043,7 +1048,16 @@ export async function messagesLocalFirst(
   }
   // Make attachments + inline cid images load in zero-state: the messageDTO URLs
   // point at the server (404s here), so swap them for blob URLs via the relay.
-  await resolveAttachmentBlobs(resp.messages ?? [], resp.rawMessages ?? []);
+  // Display calls only — warm/commit (resolveBlobs=false) skip it entirely (see the
+  // param note): the resolve does IMAP fetches + a blob revoke that would be pure
+  // waste for a discarded result and could revoke the on-screen thread's blobs.
+  if (resolveBlobs) {
+    await resolveAttachmentBlobs(
+      resp.messages ?? [],
+      resp.rawMessages ?? [],
+      (resp.inlineParts as InlinePartPayload[] | undefined) ?? [],
+    );
+  }
   return {
     thread: resp.thread,
     contact: resp.contact ?? null,
@@ -1058,12 +1072,22 @@ export async function messagesLocalFirst(
 // (Gmail ~15). A small pool keeps it fast without flooding upstream.
 const ATTACHMENT_FETCH_CONCURRENCY = 4;
 
+// Inline image bytes the relay already downloaded while fetching bodies and shipped
+// in the relay-thread response — keyed to a message + simpleParser part index.
+interface InlinePartPayload {
+  messageId: string;
+  index: number;
+  contentType: string | null;
+  dataBase64: string;
+}
+
 // Rewrite each message's attachment-chip URLs and inline `cid:` image URLs (in
-// body_html) from the server `/api/messages/{id}/attachments/{i}` form to blob
-// URLs fetched through the relay (which reads the part from IMAP). mailbox+uid
-// come from the raw rows. Eager (downloads parts on open) — fine for a spike;
-// inline-only/lazy is a later optimization. Fetches run through a bounded pool so
-// a thread with many parts doesn't open dozens of IMAP connections at once.
+// body_html) from the server `/api/messages/{id}/attachments/{i}` form to blob URLs.
+// Inline images the relay ALREADY downloaded while fetching bodies arrive in
+// `inlineParts` and become blobs locally — no round-trip. Anything else (attachment
+// chips, or inline parts dropped over the relay's ship budget) is pulled through the
+// relay (which reads the part from IMAP) via a bounded pool, so a thread with many
+// parts doesn't open dozens of IMAP connections at once.
 //
 // Blob-URL lifecycle: each inline image / attachment chip is a full decoded part
 // held in memory behind an object URL. Without revocation, every thread open would
@@ -1071,59 +1095,94 @@ const ATTACHMENT_FETCH_CONCURRENCY = 4;
 // SPA session. We keep only the MOST-RECENTLY-resolved set alive (the chat pane
 // shows one thread at a time) and revoke the prior set once the new one is applied.
 let priorBlobUrls: string[] = [];
-async function resolveAttachmentBlobs(messages: MessageDTO[], raw: Row[]): Promise<void> {
+async function resolveAttachmentBlobs(
+  messages: MessageDTO[],
+  raw: Row[],
+  inlineParts: InlinePartPayload[] = [],
+): Promise<void> {
   const byId = new Map<string, Row>(raw.map((r) => [String(r.id), r]));
+  const blobByMsg = new Map<string, Map<number, string>>();
+  const createdUrls: string[] = [];
 
-  // Plan every (message, part-index) fetch up front so they share one pool.
+  // Inline bytes the relay already had → blob URLs directly, no IMAP round-trip.
+  // These cover the cid: images embedded in the body (the common, costly case).
+  for (const p of inlineParts) {
+    try {
+      const bin = atob(p.dataBase64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const blob = new Blob([bytes], { type: p.contentType || "application/octet-stream" });
+      const url = URL.createObjectURL(blob);
+      let perMsg = blobByMsg.get(p.messageId);
+      if (!perMsg) blobByMsg.set(p.messageId, (perMsg = new Map()));
+      perMsg.set(p.index, url);
+      createdUrls.push(url);
+    } catch {
+      /* a malformed part just falls through to the lazy fetch below */
+    }
+  }
+
+  // Plan every REMAINING (message, part-index) fetch — skipping any index already
+  // satisfied by an inline part above — so they share one pool.
   interface Task { m: MessageDTO; mailbox: string; uid: number; idx: number }
   const tasks: Task[] = [];
-  const blobByMsg = new Map<string, Map<number, string>>();
   for (const m of messages) {
     const row = byId.get(m.id);
     const mailbox = row ? String(row.mailbox ?? "") : "";
     const uid = row ? Number(row.imap_uid ?? 0) : 0;
     if (!mailbox || !uid) continue;
+    const provided = blobByMsg.get(m.id);
+
+    // Attachment CHIPS (incl. audio): defer to an on-demand fetch — stamp IMAP
+    // coordinates and let the chip (on click) / AudioPlayer (on mount) pull the bytes
+    // through the relay. Audio used to resolve eagerly here, but its blob URL got
+    // revoked by the periodic poll's re-resolve (preload="none" hadn't loaded it yet);
+    // the player now owns its own blob, revoked on unmount.
+    for (const a of m.attachments ?? []) {
+      a.mailbox = mailbox;
+      a.imapUid = uid;
+    }
 
     const indices = new Set<number>();
-    for (const a of m.attachments ?? []) indices.add(a.index);
+    // Inline cid: images embedded in the body must render, so resolve them eagerly
+    // (most arrive pre-supplied via inlineParts above and are skipped here).
     const urlRe = new RegExp(`/api/messages/${m.id}/attachments/(\\d+)`, "g");
     const html = m.bodyHtml ?? "";
     let mm: RegExpExecArray | null;
-    while ((mm = urlRe.exec(html))) indices.add(Number(mm[1]));
+    while ((mm = urlRe.exec(html))) {
+      const idx = Number(mm[1]);
+      if (!provided?.has(idx)) indices.add(idx);
+    }
     if (!indices.size) continue;
 
-    blobByMsg.set(m.id, new Map());
+    if (!blobByMsg.has(m.id)) blobByMsg.set(m.id, new Map());
     for (const idx of indices) tasks.push({ m, mailbox, uid, idx });
   }
-  if (!tasks.length) {
-    // No parts this thread — still release the previous thread's blobs.
-    for (const u of priorBlobUrls) URL.revokeObjectURL(u);
-    priorBlobUrls = [];
-    return;
-  }
 
-  // Bounded-concurrency worker pool over the flat task list.
-  const createdUrls: string[] = [];
-  let next = 0;
-  async function worker(): Promise<void> {
-    while (next < tasks.length) {
-      const t = tasks[next++];
-      try {
-        const f = await fetchAttachmentBlob(t.mailbox, t.uid, t.idx);
-        if (f) {
-          blobByMsg.get(t.m.id)?.set(t.idx, f.url);
-          createdUrls.push(f.url);
+  // Bounded-concurrency worker pool over whatever still needs an IMAP fetch.
+  if (tasks.length) {
+    let next = 0;
+    const worker = async (): Promise<void> => {
+      while (next < tasks.length) {
+        const t = tasks[next++];
+        try {
+          const f = await fetchAttachmentBlob(t.mailbox, t.uid, t.idx);
+          if (f) {
+            blobByMsg.get(t.m.id)?.set(t.idx, f.url);
+            createdUrls.push(f.url);
+          }
+        } catch {
+          /* leave the URL as-is on failure */
         }
-      } catch {
-        /* leave the URL as-is on failure */
       }
-    }
+    };
+    await Promise.all(
+      Array.from({ length: Math.min(ATTACHMENT_FETCH_CONCURRENCY, tasks.length) }, worker),
+    );
   }
-  await Promise.all(
-    Array.from({ length: Math.min(ATTACHMENT_FETCH_CONCURRENCY, tasks.length) }, worker),
-  );
 
-  // Apply the resolved blob URLs back onto each message's chips + inline images.
+  // Apply the resolved blob URLs (inline-provided + fetched) onto each message's
+  // chips + inline images.
   for (const m of messages) {
     const blobByIdx = blobByMsg.get(m.id);
     if (!blobByIdx || !blobByIdx.size) continue;
@@ -1140,7 +1199,7 @@ async function resolveAttachmentBlobs(messages: MessageDTO[], raw: Row[]): Promi
   }
 
   // The new thread's blobs are now wired into the DTOs; release the previous
-  // thread's (no longer referenced by any rendered message) and track the new set.
+  // thread's and track the new set (provided + fetched both included).
   for (const u of priorBlobUrls) URL.revokeObjectURL(u);
   priorBlobUrls = createdUrls;
 }

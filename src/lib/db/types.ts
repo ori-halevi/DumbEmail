@@ -111,6 +111,7 @@ export interface MessageRow {
   mdn_sent: number; // 0/1 — we've replied to this read-receipt request with our own MDN
   bounce_reason: string | null; // parsed DSN failure reason on a bounced sent message
   in_inbox: number; // 0/1 — currently in the Inbox (drives Inbox vs Archived)
+  rfc822_size: number | null; // IMAP RFC822.SIZE (bytes), captured at envelope sync
 }
 
 export interface AttachmentRow {

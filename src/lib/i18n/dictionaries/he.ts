@@ -82,6 +82,10 @@ export const he: Messages = {
   "start.weight.local": "אצלך במכשיר",
   "start.weight.server": "אצלנו בשרת",
   "start.weight.link": "לראות בדיוק מה אנחנו שומרים עליך",
+  "start.theme.title": "בחרו מראה",
+  "start.theme.hint": "לחיצה מחליפה מיד — תמיד אפשר לשנות בהגדרות.",
+  "start.theme.in": "היי! 👋",
+  "start.theme.out": "אהבתי את המראה",
 
   // ── pending / suspended ──
   "pending.title": "ממתין לאישור",
@@ -133,6 +137,7 @@ export const he: Messages = {
 
   // ── threads list / shared media ──
   "threads.empty": "אין שרשורים עם איש קשר זה.",
+  "threads.sharedGroups": "קבוצות משותפות",
   "threads.sharedMedia": "מדיה משותפת",
   "threads.noMedia":
     "אין עדיין מדיה. קבצים מופיעים כאן אחרי שפותחים את השיחות שמכילות אותם.",
@@ -736,6 +741,7 @@ export const he: Messages = {
   "chat.hideQuoted": "הסתר טקסט שצוטט",
   "chat.showQuoted": "הצג טקסט שצוטט",
   "chat.hideQuote": "הסתר ציטוט",
+  "chat.showQuote": "הצג ציטוט",
   "chat.collapseQuoted": "הסתר את ההודעה המצוטטת",
   "chat.expandQuoted": "הצג את ההודעה המצוטטת",
   "chat.forwardedMessage": "הודעה שהועברה",

@@ -1,0 +1,323 @@
+# Navigation Specification
+
+## Root Screen
+
+**Screen:** Home
+
+Contains:
+
+* Conversation list
+* Tabs:
+
+  * All
+  * People
+  * Groups
+  * Channels
+  * Bots
+
+### Back behavior
+
+```
+If current tab != All
+    Back -> switch to All tab
+
+If current tab == All
+    First Back -> prepare to exit
+    Second Back -> exit application
+```
+
+---
+
+# People Flow
+
+```
+Home (People tab)
+    ↓
+Contact
+    ↓
+Topic List
+    ↓
+Conversation
+```
+
+### Back
+
+```
+Conversation
+    Back -> Topic List
+
+Topic List
+    Back -> Home (People tab)
+```
+
+---
+
+## Conversation Header
+
+Inside a conversation, tapping the header opens:
+
+```
+Conversation
+    ↓
+Conversation Info (Modal)
+```
+
+Back:
+
+```
+Conversation Info
+    Back -> Conversation
+```
+
+---
+
+## Contact Profile
+
+Inside the Topic List:
+
+```
+Topic List
+    ↓ (tap contact title)
+Contact Profile
+```
+
+Contains:
+
+* Contact details
+* Shared groups
+
+Back:
+
+```
+Contact Profile
+    Back -> Topic List
+```
+
+---
+
+## Shared Groups
+
+```
+Contact Profile
+    ↓
+Shared Group Conversation
+```
+
+Back:
+
+```
+Shared Group Conversation
+    Back -> Contact Profile
+```
+
+---
+
+# Groups
+
+```
+Home (Groups tab)
+    ↓
+Group Conversation
+```
+
+אין רשימת נושאים.
+
+Back:
+
+```
+Group Conversation
+    Back -> Home (Groups tab)
+```
+
+Header:
+
+```
+Group Conversation
+    ↓
+Group Profile
+```
+
+Back:
+
+```
+Group Profile
+    Back -> Group Conversation
+```
+
+---
+
+# Channels
+
+זהה ל-Groups.
+
+```
+Home (Channels tab)
+    ↓
+Channel Conversation
+```
+
+Back:
+
+```
+Conversation
+    Back -> Home (Channels tab)
+```
+
+Header:
+
+```
+Conversation
+    ↓
+Channel Profile
+```
+
+Back:
+
+```
+Channel Profile
+    Back -> Conversation
+```
+
+---
+
+# Bots
+
+זהה ל-Groups.
+
+```
+Home (Bots tab)
+    ↓
+Bot Conversation
+```
+
+Back:
+
+```
+Conversation
+    Back -> Home (Bots tab)
+```
+
+Header:
+
+```
+Conversation
+    ↓
+Bot Profile
+```
+
+Back:
+
+```
+Bot Profile
+    Back -> Conversation
+```
+
+---
+
+# Account Menu
+
+From Home:
+
+```
+Home
+    ↓
+Account Menu (Modal)
+```
+
+Contains:
+
+* Account list
+* Admin Dashboard
+* Personal Area
+* Starred Messages
+
+Back:
+
+```
+Account Menu
+    Back -> Home
+```
+
+---
+
+## Dashboard
+
+```
+Account Menu
+    ↓
+Admin Dashboard
+```
+
+Back:
+
+```
+Admin Dashboard
+    Back -> Home
+```
+
+---
+
+## Personal Area
+
+```
+Account Menu
+    ↓
+Personal Area
+```
+
+Back:
+
+```
+Personal Area
+    Back -> Home
+```
+
+---
+
+## Starred Messages
+
+```
+Account Menu
+    ↓
+Starred Messages
+```
+
+Back:
+
+```
+Starred Messages
+    Back -> Home
+```
+
+---
+
+## Switch Account
+
+```
+Account Menu
+    ↓
+Select Another Account
+```
+
+After selecting an account:
+
+```
+Current navigation stack is discarded.
+
+The new account starts at:
+Home (All tab)
+
+Back navigation never returns to the previous account.
+```
+
+---
+
+# Global Navigation Rules
+
+* The Home screen is the root of the navigation stack.
+* Only the **People** section has an intermediate **Topic List** screen.
+* Groups, Channels and Bots open their conversation directly.
+* Every profile page returns to the screen that opened it.
+* Every modal closes with Back and returns to the underlying screen.
+* Switching accounts resets the entire navigation stack.
+* The application can only be exited from **Home → All tab** by pressing Back twice.

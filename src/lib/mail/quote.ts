@@ -226,7 +226,24 @@ export function splitQuotedHtml(html: string): Split {
   }
   // No marker, or the message *is* a quote from the very top → keep it all.
   if (cut <= 0) return { visible: html, quoted: "" };
-  return { visible: html.slice(0, cut), quoted: html.slice(cut) };
+  return { visible: trimTrailingHtml(html.slice(0, cut)), quoted: html.slice(cut) };
+}
+
+// Strip the trailing whitespace, <br>s and empty block tags that mail clients
+// leave between the new content and the quote — otherwise the visible bubble
+// ends with a big blank gap before the "show quote" toggle.
+function trimTrailingHtml(html: string): string {
+  let prev;
+  let out = html;
+  do {
+    prev = out;
+    out = out
+      .replace(/\s+$/, "")
+      .replace(/(?:<br\s*\/?>)+$/i, "")
+      .replace(/&nbsp;$/i, "")
+      .replace(/<(div|p)\b[^>]*>\s*(?:&nbsp;|<br\s*\/?>)?\s*<\/\1>$/i, "");
+  } while (out !== prev);
+  return out;
 }
 
 // ── Composing outgoing rich text ────────────────────────────────────────────
