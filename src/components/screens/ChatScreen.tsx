@@ -65,6 +65,13 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/client/api";
 import { fetchAttachmentBlob } from "@/lib/client/attachments";
+import {
+  setPendingForward,
+  takePendingForwardFor,
+  peekPendingForwardFor,
+  clearPendingForward,
+  type PendingForward,
+} from "@/lib/client/pending-forward";
 import type {
   AddressDTO,
   AttachmentDTO,
@@ -160,6 +167,12 @@ type SendPayload = {
   files?: File[];
 };
 
+// Sentinel threadId for a brand-new conversation the user is composing into ("create
+// & enter"): there's no real thread yet. The chat renders a synthetic empty header
+// from the staged forward, and send() creates the real conversation (then replaces
+// the route with its real id). Route shape: /chats/{contactId|"new"}/new.
+const DRAFT_THREAD_ID = "new";
+
 export function ChatScreen({
   contactId,
   threadId,
@@ -179,6 +192,8 @@ export function ChatScreen({
   // affordances; on touch the existing gestures (double-tap, swipe, long-press)
   // stay the primary path. See useIsDesktop's `(hover:hover) and (pointer:fine)`.
   const finePointer = useHasFinePointer();
+  // A draft chat for a not-yet-created conversation (forward/reply "create & enter").
+  const isDraft = threadId === DRAFT_THREAD_ID;
   const [thread, setThread] = useState<ThreadDTO | null>(null);
   const [contact, setContact] = useState<ContactDTO | null>(null);
   const [messages, setMessages] = useState<MessageDTO[]>([]);
@@ -192,6 +207,19 @@ export function ChatScreen({
   const [fetchingBodies, setFetchingBodies] = useState(false);
   const [bodiesError, setBodiesError] = useState(false);
   const [replyTo, setReplyTo] = useState<MessageDTO | null>(null);
+  // A forward staged in another chat and landed here — shown as a chip above the
+  // composer; the user optionally types a note, then send() routes to api.forward.
+  const [fwd, setFwd] = useState<PendingForward | null>(null);
+  // The little "options" popover on the forward chip (Telegram-style): hide-sender
+  // toggle + send-as-file + cancel. Opens above the chip's options button.
+  const [fwdMenu, setFwdMenu] = useState(false);
+  // Guards the one-shot pending-forward consume against React Strict Mode's
+  // double-invoked effect (dev): without it the second run reads null (the first
+  // already consumed it) and clears the chip the first run just set. Holds the
+  // last threadId we ran the pickup for.
+  const consumedForwardRef = useRef<string | null>(null);
+  // The reply chip's options popover (Telegram-style): "reply in another chat".
+  const [replyMenu, setReplyMenu] = useState(false);
   const [recipients, setRecipients] = useState<AddressDTO[]>([]);
   const [recipientsDirty, setRecipientsDirty] = useState(false);
   const [composerEmpty, setComposerEmpty] = useState(true);
@@ -259,6 +287,9 @@ export function ChatScreen({
   const [confirmDeleteThread, setConfirmDeleteThread] = useState(false);
   const [deletingThread, setDeletingThread] = useState(false);
   const [forwardOpen, setForwardOpen] = useState(false);
+  // When the forward picker was opened via the reply chip's "reply in another chat"
+  // it's mechanically a forward, but the picker reads "הגב ב…" not "העבר אל…".
+  const [forwardAsReply, setForwardAsReply] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   // The header overflow (⋮) actions sheet, and the rename sheet it can open.
@@ -561,6 +592,56 @@ export function ChatScreen({
     // New thread: drop the previous chat's unread boundary so its divider can't
     // leak onto this one before we recompute below.
     setFirstUnreadId(null);
+    // Draft chat ("create & enter"): no real thread exists yet, so there's nothing
+    // to fetch. Build a synthetic empty header from the staged forward (peeked, not
+    // consumed — the chip-pickup effect consumes it) and stop. send() creates the
+    // real conversation and replaces the route.
+    if (isDraft) {
+      const p = peekPendingForwardFor(threadId);
+      const to = p?.draftTo?.[0];
+      const label = p?.draftTitle || to?.name || to?.address || "";
+      setContact({
+        id: contactId,
+        email: to?.address ?? "",
+        name: label || (to?.address ?? ""),
+        customName: null,
+        avatarColor: "#9ca3af",
+        lastMessageAt: null,
+        lastSnippet: null,
+        messageCount: 0,
+        threadCount: 0,
+        unreadCount: 0,
+        senderType: "person",
+        pinned: false,
+        muted: false,
+        archived: false,
+        snoozedUntil: null,
+        canUnsubscribe: false,
+        hasDirect: false,
+        inInbox: true,
+      });
+      setThread({
+        id: DRAFT_THREAD_ID,
+        contactId,
+        subject: null,
+        customName: null,
+        snippet: null,
+        lastMessageAt: null,
+        messageCount: 0,
+        unreadCount: 0,
+        participants: to ? [{ name: to.name, address: to.address }] : [],
+        isGroup: false,
+        muted: false,
+        archived: false,
+        inInbox: true,
+        silentBcc: [],
+      });
+      setMessages([]);
+      setLoading(false);
+      return () => {
+        alive = false;
+      };
+    }
     // Paint the persisted snapshot first (plain-text bubbles, zero network) so the
     // chat opens instantly on a return visit and stays readable if the connection
     // is down; the fetch below then replaces it with the real rows and rich bodies.
@@ -680,6 +761,7 @@ export function ChatScreen({
   // whether the sync succeeded, so the poll can back off after failures.
   const pollingRef = useRef(false);
   const refresh = useCallbackRef(async (manual: boolean): Promise<boolean> => {
+    if (threadId === DRAFT_THREAD_ID) return true; // draft chat — nothing to sync yet
     if (pollingRef.current) return true; // a poll is already in flight — no-op
     if (!manual && document.visibilityState !== "visible") return true;
     pollingRef.current = true;
@@ -792,6 +874,8 @@ export function ChatScreen({
     if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
     if (editorRef.current) editorRef.current.innerHTML = "";
     setComposerEmpty(true);
+    // A draft chat has no real thread to key a persisted draft on — start clean.
+    if (isDraft) return;
     api
       .getDraft(threadId)
       .then((r) => {
@@ -804,6 +888,19 @@ export function ChatScreen({
     return () => {
       alive = false;
     };
+  }, [threadId]);
+
+  // Pick up a forward staged in another chat and routed here (one-shot, consumed
+  // from the store). It surfaces as a chip above the composer until sent/cleared.
+  useEffect(() => {
+    // Consume at most once per thread — Strict Mode runs this twice in dev, and
+    // takePendingForwardFor is destructive (removes on read), so the second run
+    // would otherwise read null and wipe the chip. Switching threads (threadId
+    // changes) still re-runs and clears/sets correctly.
+    if (consumedForwardRef.current === threadId) return;
+    consumedForwardRef.current = threadId;
+    const p = takePendingForwardFor(threadId);
+    setFwd(p);
   }, [threadId]);
 
   // In-chat search: ids of messages matching the query (in order).
@@ -1276,6 +1373,59 @@ export function ChatScreen({
     }
   }
 
+  // Send a staged forward into THIS chat. One email = the optional note (your
+  // words) on top + the forwarded block below; an empty note sends just the
+  // forward. Routes through api.forward so attribution/mode/attachments are the
+  // server's honest forward, not a hand-built copy.
+  async function sendForward(noteText: string, noteHtml: string) {
+    if (!fwd) return;
+    const el = editorRef.current;
+    setError(null);
+    // Preserve order: flush any held reply send before the forward.
+    flushPendingNow();
+    const sig = signatureToAppend(prefs, false);
+    const text = noteText ? (sig ? `${noteText}\n\n${sig}` : noteText) : "";
+    const html = noteText ? buildSendHtml(noteHtml, sig) : null;
+    const note = text ? { text, html } : undefined;
+
+    // Draft chat ("create & enter"): the conversation doesn't exist yet, so forward
+    // to the brand-new address(es) — composeNew creates it server-side — then jump
+    // into the real thread it returns (replace, so Back doesn't return to the draft).
+    if (isDraft) {
+      try {
+        const res = await api.forward(fwd.messageIds, { to: fwd.draftTo }, fwd.mode, note);
+        if (el) el.innerHTML = "";
+        setComposerEmpty(true);
+        clearPendingForward();
+        setFwd(null);
+        router.replace(`/chats/${res.contactId}/${res.threadId}`);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : t("chat.forwardFailed"));
+      }
+      return;
+    }
+
+    try {
+      await api.forward(fwd.messageIds, { threadId, contactId }, fwd.mode, note);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : t("chat.forwardFailed"));
+      return;
+    }
+    if (el) el.innerHTML = "";
+    setComposerEmpty(true);
+    api.deleteDraft(threadId).catch(() => {});
+    clearPendingForward();
+    setFwd(null);
+    // Pull the freshly-forwarded message(s) into the timeline.
+    try {
+      const res = await api.messages(threadId, true, false);
+      mergeIn(res.messages);
+    } catch {
+      /* the next sync reconciles the new row into OPFS */
+    }
+    scrollToBottom("smooth");
+  }
+
   async function send() {
     const el = editorRef.current;
     if (!el) return;
@@ -1285,6 +1435,11 @@ export function ChatScreen({
     const keyboardWasOpen = keyboardOpenRef.current;
     const text = (el.innerText ?? "").replace(/ /g, " ").trim();
     const html = el.innerHTML;
+    // A staged forward takes over the send: an empty note is valid (forward only).
+    if (fwd) {
+      await sendForward(text, html);
+      return;
+    }
     if (!text && files.length === 0) return;
     if (recipientsDirty && recipients.length === 0) {
       setError(t("chat.pickRecipient"));
@@ -1373,6 +1528,7 @@ export function ChatScreen({
 
   // Autosave the composer to a per-thread server draft (debounced).
   function scheduleDraftSave() {
+    if (isDraft) return; // no real thread to key a persisted draft on yet
     if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
     draftTimerRef.current = setTimeout(() => {
       const el = editorRef.current;
@@ -1675,7 +1831,10 @@ export function ChatScreen({
           onCopy={() => void copySelected()}
           onReply={replySelected}
           onStar={starSelected}
-          onForward={() => setForwardOpen(true)}
+          onForward={() => {
+            setForwardAsReply(false);
+            setForwardOpen(true);
+          }}
           onDelete={() => setConfirmDelete(true)}
         />
       ) : (
@@ -1981,7 +2140,16 @@ export function ChatScreen({
 
       {forwardOpen && (
         <ForwardSheet
+          asReply={forwardAsReply}
           messageIds={[...selectedIds]}
+          preview={(() => {
+            const first = messages.find((m) => selectedIds.has(m.id));
+            return {
+              sourceName: first?.fromName?.trim() || first?.fromEmail || null,
+              snippet:
+                first?.snippet || first?.bodyText?.slice(0, 80) || first?.subject || null,
+            };
+          })()}
           onClose={() => setForwardOpen(false)}
           onDone={(dest) => {
             setForwardOpen(false);
@@ -2253,6 +2421,7 @@ export function ChatScreen({
                     }}
                     onForwardOne={() => {
                       enterSelect(m.id);
+                      setForwardAsReply(false);
                       setForwardOpen(true);
                     }}
                     onDeleteOne={() => {
@@ -2346,7 +2515,7 @@ export function ChatScreen({
       {/* Reply preview */}
       {replyTo && (
         <div
-          className="mx-3 mt-2 flex items-start gap-2 rounded-t-lg border-s-4 px-3 py-1.5"
+          className="relative mx-3 mt-2 flex items-start gap-2 rounded-t-lg border-s-4 px-3 py-1.5"
           style={{ background: "var(--chat-header)", borderColor: "var(--accent)" }}
         >
           <CornerUpLeft className="mt-0.5 h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
@@ -2364,9 +2533,225 @@ export function ChatScreen({
               {replyTo.snippet || replyTo.bodyText?.slice(0, 80) || replyTo.subject}
             </div>
           </div>
+          <button
+            type="button"
+            onClick={() => setReplyMenu((v) => !v)}
+            aria-haspopup="menu"
+            aria-expanded={replyMenu}
+            aria-label={t("chat.replyOptions")}
+          >
+            <Sliders className="h-4 w-4" style={{ color: "var(--muted)" }} />
+          </button>
           <button onClick={() => setReplyTo(null)} aria-label={t("chat.cancelReply")}>
             <X className="h-4 w-4" style={{ color: "var(--muted)" }} />
           </button>
+
+          {replyMenu && (
+            <>
+              <button
+                type="button"
+                aria-hidden
+                tabIndex={-1}
+                className="fixed inset-0 z-20 cursor-default"
+                onClick={() => setReplyMenu(false)}
+              />
+              <div
+                role="menu"
+                className="absolute bottom-full end-2 z-30 mb-2 w-64 overflow-hidden rounded-xl py-1 shadow-lg"
+                style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
+              >
+                {/* Reply in another chat — email can't carry a real cross-thread
+                    reply, so this forwards the message into the chosen chat where
+                    your reply becomes the note above it (see the forward flow). */}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const src = replyTo;
+                    setReplyMenu(false);
+                    setReplyTo(null);
+                    enterSelect(src.id);
+                    setForwardAsReply(true);
+                    setForwardOpen(true);
+                  }}
+                  className="flex w-full items-start gap-2.5 px-3 py-2 text-start"
+                  style={{ color: "var(--fg)" }}
+                >
+                  <CornerUpRight
+                    className="mt-0.5 h-4 w-4 shrink-0"
+                    style={{ color: "var(--accent)" }}
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-xs font-medium">{t("chat.replyElsewhere")}</span>
+                    <span className="block text-[0.6875rem]" style={{ color: "var(--muted)" }}>
+                      {t("chat.replyElsewhereHint")}
+                    </span>
+                  </span>
+                </button>
+
+                <div className="my-1 h-px" style={{ background: "var(--border)" }} />
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setReplyMenu(false);
+                    setReplyTo(null);
+                  }}
+                  className="flex w-full items-center gap-2.5 px-3 py-2 text-start"
+                  style={{ color: "#dc2626" }}
+                >
+                  <X className="h-4 w-4 shrink-0" />
+                  <span className="text-xs font-medium">{t("chat.cancelReply")}</span>
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Forward preview — a forward staged from another chat. Type an optional
+          note above the composer; send routes to api.forward (one email = note +
+          forwarded block). The mode pill cycles רגיל → תוכן בלבד → כקובץ מקור. */}
+      {fwd && (
+        <div
+          className="relative mx-3 mt-2 flex items-start gap-2 rounded-t-lg border-s-4 px-3 py-1.5"
+          style={{ background: "var(--chat-header)", borderColor: "var(--accent)" }}
+        >
+          <CornerUpRight className="mt-0.5 h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2">
+              <span className="truncate text-xs font-semibold" style={{ color: "var(--accent)" }}>
+                {fwd.count > 1
+                  ? t("chat.forwardingN", { count: fwd.count })
+                  : fwd.sourceName
+                    ? t("chat.forwardingFrom", { name: fwd.sourceName })
+                    : t("chat.forwarding")}
+              </span>
+              <button
+                type="button"
+                onClick={() => setFwdMenu((v) => !v)}
+                className="flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[0.625rem] font-medium"
+                style={{ background: "var(--accent)", color: "#fff" }}
+                aria-haspopup="menu"
+                aria-expanded={fwdMenu}
+              >
+                <Sliders className="h-3 w-3" />
+                {fwd.mode === "eml"
+                  ? t("chat.fwd.eml")
+                  : fwd.mode === "plain"
+                    ? t("chat.fwd.hideSender")
+                    : t("chat.fwd.inline")}
+              </button>
+            </div>
+            <div className="truncate text-xs" style={{ color: "var(--muted)" }} dir="auto">
+              {fwd.mode === "plain" ? t("chat.fwd.noAttribution") : fwd.snippet}
+            </div>
+          </div>
+          <button
+            onClick={() => {
+              clearPendingForward();
+              setFwdMenu(false);
+              setFwd(null);
+              // In a draft chat the forward IS the reason we're here — cancelling it
+              // leaves an unsendable empty thread, so step back out instead.
+              if (isDraft) router.back();
+            }}
+            aria-label={t("chat.cancelForward")}
+          >
+            <X className="h-4 w-4" style={{ color: "var(--muted)" }} />
+          </button>
+
+          {fwdMenu && (
+            <>
+              {/* tap-outside catcher */}
+              <button
+                type="button"
+                aria-hidden
+                tabIndex={-1}
+                className="fixed inset-0 z-20 cursor-default"
+                onClick={() => setFwdMenu(false)}
+              />
+              <div
+                role="menu"
+                className="absolute bottom-full end-2 z-30 mb-2 w-64 overflow-hidden rounded-xl py-1 shadow-lg"
+                style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
+              >
+                <div
+                  className="px-3 pb-1 pt-1.5 text-[0.625rem] font-semibold uppercase tracking-wide"
+                  style={{ color: "var(--muted)" }}
+                >
+                  {t("chat.fwd.options")}
+                </div>
+
+                {/* Hide sender name === content-only/plain (no "הועבר מ:" attribution) */}
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={fwd.mode === "plain"}
+                  onClick={() =>
+                    setFwd((f) =>
+                      f ? { ...f, mode: f.mode === "plain" ? "inline" : "plain" } : f,
+                    )
+                  }
+                  className="flex w-full items-start gap-2.5 px-3 py-2 text-start"
+                  style={{ color: "var(--fg)" }}
+                >
+                  <EyeOff className="mt-0.5 h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-xs font-medium">{t("chat.fwd.hideSender")}</span>
+                    <span className="block text-[0.6875rem]" style={{ color: "var(--muted)" }}>
+                      {t("chat.fwd.hideSenderHint")}
+                    </span>
+                  </span>
+                  {fwd.mode === "plain" && (
+                    <Check className="mt-0.5 h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
+                  )}
+                </button>
+
+                {/* Send as raw .eml attachment (fully faithful original) */}
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={fwd.mode === "eml"}
+                  onClick={() =>
+                    setFwd((f) => (f ? { ...f, mode: f.mode === "eml" ? "inline" : "eml" } : f))
+                  }
+                  className="flex w-full items-start gap-2.5 px-3 py-2 text-start"
+                  style={{ color: "var(--fg)" }}
+                >
+                  <FileIcon className="mt-0.5 h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-xs font-medium">{t("chat.fwd.eml")}</span>
+                    <span className="block text-[0.6875rem]" style={{ color: "var(--muted)" }}>
+                      {t("chat.fwd.emlHint")}
+                    </span>
+                  </span>
+                  {fwd.mode === "eml" && (
+                    <Check className="mt-0.5 h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
+                  )}
+                </button>
+
+                <div className="my-1 h-px" style={{ background: "var(--border)" }} />
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    clearPendingForward();
+                    setFwdMenu(false);
+                    setFwd(null);
+                    if (isDraft) router.back();
+                  }}
+                  className="flex w-full items-center gap-2.5 px-3 py-2 text-start"
+                  style={{ color: "#dc2626" }}
+                >
+                  <X className="h-4 w-4 shrink-0" />
+                  <span className="text-xs font-medium">{t("chat.cancelForward")}</span>
+                </button>
+              </div>
+            </>
+          )}
         </div>
       )}
 
@@ -2649,7 +3034,7 @@ export function ChatScreen({
           // never pop it open when it's down — see keepKeyboardNeutral.
           onMouseDown={keepKeyboardNeutral}
           onClick={send}
-          disabled={composerEmpty && files.length === 0}
+          disabled={composerEmpty && files.length === 0 && !fwd}
           className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white disabled:opacity-50"
           style={{ background: "var(--accent)" }}
           aria-label={t("common.send")}
@@ -4012,10 +4397,12 @@ function QuotedCard({
   const t = useT();
   const [open, setOpen] = useState(false);
   const isFwd = preview.kind === "forward";
-  // "ציטוט מ-<name>" reads as a quote of a person, not a vague "forwarded
-  // message". Fall back to the generic label only when no author was recovered.
+  // A forward reads as "הועבר מ: <name>" (it's a true forward); a quote/reply as
+  // "ציטוט מ: <name>". Fall back to the generic label only when no author parsed.
   const title = preview.author
-    ? t("chat.quotedFrom", { name: preview.author })
+    ? isFwd
+      ? t("chat.forwardedFrom", { name: preview.author })
+      : t("chat.quotedFrom", { name: preview.author })
     : isFwd
       ? t("chat.forwardedMessage")
       : t("chat.quotedMessage");
@@ -4884,10 +5271,17 @@ function DeleteConfirm({
 // no credit — an honest new message), "eml" (the raw original attached).
 function ForwardSheet({
   messageIds,
+  preview,
+  asReply = false,
   onClose,
   onDone,
 }: {
   messageIds: string[];
+  // A tiny glimpse of what's being forwarded, for the chip in the target chat.
+  preview: { sourceName: string | null; snippet: string | null };
+  // Opened from a reply ("reply in another chat"): same mechanism, but the picker
+  // reads "הגב ב…" instead of "העבר אל…".
+  asReply?: boolean;
   onClose: () => void;
   onDone: (dest: { threadId: string; contactId: string }) => void;
 }) {
@@ -4898,12 +5292,11 @@ function ForwardSheet({
   const [contacts, setContacts] = useState<ContactDTO[]>([]);
   const [groups, setGroups] = useState<GroupThreadDTO[]>([]);
   const [q, setQ] = useState("");
-  const [mode, setMode] = useState<"inline" | "plain" | "eml">("inline");
-  const [sending, setSending] = useState(false);
-  // Synchronous guard — `sending` state updates async, so a double-tap could fire
-  // two forwards before the disabled state paints.
-  const sendingRef = useRef(false);
-  const [err, setErr] = useState<string | null>(null);
+  // The forward mode defaults to "inline" (with attribution). Picking a destination
+  // no longer chooses the mode here — it's refined after landing, in the chip's
+  // options popover ("הסתר שם שולח" / "כקובץ מקור"). Kept as state so stageForward/
+  // stageDraft have a value to carry.
+  const [mode] = useState<"inline" | "plain" | "eml">("inline");
   // Step 2: a chosen contact whose existing topics we pick among.
   const [picked, setPicked] = useState<ContactDTO | null>(null);
   const [threads, setThreads] = useState<ThreadDTO[] | null>(null);
@@ -4966,78 +5359,76 @@ function ForwardSheet({
     return out;
   }, [q, manualEmail]);
 
-  async function doForward(target: {
-    to?: { address: string; name: string | null }[];
-    contactId?: string;
-    threadId?: string;
-  }) {
-    if (sendingRef.current) return;
-    sendingRef.current = true;
-    setSending(true);
-    setErr(null);
-    try {
-      const res = await api.forward(messageIds, target, mode);
-      onDone({ threadId: res.threadId, contactId: res.contactId });
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : t("chat.forwardFailed"));
-      setSending(false);
-      sendingRef.current = false; // allow a retry after a failure
-    }
+  // Forwarding into an EXISTING chat: don't send yet. Stash the forward and
+  // navigate into the target, where it surfaces as a chip above the composer so
+  // the user can add their own words first (Telegram-style, email-native: one
+  // message = note + forwarded block).
+  function stageForward(threadId: string, contactId: string) {
+    setPendingForward({
+      messageIds,
+      mode,
+      threadId,
+      contactId,
+      sourceName: preview.sourceName,
+      snippet: preview.snippet,
+      count: messageIds.length,
+    });
+    onDone({ threadId, contactId });
   }
 
-  const MODES: { key: "inline" | "plain" | "eml"; label: string; hint: string }[] = [
-    { key: "inline", label: t("chat.fwd.inline"), hint: t("chat.fwd.inlineHint") },
-    { key: "plain", label: t("chat.fwd.plain"), hint: t("chat.fwd.plainHint") },
-    { key: "eml", label: t("chat.fwd.eml"), hint: t("chat.fwd.emlHint") },
-  ];
-  const activeHint = MODES.find((m) => m.key === mode)?.hint ?? "";
+  // Forwarding into a BRAND-NEW conversation (new topic with a contact, or a typed
+  // address): "create & enter" — stash the forward against the draft sentinel and
+  // navigate into a draft chat where the user adds their note; send() then creates
+  // the real conversation. `draftContactId` is the real contact id (new topic) or
+  // "new" (no contact yet for a raw address).
+  function stageDraft(
+    to: { address: string; name: string | null }[],
+    title: string,
+    draftContactId: string,
+  ) {
+    setPendingForward({
+      messageIds,
+      mode,
+      threadId: DRAFT_THREAD_ID,
+      contactId: draftContactId,
+      sourceName: preview.sourceName,
+      snippet: preview.snippet,
+      count: messageIds.length,
+      draftTo: to,
+      draftTitle: title,
+    });
+    onDone({ threadId: DRAFT_THREAD_ID, contactId: draftContactId });
+  }
 
   return (
     <BottomSheet
       onClose={onClose}
+      tall
       title={
-        picked
-          ? t("chat.forwardTo", { name: picked.name })
-          : messageIds.length > 1
-            ? t("chat.forwardN", { count: messageIds.length })
-            : t("chat.forwardOne")
+        picked ? (
+          t(asReply ? "chat.replyToName" : "chat.forwardTo", { name: picked.name })
+        ) : (
+          <div>
+            <div className="text-xl">
+              {t(asReply ? "chat.replyInTitle" : "chat.forwardToTitle")}
+            </div>
+            {(preview.snippet || preview.sourceName) && (
+              <div
+                className="truncate text-xs font-normal"
+                style={{ color: "var(--muted)" }}
+                dir="auto"
+              >
+                {messageIds.length > 1
+                  ? t("chat.forwardN", { count: messageIds.length })
+                  : preview.snippet || preview.sourceName}
+              </div>
+            )}
+          </div>
+        )
       }
     >
       <div dir={dir}>
-        <div className="flex gap-1 px-4 pb-1">
-          {MODES.map((m) => (
-            <button
-              key={m.key}
-              onClick={() => setMode(m.key)}
-              className="flex-1 rounded-full px-2 py-1.5 text-[0.75rem] font-medium"
-              style={
-                mode === m.key
-                  ? { background: "var(--accent)", color: "#fff" }
-                  : { background: "var(--chat-header)", color: "var(--muted)" }
-              }
-            >
-              {m.label}
-            </button>
-          ))}
-        </div>
-        <p className="px-4 pb-2 text-[0.6875rem]" style={{ color: "var(--muted)" }}>
-          {activeHint}
-        </p>
-
-        {err && (
-          <div className="px-4 pb-2 text-[0.75rem]" style={{ color: "#dc2626" }} dir="auto">
-            {err}
-          </div>
-        )}
-
-        {sending ? (
-          <div
-            className="flex items-center justify-center gap-2 py-6 text-sm"
-            style={{ color: "var(--muted)" }}
-          >
-            <Loader2 className="h-4 w-4 animate-spin" /> {t("chat.sendingTitle")}
-          </div>
-        ) : picked ? (
+        {picked ? (
           // Step 2 — pick which existing topic to forward into, or start a new one.
           <div className="pb-2">
             <button
@@ -5051,7 +5442,9 @@ function ForwardSheet({
               icon={<Send className="h-5 w-5" />}
               label={t("chat.newTopic")}
               sub={picked.email}
-              onClick={() => doForward({ to: [{ address: picked.email, name: picked.name }] })}
+              onClick={() =>
+                stageDraft([{ address: picked.email, name: picked.name }], picked.name, picked.id)
+              }
             />
             {threads === null ? (
               <div className="flex justify-center py-4" style={{ color: "var(--muted)" }}>
@@ -5067,7 +5460,7 @@ function ForwardSheet({
                   key={th.id}
                   label={th.subject?.trim() || t("common.noSubject")}
                   sub={th.snippet ?? undefined}
-                  onClick={() => doForward({ threadId: th.id })}
+                  onClick={() => stageForward(th.id, picked.id)}
                 />
               ))
             )}
@@ -5095,7 +5488,7 @@ function ForwardSheet({
                     key={e}
                     icon={<Send className="h-5 w-5" />}
                     label={t("chat.sendToAddress", { email: e })}
-                    onClick={() => doForward({ to: [{ address: e, name: null }] })}
+                    onClick={() => stageDraft([{ address: e, name: null }], e, "new")}
                   />
                 ))}
               {filtered.length > 0 && filteredGroups.length > 0 && (
@@ -5126,7 +5519,7 @@ function ForwardSheet({
                     .map((p) => displayNameFor(p.name, p.address ?? ""))
                     .filter(Boolean)
                     .join(", ")}
-                  onClick={() => doForward({ threadId: g.threadId })}
+                  onClick={() => stageForward(g.threadId, g.contactId)}
                 />
               ))}
               {filtered.length === 0 && filteredGroups.length === 0 && emailGuesses.length === 0 && (

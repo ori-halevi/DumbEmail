@@ -800,6 +800,11 @@ export interface ForwardInput {
   cc?: { address: string; name: string | null }[];
   mode: ForwardMode;
   fromAddress?: string;
+  // The forwarder's own words, prepended above the forwarded block — one email,
+  // exactly like a native "forward with a comment" (Gmail/Outlook). Plain text is
+  // the source of truth; `noteHtml` is the composer's rich version when present.
+  note?: string;
+  noteHtml?: string | null;
 }
 
 function escapeForwardHtml(s: string): string {
@@ -944,6 +949,15 @@ export async function forwardMessages(
     body = blocks.map((b) => b.text).join("\n\n");
     bodyHtml = blocks.map((b) => b.html).join("<br><br>");
     if (input.mode === "inline") attachments = collectAttachments(account, msgs);
+  }
+
+  // Prepend the forwarder's own words above the forwarded content — one honest
+  // email (note on top, forwarded block below), so it reads correctly in our chat
+  // AND in any real mail client. In content-only/eml the note is just your words.
+  const note = input.note?.trim();
+  if (note) {
+    body = `${note}\n\n${body}`;
+    bodyHtml = `${input.noteHtml?.trim() || textToHtml(note)}<br><br>${bodyHtml}`;
   }
 
   // Forward INTO an existing conversation when one is targeted — that's just a

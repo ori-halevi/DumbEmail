@@ -551,9 +551,10 @@ export const api = {
       threadId?: string;
     },
     mode: "inline" | "plain" | "eml",
+    note?: { text: string; html?: string | null },
   ) => {
     const { forwardLocalFirst } = await import("./local-first");
-    const r = await forwardLocalFirst(messageIds, target, mode);
+    const r = await forwardLocalFirst(messageIds, target, mode, note);
     if (r) return r;
     throw new Error("zero-state: forward failed");
   },

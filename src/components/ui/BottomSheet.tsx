@@ -17,10 +17,15 @@ export function BottomSheet({
   onClose,
   title,
   children,
+  // `tall` turns the sheet into a near-full-screen "picker screen" (mobile) /
+  // a taller centered modal (desktop) — for content that's a destination list,
+  // not a short menu (e.g. the "העבר אל…" forward picker).
+  tall = false,
 }: {
   onClose: () => void;
   title?: React.ReactNode;
   children: React.ReactNode;
+  tall?: boolean;
 }) {
   const t = useT();
   useOnEscape(onClose);
@@ -75,7 +80,7 @@ export function BottomSheet({
         // Mobile: a bottom sheet (rounded top, safe-area inset, drag-to-dismiss).
         // Desktop (sm:): a centered, fully-rounded modal with a ✕ — a mouse can't
         // grab-drag and a sheet sliding from the bottom reads wrong on a big screen.
-        className="relative z-10 mx-auto flex max-h-full w-full max-w-2xl flex-col rounded-t-2xl pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:max-w-md sm:rounded-2xl sm:pb-3"
+        className={`relative z-10 mx-auto flex max-h-full w-full max-w-2xl flex-col rounded-t-2xl pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:max-w-md sm:rounded-2xl sm:pb-3 ${tall ? "h-[92vh] sm:h-[85vh]" : ""}`}
         style={{ background: "var(--chat-panel)" }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -101,7 +106,7 @@ export function BottomSheet({
         {/* `min-h-0` lets this scroll area shrink below its content when the panel is
             clamped to the visual viewport (keyboard up) — without it the sheet would
             grow past the top of the screen and the title/handle escape off-screen. */}
-        <div className="max-h-[80vh] min-h-0 overflow-y-auto">{children}</div>
+        <div className={`min-h-0 overflow-y-auto ${tall ? "flex-1" : "max-h-[80vh]"}`}>{children}</div>
       </div>
     </div>
   );

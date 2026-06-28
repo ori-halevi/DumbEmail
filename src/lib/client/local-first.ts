@@ -560,6 +560,7 @@ export async function forwardLocalFirst(
   messageIds: string[],
   target: { to?: { address: string; name: string | null }[]; contactId?: string; threadId?: string },
   mode: "inline" | "plain" | "eml",
+  note?: { text: string; html?: string | null },
 ): Promise<{ ok: true; threadId: string; contactId: string } | null> {
   const accountId = await currentAccountId();
   if (!accountId) return null;
@@ -591,6 +592,8 @@ export async function forwardLocalFirst(
       contactId: target.contactId,
       to: target.to,
       mode,
+      note: note?.text,
+      noteHtml: note?.html,
       sourceMessages,
       targetContact,
       targetThread,

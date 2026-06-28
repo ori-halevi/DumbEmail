@@ -1,0 +1,82 @@
+// A forward "in flight": the user picked what to forward and where, but hasn't
+// composed their note yet. It's stashed here while we navigate INTO the target
+// chat — a different ChatScreen instance than the one the forward started from —
+// where it surfaces as a chip above the composer (Telegram-style). The target
+// chat reads it on mount, the user optionally types a note, and the send routes
+// to api.forward. Email-native: it becomes ONE email (note on top + forwarded
+// block below), never a fabricated two-message thing.
+//
+// Backed by sessionStorage so it survives the client-side route change (and an
+// accidental reload) but never leaks across sessions.
+
+export interface PendingForward {
+  messageIds: string[];
+  mode: "inline" | "plain" | "eml";
+  // The target chat we navigated into — used to match the landing ChatScreen.
+  // For a brand-new conversation ("create & enter") this is the DRAFT sentinel
+  // ("new"): there's no real thread yet, so the chip lands in a draft chat and
+  // send() creates the conversation from `draftTo`.
+  threadId: string;
+  contactId: string;
+  // A tiny preview for the chip (who/what is being forwarded).
+  sourceName: string | null;
+  snippet: string | null;
+  count: number;
+  // Brand-new-conversation target (only when threadId is the draft sentinel):
+  // the address(es) to compose to on send, plus a header label for the draft chat.
+  draftTo?: { address: string; name: string | null }[];
+  draftTitle?: string | null;
+}
+
+const KEY = "dumbemail:pending-forward";
+
+export function setPendingForward(p: PendingForward): void {
+  try {
+    sessionStorage.setItem(KEY, JSON.stringify(p));
+  } catch {
+    /* private mode / quota — the feature just degrades to no chip */
+  }
+}
+
+/** Read WITHOUT consuming, iff it targets this thread. Used by a draft chat to
+ *  build its synthetic header from the staged forward while the chip-pickup effect
+ *  is the one that actually consumes it. */
+export function peekPendingForwardFor(threadId: string): PendingForward | null {
+  try {
+    const raw = sessionStorage.getItem(KEY);
+    if (!raw) return null;
+    const p = JSON.parse(raw) as PendingForward;
+    return p.threadId === threadId ? p : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Read & CONSUME the pending forward iff it targets this thread. One-shot: it's
+ *  cleared as it's taken, so a later remount of the same chat won't re-show it. */
+export function takePendingForwardFor(threadId: string): PendingForward | null {
+  let raw: string | null = null;
+  try {
+    raw = sessionStorage.getItem(KEY);
+  } catch {
+    return null;
+  }
+  if (!raw) return null;
+  try {
+    const p = JSON.parse(raw) as PendingForward;
+    if (p.threadId !== threadId) return null;
+    sessionStorage.removeItem(KEY);
+    return p;
+  } catch {
+    sessionStorage.removeItem(KEY);
+    return null;
+  }
+}
+
+export function clearPendingForward(): void {
+  try {
+    sessionStorage.removeItem(KEY);
+  } catch {
+    /* ignore */
+  }
+}

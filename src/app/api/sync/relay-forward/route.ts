@@ -38,6 +38,8 @@ export async function POST(req: NextRequest) {
     contactId?: string;
     to?: { address: string; name: string | null }[];
     mode?: "inline" | "plain" | "eml";
+    note?: string;
+    noteHtml?: string | null;
     fromAddress?: string;
     sourceMessages?: Row[];
     targetContact?: Row | null;
@@ -72,6 +74,8 @@ export async function POST(req: NextRequest) {
         contactId: body.contactId,
         to: body.to?.map((r) => ({ address: r.address, name: r.name ?? null })),
         mode: body.mode!,
+        note: body.note,
+        noteHtml: body.noteHtml,
         fromAddress: body.fromAddress,
       }),
     );
