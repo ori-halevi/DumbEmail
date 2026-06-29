@@ -3675,6 +3675,189 @@ function AttachmentChip({ att, messageId }: { att: AttachmentDTO; messageId: str
   );
 }
 
+// An inline image preview. Bytes come from the same places as the audio player /
+// download chip: the just-uploaded local cache (instant), else a lazy relay fetch
+// from IMAP (received / old). Shows a skeleton while loading, opens full-screen on
+// tap, and falls back to the plain download chip if the bytes can't be had.
+function ImagePreview({ att, messageId }: { att: AttachmentDTO; messageId: string }) {
+  const cached = getSentAttachment(messageId, att.index);
+  const lazy = !cached && att.imapUid != null && !!att.mailbox;
+  const [blobUrl, setBlobUrl] = useState<string | null>(cached);
+  const [status, setStatus] = useState<"loading" | "ready" | "error">(
+    cached ? "ready" : lazy ? "loading" : "error",
+  );
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    if (!lazy) return;
+    let cancelled = false;
+    let created: string | null = null;
+    setStatus("loading");
+    fetchAttachmentBlob(att.mailbox!, att.imapUid!, att.index)
+      .then((f) => {
+        if (cancelled) return;
+        if (!f) {
+          setStatus("error");
+          return;
+        }
+        created = f.url;
+        setBlobUrl(f.url);
+        setStatus("ready");
+      })
+      .catch(() => {
+        if (!cancelled) setStatus("error");
+      });
+    return () => {
+      cancelled = true;
+      if (created) URL.revokeObjectURL(created);
+    };
+  }, [lazy, att.mailbox, att.imapUid, att.index]);
+
+  // Can't fetch the bytes (no coordinates / fetch failed) → the honest download chip.
+  if (status === "error") return <AttachmentChip att={att} messageId={messageId} />;
+
+  if (status === "loading" || !blobUrl) {
+    return (
+      <div
+        className="flex h-40 w-40 animate-pulse items-center justify-center rounded-lg"
+        style={{
+          background:
+            "linear-gradient(110deg, rgba(0,0,0,0.05) 30%, rgba(0,0,0,0.10) 50%, rgba(0,0,0,0.05) 70%)",
+        }}
+      >
+        <ImageIcon className="h-6 w-6" style={{ color: "var(--muted)", opacity: 0.5 }} />
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        className="block overflow-hidden rounded-lg transition-transform active:scale-[0.98]"
+        aria-label={att.filename || "image"}
+      >
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src={blobUrl}
+          alt={att.filename || "image"}
+          className="object-contain"
+          style={{ maxWidth: "16rem", maxHeight: "18rem" }}
+          loading="lazy"
+        />
+      </button>
+
+      {open && (
+        <Lightbox src={blobUrl} filename={att.filename} onClose={() => setOpen(false)} />
+      )}
+    </>
+  );
+}
+
+// Full-screen image viewer. Fades + scales in on open; on mobile, drag it down to
+// dismiss (the backdrop fades with the drag, WhatsApp/Telegram-style). Portaled to
+// the body so it sits above every panel.
+function Lightbox({
+  src,
+  filename,
+  onClose,
+}: {
+  src: string;
+  filename: string | null;
+  onClose: () => void;
+}) {
+  const [shown, setShown] = useState(false);
+  const [dragY, setDragY] = useState(0);
+  const startY = useRef<number | null>(null);
+
+  // Mount → next frame → animate in (so the transition has a "from" state to run from).
+  useEffect(() => {
+    const id = requestAnimationFrame(() => setShown(true));
+    return () => cancelAnimationFrame(id);
+  }, []);
+  useOnEscape(onClose);
+
+  const close = () => {
+    setShown(false);
+    window.setTimeout(onClose, 180); // let the fade-out play
+  };
+
+  const dragging = startY.current != null;
+  const onTouchStart = (e: React.TouchEvent) => {
+    startY.current = e.touches[0].clientY;
+  };
+  const onTouchMove = (e: React.TouchEvent) => {
+    if (startY.current == null) return;
+    setDragY(Math.max(0, e.touches[0].clientY - startY.current));
+  };
+  const onTouchEnd = () => {
+    if (dragY > 110) close();
+    else setDragY(0);
+    startY.current = null;
+  };
+
+  if (typeof document === "undefined") return null;
+  // Backdrop dims less as you drag the image away; chrome (buttons) hides while dragging.
+  const backdrop = shown ? Math.max(0.88 - dragY / 600, 0.2) : 0;
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[70] flex items-center justify-center p-4"
+      style={{
+        background: `rgba(0,0,0,${backdrop})`,
+        transition: dragging ? "none" : "background 180ms ease",
+      }}
+      onClick={close}
+      role="dialog"
+      aria-modal="true"
+    >
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src={src}
+        alt={filename || "image"}
+        className="max-h-full max-w-full object-contain"
+        style={{
+          transform: `translateY(${dragY}px) scale(${shown ? 1 : 0.92})`,
+          opacity: shown ? 1 : 0,
+          transition: dragging ? "none" : "transform 180ms ease, opacity 180ms ease",
+        }}
+        onClick={(e) => e.stopPropagation()}
+        onTouchStart={onTouchStart}
+        onTouchMove={onTouchMove}
+        onTouchEnd={onTouchEnd}
+      />
+      <div
+        className="absolute inset-x-0 top-0 flex items-center justify-between p-4"
+        style={{ opacity: shown && !dragging ? 1 : 0, transition: "opacity 180ms ease" }}
+      >
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            close();
+          }}
+          className="flex h-10 w-10 items-center justify-center rounded-full text-white"
+          style={{ background: "rgba(0,0,0,0.5)" }}
+          aria-label="סגור"
+        >
+          <X className="h-5 w-5" />
+        </button>
+        <a
+          href={src}
+          download={filename ?? "image"}
+          onClick={(e) => e.stopPropagation()}
+          className="flex h-10 w-10 items-center justify-center rounded-full text-white"
+          style={{ background: "rgba(0,0,0,0.5)" }}
+          aria-label="Download"
+        >
+          <Download className="h-5 w-5" />
+        </a>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
 // A package-tracking card lifted out of a shipping email — one tap to track.
 function TrackingCard({ t }: { t: TrackingDTO }) {
   const tr = useT();
@@ -4914,13 +5097,14 @@ function Bubble({
 
         {message.attachments.length > 0 && (
           <div className="mt-1 flex flex-col gap-1">
-            {message.attachments.map((a) =>
-              a.contentType.toLowerCase().startsWith("audio/") ? (
-                <AudioPlayer key={a.index} att={a} messageId={message.id} />
-              ) : (
-                <AttachmentChip key={a.index} att={a} messageId={message.id} />
-              ),
-            )}
+            {message.attachments.map((a) => {
+              const ct = a.contentType.toLowerCase();
+              if (ct.startsWith("audio/"))
+                return <AudioPlayer key={a.index} att={a} messageId={message.id} />;
+              if (ct.startsWith("image/"))
+                return <ImagePreview key={a.index} att={a} messageId={message.id} />;
+              return <AttachmentChip key={a.index} att={a} messageId={message.id} />;
+            })}
           </div>
         )}
 
