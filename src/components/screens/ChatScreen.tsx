@@ -65,6 +65,7 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/client/api";
 import { fetchAttachmentBlob } from "@/lib/client/attachments";
+import { getSentAttachment } from "@/lib/client/sent-attachments";
 import {
   setPendingForward,
   takePendingForwardFor,
@@ -3468,11 +3469,15 @@ function LinkPreview({ url }: { url: string }) {
 // play from a blob URL THIS component owns — created on mount, revoked on unmount —
 // so the periodic poll's blob churn can't yank it out from under a not-yet-loaded
 // <audio>. Server path (no imapUid) uses the inline download endpoint directly.
-function AudioPlayer({ att }: { att: AttachmentDTO }) {
-  const lazy = att.imapUid != null && !!att.mailbox;
-  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+function AudioPlayer({ att, messageId }: { att: AttachmentDTO; messageId: string }) {
+  // The bytes the user just sent are cached locally → instant, no IMAP fetch (and it
+  // works before this message's Sent UID is reconciled). Falls back to the lazy
+  // relay fetch (download from someone else / after a refresh).
+  const cached = getSentAttachment(messageId, att.index);
+  const lazy = !cached && att.imapUid != null && !!att.mailbox;
+  const [blobUrl, setBlobUrl] = useState<string | null>(cached);
   const [status, setStatus] = useState<"loading" | "ready" | "error">(
-    lazy ? "loading" : "ready",
+    cached ? "ready" : lazy ? "loading" : "ready",
   );
   const audioRef = useRef<HTMLAudioElement>(null);
   const [playing, setPlaying] = useState(false);
@@ -3512,9 +3517,10 @@ function AudioPlayer({ att }: { att: AttachmentDTO }) {
     };
   }, [lazy, att.mailbox, att.imapUid, att.index]);
 
-  const src = lazy ? blobUrl : `${att.url}?inline=1`;
-  // Download from the in-memory blob (zero-state) or the server endpoint otherwise.
-  const downloadHref = lazy ? blobUrl : att.url;
+  // Prefer the in-memory blob (just-sent cache or the lazy relay fetch) over the
+  // server endpoint, which is dead in zero-state.
+  const src = blobUrl ?? (lazy ? null : `${att.url}?inline=1`);
+  const downloadHref = blobUrl ?? (lazy ? null : att.url);
   const fmt = (s: number) => {
     if (!isFinite(s) || s < 0) s = 0;
     return `${Math.floor(s / 60)}:${Math.floor(s % 60).toString().padStart(2, "0")}`;
@@ -3606,10 +3612,13 @@ function AudioPlayer({ att }: { att: AttachmentDTO }) {
 // IMAP coordinates instead): we pull the part via the relay on click, then trigger
 // the download — so a chat full of files doesn't download them all on open. In the
 // server path (no imapUid) the plain href download endpoint still works.
-function AttachmentChip({ att }: { att: AttachmentDTO }) {
+function AttachmentChip({ att, messageId }: { att: AttachmentDTO; messageId: string }) {
   const t = useT();
   const [busy, setBusy] = useState(false);
-  const lazy = att.imapUid != null && !!att.mailbox;
+  // Just-sent bytes are cached locally → download straight from the blob (instant,
+  // and works before this message's Sent UID is reconciled).
+  const cached = getSentAttachment(messageId, att.index);
+  const lazy = !cached && att.imapUid != null && !!att.mailbox;
   const downloadLazy = async () => {
     if (busy) return;
     setBusy(true);
@@ -3633,7 +3642,7 @@ function AttachmentChip({ att }: { att: AttachmentDTO }) {
   };
   return (
     <a
-      href={lazy ? undefined : att.url}
+      href={cached ?? (lazy ? undefined : att.url)}
       download={lazy ? undefined : att.filename ?? undefined}
       onClick={
         lazy
@@ -4907,9 +4916,9 @@ function Bubble({
           <div className="mt-1 flex flex-col gap-1">
             {message.attachments.map((a) =>
               a.contentType.toLowerCase().startsWith("audio/") ? (
-                <AudioPlayer key={a.index} att={a} />
+                <AudioPlayer key={a.index} att={a} messageId={message.id} />
               ) : (
-                <AttachmentChip key={a.index} att={a} />
+                <AttachmentChip key={a.index} att={a} messageId={message.id} />
               ),
             )}
           </div>

@@ -31,7 +31,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: gate.error.message }, { status: gate.error.status });
   const { account } = gate;
 
-  const body = (await req.json().catch(() => ({}))) as {
+  type ComposeBody = {
     to?: { address: string; name: string | null }[];
     cc?: { address: string; name: string | null }[];
     subject?: string;
@@ -41,6 +41,20 @@ export async function POST(req: NextRequest) {
     attachments?: { filename: string; contentType: string; dataBase64: string }[];
     creds?: ClientCredsPayload;
   };
+  // Attachments arrive as raw multipart parts (smaller + streamed than base64-in-JSON,
+  // which bounced past ~11MB); non-file fields ride in a `json` part. Plain JSON still
+  // works for a text-only compose.
+  const contentType = req.headers.get("content-type") ?? "";
+  let body: ComposeBody;
+  let uploadedFiles: File[] = [];
+  if (contentType.includes("multipart/form-data")) {
+    const form = await req.formData().catch(() => null);
+    if (!form) return NextResponse.json({ error: "malformed upload" }, { status: 400 });
+    body = JSON.parse(String(form.get("json") ?? "{}")) as ComposeBody;
+    uploadedFiles = form.getAll("file").filter((f): f is File => f instanceof File);
+  } else {
+    body = (await req.json().catch(() => ({}))) as ComposeBody;
+  }
   if (!body.to?.length || !body.body) {
     return NextResponse.json({ error: "to/body required" }, { status: 400 });
   }
@@ -54,11 +68,22 @@ export async function POST(req: NextRequest) {
   ) {
     return NextResponse.json({ error: "ההודעה ארוכה מדי." }, { status: 413 });
   }
-  // Bound attachments the same way the relay-send path does (base64 → ~3/4 bytes).
-  let totalAttachmentBytes = 0;
-  for (const a of body.attachments ?? []) {
-    totalAttachmentBytes += Math.floor((a.dataBase64?.length ?? 0) * 0.75);
-  }
+  // Resolve attachments from the multipart parts (the path the client now uses) or,
+  // for back-compat, base64-in-JSON.
+  const outgoingAttachments = uploadedFiles.length
+    ? await Promise.all(
+        uploadedFiles.map(async (f) => ({
+          filename: f.name || "attachment",
+          contentType: f.type || "application/octet-stream",
+          content: Buffer.from(await f.arrayBuffer()),
+        })),
+      )
+    : (body.attachments ?? []).map((a) => ({
+        filename: a.filename,
+        contentType: a.contentType,
+        content: Buffer.from(a.dataBase64 ?? "", "base64"),
+      }));
+  const totalAttachmentBytes = outgoingAttachments.reduce((n, a) => n + a.content.length, 0);
   if (totalAttachmentBytes > MAX_TOTAL_ATTACHMENT_BYTES) {
     return NextResponse.json({ error: "הקבצים המצורפים גדולים מדי." }, { status: 413 });
   }
@@ -78,11 +103,7 @@ export async function POST(req: NextRequest) {
         body: body.body!,
         bodyHtml: body.bodyHtml ?? null,
         fromAddress: body.fromAddress,
-        attachments: (body.attachments ?? []).map((a) => ({
-          filename: a.filename,
-          contentType: a.contentType,
-          content: Buffer.from(a.dataBase64, "base64"),
-        })),
+        attachments: outgoingAttachments,
       }),
     );
 

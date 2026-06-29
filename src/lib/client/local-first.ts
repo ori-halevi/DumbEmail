@@ -617,11 +617,15 @@ export async function composeLocalFirst(input: {
   body: string;
   bodyHtml?: string | null;
   fromAddress?: string;
-  attachments?: { filename: string; contentType: string; dataBase64: string }[];
+  files?: File[];
 }): Promise<{ ok: true; threadId: string; contactId: string; message: MessageDTO } | null> {
   const accountId = await currentAccountId();
   if (!accountId) return null;
-  const resp = await relayPost("/api/sync/relay-compose",input);
+  const { files, ...fields } = input;
+  const resp =
+    files && files.length
+      ? await relayPostForm("/api/sync/relay-compose", fields, files)
+      : await relayPost("/api/sync/relay-compose", fields);
   if (!resp?.ok) return null;
   if (resp.raw?.contact) await clientUpsert("contacts", [resp.raw.contact]);
   if (resp.raw?.thread) await clientUpsert("threads", [resp.raw.thread]);

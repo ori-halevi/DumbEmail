@@ -1760,7 +1760,6 @@ export async function openThread(
  */
 export async function reconcileSentUids(account: AccountRow, threadId: string): Promise<void> {
   const pendingSent = getPendingSentMessages(account.id, threadId).filter((m) => m.message_id);
-  console.error(`[sent-reconcile] thread=${threadId} pending=${pendingSent.length}`);
   if (pendingSent.length === 0) return;
   try {
     await withAccountLock(account.id, async () => {
@@ -1770,20 +1769,16 @@ export async function reconcileSentUids(account: AccountRow, threadId: string): 
           account,
           pendingSent.map((m) => m.message_id),
         );
-        console.error(`[sent-reconcile] located=${found.size}/${pendingSent.length}`);
         for (const m of pendingSent) {
           const mid = m.message_id;
           const hit = mid ? found.get(mid) : undefined;
-          console.error(
-            `[sent-reconcile] ${m.id} mid=${mid} -> ${hit ? `${hit.mailbox}#${hit.uid}` : "MISS"}`,
-          );
           if (mid && hit) {
             adoptServerIdentity(m.id, mid, hit.mailbox, hit.uid, m.has_attachments === 1);
           }
         }
       });
     });
-  } catch (e) {
-    console.error(`[sent-reconcile] error:`, e instanceof Error ? e.message : e);
+  } catch {
+    // Search-hostile server / transient IMAP error — leave uid 0, retry next open.
   }
 }

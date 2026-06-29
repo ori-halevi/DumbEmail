@@ -93,18 +93,6 @@ function toApiError(res: Response, data: unknown): ApiError {
   return ApiError.fromResponse(res, data);
 }
 
-// Base64-encode a File for the relay JSON send path (chunked so large files
-// don't blow the call stack).
-async function fileToBase64(f: File): Promise<string> {
-  const bytes = new Uint8Array(await f.arrayBuffer());
-  let bin = "";
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(bin);
-}
-
 export const api = {
   me: () =>
     req<{
@@ -321,15 +309,10 @@ export const api = {
     fromAddress?: string;
     files?: File[];
   }): Promise<{ ok: true; threadId: string; contactId: string; message: MessageDTO }> => {
-    // Mirror api.send: base64-encode any attachments so they ride along in JSON.
-    const attachments = await Promise.all(
-      (input.files ?? []).map(async (f) => ({
-        filename: f.name || "attachment",
-        contentType: f.type || "application/octet-stream",
-        dataBase64: await fileToBase64(f),
-      })),
-    );
+    // Files go up as raw multipart parts (see composeLocalFirst), like api.send —
+    // not base64-in-JSON, which inflated them ~33% and bounced the request.
     const { composeLocalFirst } = await import("./local-first");
+    const files = input.files ?? [];
     const r = await composeLocalFirst({
       to: input.to,
       cc: input.cc,
@@ -337,9 +320,17 @@ export const api = {
       body: input.body,
       bodyHtml: input.bodyHtml,
       fromAddress: input.fromAddress,
-      attachments,
+      files,
     });
-    if (r) return r;
+    if (r) {
+      // Cache the uploaded bytes so the file is instantly playable/downloadable in
+      // the new chat, before its Sent UID is reconciled (mirrors api.send).
+      if (files.length) {
+        const { putSentAttachment } = await import("./sent-attachments");
+        files.forEach((f, i) => putSentAttachment(r.message.id, i, f));
+      }
+      return r;
+    }
     throw new Error("zero-state: compose failed");
   },
 
@@ -606,6 +597,7 @@ export const api = {
     // into OPFS. Files go up as raw multipart parts (see sendLocalFirst) — NOT
     // base64-in-JSON, which inflated them ~33% and bounced as a 400 past ~11MB.
     const { sendLocalFirst } = await import("./local-first");
+    const files = input.files ?? [];
     const r = await sendLocalFirst({
       threadId: input.threadId,
       contactId: input.contactId,
@@ -616,9 +608,17 @@ export const api = {
       toOverride: input.toOverride,
       includeHistory: input.includeHistory,
       fromAddress: input.fromAddress,
-      files: input.files ?? [],
+      files,
     });
-    if (r) return r;
+    if (r) {
+      // Keep the just-uploaded bytes locally so the file is instantly playable /
+      // downloadable, before its Sent-folder UID is reconciled on the next open.
+      if (files.length) {
+        const { putSentAttachment } = await import("./sent-attachments");
+        files.forEach((f, i) => putSentAttachment(r.message.id, i, f));
+      }
+      return r;
+    }
     throw new Error("zero-state: send failed");
   },
 };
