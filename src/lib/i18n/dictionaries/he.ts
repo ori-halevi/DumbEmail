@@ -317,7 +317,7 @@ export const he: Messages = {
   "chats.discardBody": "ההודעה עדיין לא נשלחה. לסגור בכל זאת?",
   "chats.keepEditing": "המשך עריכה",
   "chats.discard": "מחק",
-  "chats.attachTooLarge": "הקבצים המצורפים חורגים מהמגבלה ({max})",
+  "chats.attachTooLarge": "הקבצים גדולים מדי לאימייל אחד ({max}). אפשר לשלוח כל קובץ בהודעה נפרדת.",
 
   // ── הודעות שמורות (צ'אט עם עצמי) ──
   "savedMessages.title": "הודעות שמורות",

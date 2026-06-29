@@ -26,7 +26,10 @@ const API_RULE: RateLimitRule = { limit: 600, windowMs: 60_000 }; // 600 / min
 
 // Reject obviously oversized bodies up front. Comfortably above any real JSON
 // payload the app sends (attachments go as base64, hence the headroom).
-const MAX_BODY_BYTES = 16 * 1024 * 1024; // 16 MB
+// Headroom for a multipart send/compose carrying up to the ~18MB attachment cap as
+// RAW parts (no base64 bloat) plus the thread-context envelope. base64-in-JSON used
+// to push ~12MB of files past the old 16MB ceiling and 400 the send.
+const MAX_BODY_BYTES = 24 * 1024 * 1024; // 24 MB
 
 const RATE_LIMIT_DISABLED =
   process.env.RATE_LIMIT_DISABLED === "1" ||

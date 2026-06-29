@@ -6,6 +6,7 @@ import { Bookmark, PanelLeftOpen, Users } from "lucide-react";
 import { api } from "@/lib/client/api";
 import type { ContactDTO, GroupThreadDTO } from "@/lib/api/dto";
 import { Avatar } from "@/components/Avatar";
+import { UnreadBadge } from "@/components/ui/UnreadBadge";
 import { getInbox, saveInbox } from "@/lib/client/snapshot";
 import { onUnreadChanged } from "@/lib/client/unread-events";
 import { useT } from "@/components/prefs/PrefsProvider";
@@ -209,14 +210,7 @@ export function ContactsRail({
             ) : (
               <Avatar name={it.name} color={it.color ?? "#888"} email={it.email} size={46} />
             )}
-            {it.unread > 0 && (
-              <span
-                className="absolute -top-0.5 flex h-5 min-w-5 items-center justify-center rounded-full px-1 text-[0.625rem] font-bold text-white"
-                style={{ background: "var(--accent)", insetInlineEnd: 0 }}
-              >
-                {it.unread > 99 ? "99+" : it.unread}
-              </span>
-            )}
+            <UnreadBadge count={it.unread} floating />
           </Link>
         );
       })}

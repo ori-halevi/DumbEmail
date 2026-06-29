@@ -22,6 +22,9 @@ import { useKeyboardViewport } from "@/components/util/useKeyboardViewport";
 import { usePullToReveal } from "@/components/util/usePullToReveal";
 import { useHasFinePointer } from "@/components/util/useIsDesktop";
 import { ContextMenu, type ContextMenuItem } from "@/components/ui/ContextMenu";
+import { UnreadBadge } from "@/components/ui/UnreadBadge";
+import { SelectionBar, SelectionAction } from "@/components/ui/SelectionBar";
+import { useMultiSelect } from "@/components/util/useMultiSelect";
 import { usePrefs, useT } from "@/components/prefs/PrefsProvider";
 import { signatureToAppend, styledBodyHtml, dirFor } from "@/lib/prefs/prefs";
 import type { TFunction } from "@/lib/i18n";
@@ -179,31 +182,18 @@ export function ContactsScreen({
   // so the "all" tab can mix both and every bulk action still dispatches each row
   // to the right API. Cleared whenever the tab or the search changes.
   type SelectKind = "contact" | "group";
-  const [selectMode, setSelectMode] = useState(false);
-  const [selectedIds, setSelectedIds] = useState<Map<string, SelectKind>>(new Map());
+  const select = useMultiSelect<SelectKind>();
+  const selectMode = select.active;
+  const selectedIds = select.selected;
+  const exitSelect = select.exit;
+  const enterSelect = (id: string, kind: SelectKind = "contact") => select.enter(id, kind);
+  const toggleSelect = (id: string, kind: SelectKind = "contact") => select.toggle(id, kind);
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
-  const enterSelect = (id: string, kind: SelectKind = "contact") => {
-    setSelectMode(true);
-    setSelectedIds(new Map([[id, kind]]));
-  };
-  const toggleSelect = (id: string, kind: SelectKind = "contact") =>
-    setSelectedIds((prev) => {
-      const next = new Map(prev);
-      if (next.has(id)) next.delete(id);
-      else next.set(id, kind);
-      if (next.size === 0) setSelectMode(false);
-      return next;
-    });
-  const exitSelect = () => {
-    setSelectMode(false);
-    setSelectedIds(new Map());
-  };
   // Leaving the current bucket (tab switch or a search) drops the selection — its
   // ids belong to the list we're leaving, so carrying them over would be wrong.
   useEffect(() => {
-    setSelectMode(false);
-    setSelectedIds(new Map());
-  }, [tab, search]);
+    exitSelect();
+  }, [tab, search, exitSelect]);
   const [showStarred, setShowStarred] = useState(false);
   const [showSpam, setShowSpam] = useState(false);
   const [showTrash, setShowTrash] = useState(false);
@@ -1957,50 +1947,34 @@ function ChatsSelectionBar({
   onDelete: () => void;
 }) {
   const t = useT();
-  const btn =
-    "flex h-9 w-9 items-center justify-center rounded-full active:bg-black/10 disabled:opacity-40";
+  const none = count === 0;
   return (
-    <div
-      className="flex items-center gap-1 px-2 py-2"
-      style={{ background: "var(--chat-header)", borderBottom: "1px solid var(--border)" }}
-    >
-      <button onClick={onCancel} aria-label={t("chat.cancelSelection")} title={t("chat.cancelSelection")} className={btn}>
-        <X className="h-5 w-5" />
-      </button>
-      <span className="flex-1 ps-1 text-sm font-semibold tabular-nums">
-        {t("chat.selectedCount", { count })}
-      </span>
-      <button
+    <SelectionBar count={count} onCancel={onCancel}>
+      <SelectionAction
         onClick={() => onMark(anyUnread)}
-        disabled={count === 0}
-        aria-label={anyUnread ? t("chats.menu.markRead") : t("chats.menu.markUnread")}
-        title={anyUnread ? t("chats.menu.markRead") : t("chats.menu.markUnread")}
-        className={btn}
-      >
-        {anyUnread ? <MailOpen className="h-5 w-5" /> : <Mail className="h-5 w-5" />}
-      </button>
-      <button
+        disabled={none}
+        label={anyUnread ? t("chats.menu.markRead") : t("chats.menu.markUnread")}
+        icon={anyUnread ? <MailOpen className="h-5 w-5" /> : <Mail className="h-5 w-5" />}
+      />
+      <SelectionAction
         onClick={() => onMute(anyUnmuted)}
-        disabled={count === 0}
-        aria-label={anyUnmuted ? t("chats.menu.mute") : t("chats.menu.unmute")}
-        title={anyUnmuted ? t("chats.menu.mute") : t("chats.menu.unmute")}
-        className={btn}
-      >
-        {anyUnmuted ? <BellOff className="h-5 w-5" /> : <Bell className="h-5 w-5" />}
-      </button>
-      <button
+        disabled={none}
+        label={anyUnmuted ? t("chats.menu.mute") : t("chats.menu.unmute")}
+        icon={anyUnmuted ? <BellOff className="h-5 w-5" /> : <Bell className="h-5 w-5" />}
+      />
+      <SelectionAction
         onClick={() => onArchive(anyInInbox)}
-        disabled={count === 0}
-        aria-label={anyInInbox ? t("chats.menu.archive") : t("chats.menu.unarchive")}
-        title={anyInInbox ? t("chats.menu.archive") : t("chats.menu.unarchive")}
-        className={btn}
-      >
-        {anyInInbox ? <Archive className="h-5 w-5" /> : <ArchiveRestore className="h-5 w-5" />}
-      </button>
-      <button onClick={onDelete} disabled={count === 0} aria-label={t("chat.delete")} title={t("chat.delete")} className={btn}>
-        <Trash2 className="h-5 w-5" style={{ color: "#dc2626" }} />
-      </button>
-    </div>
+        disabled={none}
+        label={anyInInbox ? t("chats.menu.archive") : t("chats.menu.unarchive")}
+        icon={anyInInbox ? <Archive className="h-5 w-5" /> : <ArchiveRestore className="h-5 w-5" />}
+      />
+      <SelectionAction
+        onClick={onDelete}
+        disabled={none}
+        label={t("chat.delete")}
+        icon={<Trash2 className="h-5 w-5" style={{ color: "#dc2626" }} />}
+      />
+    </SelectionBar>
   );
 }
 
@@ -2838,14 +2812,7 @@ function ContactRow({
               {contact.muted && <BellOff className="h-3 w-3 shrink-0" />}
               <span className="truncate">{contact.lastSnippet}</span>
             </span>
-            {contact.unreadCount > 0 && (
-              <span
-                className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 text-[0.6875rem] font-bold text-white"
-                style={{ background: contact.muted ? "var(--muted)" : "var(--accent)" }}
-              >
-                {contact.unreadCount}
-              </span>
-            )}
+            <UnreadBadge count={contact.unreadCount} muted={contact.muted} />
           </div>
         </div>
       </Link>
@@ -2963,14 +2930,7 @@ function GroupThreadRow({
             <span className="truncate text-[0.8125rem]" style={{ color: "var(--muted)" }} dir="auto">
               {group.snippet || roster || t("chats.participants", { count: group.participants.length + 1 })}
             </span>
-            {group.unreadCount > 0 && (
-              <span
-                className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 text-[0.6875rem] font-bold text-white"
-                style={{ background: group.muted ? "var(--muted)" : "var(--accent)" }}
-              >
-                {group.unreadCount}
-              </span>
-            )}
+            <UnreadBadge count={group.unreadCount} muted={group.muted} />
           </div>
         </div>
       </Link>

@@ -19,7 +19,10 @@ export const maxDuration = 60;
 const MAX_BODY = 100_000;
 const MAX_BODY_HTML = 1_000_000;
 const MAX_RECIPIENTS = 100;
-const MAX_TOTAL_ATTACHMENT_BYTES = 20 * 1024 * 1024; // 20MB
+// ~18MB of RAW attachment bytes: base64 inflates ~33% on the wire, so this keeps the
+// encoded message under the ~25MB most providers (Gmail) reject above — rejecting an
+// undeliverable set here with a clear error instead of letting the SMTP send bounce.
+const MAX_TOTAL_ATTACHMENT_BYTES = 18 * 1024 * 1024;
 
 /**
  * SPIKE (throwaway) — zero-state SEND (text replies; attachments fall back to the
@@ -32,7 +35,7 @@ const MAX_TOTAL_ATTACHMENT_BYTES = 20 * 1024 * 1024; // 20MB
 export const POST = withRoute(async (req: NextRequest) => {
   const account = requireAccount(await requireActiveAccount());
 
-  const body = (await req.json().catch(() => ({}))) as {
+  type SendBody = {
     threadId?: string;
     contactId?: string;
     body?: string;
@@ -49,6 +52,20 @@ export const POST = withRoute(async (req: NextRequest) => {
     attachments?: { filename: string; contentType: string; dataBase64: string }[];
     creds?: ClientCredsPayload;
   };
+  // Attachments arrive as raw multipart parts (smaller + streamed than base64-in-
+  // JSON, which bounced past ~11MB of files); the non-file fields ride in a `json`
+  // part. A plain JSON body (no attachments) still works for text-only sends.
+  const contentType = req.headers.get("content-type") ?? "";
+  let body: SendBody;
+  let uploadedFiles: File[] = [];
+  if (contentType.includes("multipart/form-data")) {
+    const form = await req.formData().catch(() => null);
+    if (!form) throw new AppError("VALIDATION", { message: "malformed upload" });
+    body = JSON.parse(String(form.get("json") ?? "{}")) as SendBody;
+    uploadedFiles = form.getAll("file").filter((f): f is File => f instanceof File);
+  } else {
+    body = (await req.json().catch(() => ({}))) as SendBody;
+  }
   if (!body.threadId || !body.contactId || !body.body || !body.thread) {
     throw new AppError("VALIDATION", { message: "threadId/contactId/body/thread required" });
   }
@@ -65,11 +82,22 @@ export const POST = withRoute(async (req: NextRequest) => {
   ) {
     throw new AppError("PAYLOAD_TOO_LARGE", { message: "ההודעה ארוכה מדי." });
   }
-  let totalAttachmentBytes = 0;
-  for (const a of body.attachments ?? []) {
-    // base64 decodes to ~3/4 of its length; estimate without allocating.
-    totalAttachmentBytes += Math.floor((a.dataBase64?.length ?? 0) * 0.75);
-  }
+  // Resolve attachments to {filename, contentType, content:Buffer} from the multipart
+  // parts (the path the client now uses) or, for back-compat, base64-in-JSON.
+  const outgoingAttachments = uploadedFiles.length
+    ? await Promise.all(
+        uploadedFiles.map(async (f) => ({
+          filename: f.name || "attachment",
+          contentType: f.type || "application/octet-stream",
+          content: Buffer.from(await f.arrayBuffer()),
+        })),
+      )
+    : (body.attachments ?? []).map((a) => ({
+        filename: a.filename,
+        contentType: a.contentType,
+        content: Buffer.from(a.dataBase64 ?? "", "base64"),
+      }));
+  const totalAttachmentBytes = outgoingAttachments.reduce((n, a) => n + a.content.length, 0);
   if (totalAttachmentBytes > MAX_TOTAL_ATTACHMENT_BYTES) {
     throw new AppError("PAYLOAD_TOO_LARGE", { message: "הקבצים המצורפים גדולים מדי." });
   }
@@ -98,11 +126,7 @@ export const POST = withRoute(async (req: NextRequest) => {
         toOverride: body.toOverride,
         includeHistory: body.includeHistory,
         fromAddress: body.fromAddress,
-        attachments: (body.attachments ?? []).map((a) => ({
-          filename: a.filename,
-          contentType: a.contentType,
-          content: Buffer.from(a.dataBase64, "base64"),
-        })),
+        attachments: outgoingAttachments,
       }),
     )) as unknown as Row;
 

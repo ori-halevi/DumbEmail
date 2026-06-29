@@ -12,7 +12,9 @@ import { contactMatchesQuery, displayNameFor } from "@/lib/utils";
 import { signatureToAppend, styledBodyHtml } from "@/lib/prefs/prefs";
 
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
-const MAX_ATTACH_BYTES = 20 * 1024 * 1024;
+// ~18MB raw, not 20MB: base64 inflates ~33% on the wire and providers reject a
+// whole message over ~25MB. Mirrors the send cap in ChatScreen (see the note there).
+const MAX_ATTACH_BYTES = 18 * 1024 * 1024;
 
 type Recipient = { address: string; name: string | null };
 
@@ -52,7 +54,7 @@ export function ShareScreen({ accountEmail }: { accountEmail: string }) {
       const accepted: File[] = [];
       let running = 0;
       for (const f of share.files) {
-        if (running + f.size > MAX_ATTACH_BYTES) break; // mirror the 20MB send cap
+        if (running + f.size > MAX_ATTACH_BYTES) break; // mirror the ~18MB send cap
         running += f.size;
         accepted.push(f);
       }

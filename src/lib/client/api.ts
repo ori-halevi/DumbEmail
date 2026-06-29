@@ -602,15 +602,9 @@ export const api = {
     fromAddress?: string;
     files?: File[];
   }): Promise<{ ok: true; message: MessageDTO }> => {
-    // Send via the relay (SMTP + append-to-Sent in RAM) and mirror the sent
-    // message into OPFS. Attachments are base64-encoded and ride along in JSON.
-    const attachments = await Promise.all(
-      (input.files ?? []).map(async (f) => ({
-        filename: f.name || "attachment",
-        contentType: f.type || "application/octet-stream",
-        dataBase64: await fileToBase64(f),
-      })),
-    );
+    // Send via the relay (SMTP + append-to-Sent in RAM) and mirror the sent message
+    // into OPFS. Files go up as raw multipart parts (see sendLocalFirst) — NOT
+    // base64-in-JSON, which inflated them ~33% and bounced as a 400 past ~11MB.
     const { sendLocalFirst } = await import("./local-first");
     const r = await sendLocalFirst({
       threadId: input.threadId,
@@ -622,7 +616,7 @@ export const api = {
       toOverride: input.toOverride,
       includeHistory: input.includeHistory,
       fromAddress: input.fromAddress,
-      attachments,
+      files: input.files ?? [],
     });
     if (r) return r;
     throw new Error("zero-state: send failed");

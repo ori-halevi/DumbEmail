@@ -109,7 +109,13 @@ import type { TFunction } from "@/lib/i18n";
 
 // Mirrors the server's outgoing-attachment cap (api/send) so oversize files are
 // rejected at pick time instead of after a full upload → 413.
-const MAX_ATTACH_BYTES = 20 * 1024 * 1024;
+// Email's real ceiling, not an arbitrary app cap: most providers reject a whole
+// message over ~25MB, and base64 encoding inflates attachments ~33% on the wire.
+// So the RAW bytes we accept must stay under ~25MB/1.37 ≈ 18MB — at 20MB the
+// encoded message hit ~27MB and bounced (Gmail >25MB), which read in the chat as a
+// failed send / "only the names went". 18MB raw → ~24.7MB encoded, just under.
+const MAX_ATTACH_BYTES = 18 * 1024 * 1024;
+const MAX_ATTACH_LABEL = "18MB";
 
 // Composer palette: text colors and (lighter) highlight colors.
 const TEXT_COLORS = ["#dc2626", "#ea580c", "#16a34a", "#2563eb", "#7c3aed", "#0d9488", "#111827"];
@@ -1538,7 +1544,7 @@ export function ChatScreen({
   function pickFiles(list: FileList | null) {
     const chosen = Array.from(list ?? []);
     if (!chosen.length) return;
-    // Enforce the server's 20MB cap up front, so a huge file isn't "attached",
+    // Enforce the server's ~18MB cap up front, so a huge file isn't "attached",
     // uploaded in full, and only then rejected with a 413 — wasting mobile data.
     let running = files.reduce((sum, f) => sum + f.size, 0);
     const accepted: File[] = [];
@@ -1552,7 +1558,7 @@ export function ChatScreen({
       accepted.push(f);
     }
     if (accepted.length) setFiles((prev) => [...prev, ...accepted]);
-    if (rejected) setError(t("chats.attachTooLarge", { max: "20MB" }));
+    if (rejected) setError(t("chats.attachTooLarge", { max: MAX_ATTACH_LABEL }));
   }
 
   // Autosave the composer to a per-thread server draft (debounced).
@@ -3491,6 +3497,11 @@ function AudioPlayer({ att }: { att: AttachmentDTO }) {
         created = f.url;
         setBlobUrl(f.url);
         setStatus("ready");
+        // Clear any earlier <audio> onError — notably the 404 from the dead server
+        // URL we briefly pointed at before this message's Sent UID was reconciled.
+        // Without this reset the play button stays stuck on the ⚠ even though the
+        // freshly-fetched blob is perfectly playable.
+        setPlayable(true);
       })
       .catch(() => {
         if (!cancelled) setStatus("error");

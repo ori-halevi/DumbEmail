@@ -21,7 +21,6 @@ import {
   ArchiveRestore,
   ListChecks,
   Check,
-  X,
 } from "lucide-react";
 import { api } from "@/lib/client/api";
 import type { ContactDTO, GroupThreadDTO, ThreadDTO } from "@/lib/api/dto";
@@ -32,6 +31,9 @@ import { ComposeSheet } from "@/components/ComposeSheet";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { RenameSheet } from "@/components/RenameSheet";
 import { BottomSheet, SheetRow } from "@/components/ui/BottomSheet";
+import { UnreadBadge } from "@/components/ui/UnreadBadge";
+import { SelectionBar, SelectionAction } from "@/components/ui/SelectionBar";
+import { useMultiSelect } from "@/components/util/useMultiSelect";
 import { useLongPress } from "@/components/util/useLongPress";
 import { useBackClose, useScreenBack } from "@/components/util/useBackClose";
 import { useScrollRestore } from "@/components/util/useScrollRestore";
@@ -73,8 +75,9 @@ export function ThreadsScreen({
 
   // Telegram-style multi-select over the topic list: long-press a topic to enter,
   // tap to add/remove, then act (delete) on the whole selection.
-  const [selectionMode, setSelectionMode] = useState(false);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const select = useMultiSelect();
+  const selectionMode = select.active;
+  const selectedIds = select.selected;
   // Pending destructive confirmations + a shared busy flag while a purge runs.
   const [confirmDeleteTopics, setConfirmDeleteTopics] = useState(false);
   const [confirmDeleteContact, setConfirmDeleteContact] = useState(false);
@@ -86,23 +89,9 @@ export function ThreadsScreen({
     !loading && threads.length > 0,
   );
 
-  const enterSelect = useCallback((id: string) => {
-    setSelectionMode(true);
-    setSelectedIds(new Set([id]));
-  }, []);
-  const toggleSelect = useCallback((id: string) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      if (next.size === 0) setSelectionMode(false);
-      return next;
-    });
-  }, []);
-  const exitSelect = useCallback(() => {
-    setSelectionMode(false);
-    setSelectedIds(new Set());
-  }, []);
+  const enterSelect = useCallback((id: string) => select.enter(id, true), [select.enter]);
+  const toggleSelect = useCallback((id: string) => select.toggle(id, true), [select.toggle]);
+  const exitSelect = select.exit;
 
   // The device Back button leaves selection mode before it would exit the screen,
   // mirroring the ✕ in the selection bar.
@@ -116,7 +105,7 @@ export function ThreadsScreen({
   // keep the snapshot in step, and report a partial failure honestly. If nothing
   // is left the contact may be gone, so fall back to the chat list.
   async function deleteSelectedTopics() {
-    const ids = [...selectedIds];
+    const ids = [...selectedIds.keys()];
     if (ids.length === 0) return;
     setBusy(true);
     const results = await Promise.allSettled(ids.map((id) => api.deleteThread(id)));
@@ -140,7 +129,7 @@ export function ThreadsScreen({
   // reads them all; otherwise it marks them unread (one reminder dot each). A topic
   // with no incoming message can't go unread, so the reload reconciles the badge.
   async function markSelectedTopics(read: boolean) {
-    const ids = [...selectedIds];
+    const ids = [...selectedIds.keys()];
     if (ids.length === 0) return;
     setThreads((prev) => {
       const next = prev.map((t) =>
@@ -381,8 +370,7 @@ export function ThreadsScreen({
               label={tr("threads.selectTopics")}
               onClick={() => {
                 setMenuOpen(false);
-                setSelectionMode(true);
-                setSelectedIds(new Set());
+                select.start();
               }}
             />
           )}
@@ -544,41 +532,22 @@ function TopicSelectionBar({
   onDelete: () => void;
 }) {
   const tr = useT();
+  const none = count === 0;
   return (
-    <div
-      className="flex items-center gap-1 px-2 py-2"
-      style={{ background: "var(--chat-header)", borderBottom: "1px solid var(--border)" }}
-    >
-      <button
-        onClick={onCancel}
-        aria-label={tr("chat.cancelSelection")}
-        title={tr("chat.cancelSelection")}
-        className="flex h-9 w-9 items-center justify-center rounded-full active:bg-black/10"
-      >
-        <X className="h-5 w-5" />
-      </button>
-      <span className="flex-1 ps-1 text-sm font-semibold tabular-nums">
-        {tr("chat.selectedCount", { count })}
-      </span>
-      <button
+    <SelectionBar count={count} onCancel={onCancel}>
+      <SelectionAction
         onClick={() => onMark(anyUnread)}
-        disabled={count === 0}
-        aria-label={anyUnread ? tr("chats.menu.markRead") : tr("chats.menu.markUnread")}
-        title={anyUnread ? tr("chats.menu.markRead") : tr("chats.menu.markUnread")}
-        className="flex h-9 w-9 items-center justify-center rounded-full active:bg-black/10 disabled:opacity-40"
-      >
-        {anyUnread ? <MailOpen className="h-5 w-5" /> : <Mail className="h-5 w-5" />}
-      </button>
-      <button
+        disabled={none}
+        label={anyUnread ? tr("chats.menu.markRead") : tr("chats.menu.markUnread")}
+        icon={anyUnread ? <MailOpen className="h-5 w-5" /> : <Mail className="h-5 w-5" />}
+      />
+      <SelectionAction
         onClick={onDelete}
-        disabled={count === 0}
-        aria-label={tr("chat.delete")}
-        title={tr("chat.delete")}
-        className="flex h-9 w-9 items-center justify-center rounded-full active:bg-black/10 disabled:opacity-40"
-      >
-        <Trash2 className="h-5 w-5" style={{ color: "#dc2626" }} />
-      </button>
-    </div>
+        disabled={none}
+        label={tr("chat.delete")}
+        icon={<Trash2 className="h-5 w-5" style={{ color: "#dc2626" }} />}
+      />
+    </SelectionBar>
   );
 }
 
@@ -662,14 +631,7 @@ function TopicRow({
                 {t.messageCount}
               </span>
             )}
-            {t.unreadCount > 0 && (
-              <span
-                className="flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-[0.6875rem] font-bold text-white"
-                style={{ background: "var(--accent)" }}
-              >
-                {t.unreadCount}
-              </span>
-            )}
+            <UnreadBadge count={t.unreadCount} />
           </span>
         </div>
       </div>
@@ -737,14 +699,7 @@ function GroupRow({ group: g, active = false }: { group: GroupThreadDTO; active?
               {`👥 ${g.participants.length + 1}`}
               {g.snippet ? ` · ${g.snippet}` : ""}
             </span>
-            {g.unreadCount > 0 && (
-              <span
-                className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 text-[0.6875rem] font-bold text-white"
-                style={{ background: "var(--accent)" }}
-              >
-                {g.unreadCount}
-              </span>
-            )}
+            <UnreadBadge count={g.unreadCount} />
           </div>
         </div>
       </Link>

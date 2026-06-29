@@ -15,7 +15,9 @@ export const maxDuration = 60;
 const MAX_BODY = 100_000;
 const MAX_BODY_HTML = 1_000_000;
 const MAX_RECIPIENTS = 100;
-const MAX_TOTAL_ATTACHMENT_BYTES = 20 * 1024 * 1024;
+// ~18MB raw: base64 inflates ~33% on the wire, keeping the encoded message under the
+// ~25MB providers reject above. Matches relay-send + the client cap.
+const MAX_TOTAL_ATTACHMENT_BYTES = 18 * 1024 * 1024;
 
 /**
  * SPIKE (throwaway) — zero-state COMPOSE (open a new conversation). Runs the

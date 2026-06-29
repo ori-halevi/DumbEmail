@@ -48,3 +48,32 @@ export async function relayPost<T = any>(
   }
   return data;
 }
+
+// Like relayPost, but for requests that carry file attachments. Sending the bytes
+// as multipart/form-data parts (raw binary) instead of base64-in-JSON is ~33%
+// smaller AND streamed, so a couple of real attachments don't blow the body-size
+// guard or the JSON parser — base64-in-JSON turned ~12MB of files into a ~16MB
+// request that bounced as a 400. The non-file fields ride along as one `json` part.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export async function relayPostForm<T = any>(
+  url: string,
+  fields: Record<string, unknown>,
+  files: File[],
+): Promise<T> {
+  const fd = new FormData();
+  // creds travel inside the json part (same as relayPost adds them to the body).
+  fd.append("json", JSON.stringify({ ...fields, creds: getCredsMap() }));
+  for (const f of files) fd.append("file", f, f.name);
+  let r: Response;
+  try {
+    // No explicit content-type: the browser sets multipart/form-data + boundary.
+    r = await fetch(url, { method: "POST", body: fd, signal: AbortSignal.timeout(RELAY_TIMEOUT_MS) });
+  } catch (e) {
+    reportOffline();
+    throw e;
+  }
+  reportOnline();
+  const data = (await r.json().catch(() => ({}))) as T & { error?: string };
+  if (!r.ok) throw ApiError.fromResponse(r, data);
+  return data;
+}

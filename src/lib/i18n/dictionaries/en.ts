@@ -316,7 +316,7 @@ export const en = {
   "chats.discardBody": "Your message hasn't been sent. Close anyway?",
   "chats.keepEditing": "Keep editing",
   "chats.discard": "Discard",
-  "chats.attachTooLarge": "Attachments exceed the {max} limit",
+  "chats.attachTooLarge": "Too large for one email ({max}). Try sending each file in its own message.",
 
   // ── saved messages (chat with yourself) ──
   "savedMessages.title": "Saved Messages",

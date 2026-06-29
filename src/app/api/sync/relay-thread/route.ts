@@ -8,7 +8,7 @@ import {
   getThreadMessages,
   getInlineAttachmentsForThread,
 } from "@/lib/db/queries";
-import { openThread } from "@/lib/imap/sync";
+import { openThread, reconcileSentUids } from "@/lib/imap/sync";
 import { contactDTO, messageDTO, threadDTO } from "@/lib/api/serialize";
 import { hydrateAccountRow, insertRow, type Row } from "@/lib/imap/relay-hydrate";
 import { relayAccount, type ClientCredsPayload } from "@/lib/imap/relay-creds";
@@ -81,6 +81,11 @@ export async function POST(req: NextRequest) {
       const r = await runWithDb(mem, () => openThread(acct, threadId, { markRead: !!markRead }));
       bodiesError = r.bodiesError;
     }
+
+    // Adopt the real Sent-folder UID for any still-uid-0 sent message — runs on EVERY
+    // open (not just body fetches), else a re-opened sent message (body already local,
+    // already read) never reconciles and its attachments/inline images 404 forever.
+    await runWithDb(mem, () => reconcileSentUids(acct, threadId));
 
     // Read back + serialize with the real server serializer (inside the scope so
     // the queries hit the :memory: DB).

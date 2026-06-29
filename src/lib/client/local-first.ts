@@ -43,7 +43,7 @@ import {
   type SearchRowLocal,
 } from "./db/reads";
 import { runClientSync } from "./sync";
-import { relayPost } from "./relay";
+import { relayPost, relayPostForm } from "./relay";
 import { fetchAttachmentBlob } from "./attachments";
 
 function cleanAlias(name: unknown): string | null {
@@ -630,8 +630,8 @@ export async function composeLocalFirst(input: {
 }
 
 /** Send a text reply via the relay (SMTP + append-to-Sent on the server, in RAM),
- *  then persist the new message + refreshed thread into OPFS. Null → fall back to
- *  the server route (also used for attachments, which this path doesn't handle). */
+ *  then persist the new message + refreshed thread into OPFS. Attachments ride up as
+ *  raw multipart parts (not base64-in-JSON). Null → fall back to the server route. */
 export async function sendLocalFirst(input: {
   threadId: string;
   contactId: string;
@@ -642,7 +642,7 @@ export async function sendLocalFirst(input: {
   toOverride?: { address: string; name: string | null }[];
   includeHistory?: boolean;
   fromAddress?: string;
-  attachments?: { filename: string; contentType: string; dataBase64: string }[];
+  files?: File[];
 }): Promise<{ ok: true; message: MessageDTO } | null> {
   const accountId = await currentAccountId();
   if (!accountId) return null;
@@ -654,7 +654,13 @@ export async function sendLocalFirst(input: {
   // so the relay can auto-Bcc persistent silent members on this send.
   const threadState = await getThreadStateLocal(accountId, input.threadId);
 
-  const resp = await relayPost("/api/sync/relay-send",{ ...input, contact: contact ?? null, thread, threadState: threadState ?? null, messages });
+  // The non-file fields (body, recipients, thread context) — files go as parts.
+  const { files, ...rest } = input;
+  const fields = { ...rest, contact: contact ?? null, thread, threadState: threadState ?? null, messages };
+  const resp =
+    files && files.length
+      ? await relayPostForm("/api/sync/relay-send", fields, files)
+      : await relayPost("/api/sync/relay-send", fields);
   if (!resp?.ok) return null;
   // The mail is ALREADY delivered by the time the relay answers ok. So the local
   // persist must never throw the send into "failed" — that would make the user

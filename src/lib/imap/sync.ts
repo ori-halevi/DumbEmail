@@ -1744,3 +1744,46 @@ export async function openThread(
 
   return { bodiesFetched, bodiesError };
 }
+
+/**
+ * Adopt the real Sent-folder UID for any locally-mirrored sent message in this thread
+ * still at imap_uid 0. Without it, zero-state can't fetch that message's attachments
+ * or inline (cid:) images — both need (mailbox, uid) — so download/audio chips and
+ * embedded images 404. Gmail auto-files Sent (we never APPEND → no APPENDUID to
+ * capture) but preserves our Message-ID, so a HEADER search of Sent/All-Mail finds it.
+ *
+ * Runs on EVERY thread open (NOT folded into openThread, which only runs when bodies
+ * are missing / a read is committed — a re-opened sent message has neither, so the
+ * reconcile would never fire). Best-effort + self-healing: a miss (Gmail hasn't filed
+ * it yet, or a provider that rewrote the Message-ID) leaves uid 0 and the next open
+ * retries. Once adopted, the message is no longer pending, so the search stops.
+ */
+export async function reconcileSentUids(account: AccountRow, threadId: string): Promise<void> {
+  const pendingSent = getPendingSentMessages(account.id, threadId).filter((m) => m.message_id);
+  console.error(`[sent-reconcile] thread=${threadId} pending=${pendingSent.length}`);
+  if (pendingSent.length === 0) return;
+  try {
+    await withAccountLock(account.id, async () => {
+      await withPooledClient(account, async (client) => {
+        const found = await locateServerCopies(
+          client,
+          account,
+          pendingSent.map((m) => m.message_id),
+        );
+        console.error(`[sent-reconcile] located=${found.size}/${pendingSent.length}`);
+        for (const m of pendingSent) {
+          const mid = m.message_id;
+          const hit = mid ? found.get(mid) : undefined;
+          console.error(
+            `[sent-reconcile] ${m.id} mid=${mid} -> ${hit ? `${hit.mailbox}#${hit.uid}` : "MISS"}`,
+          );
+          if (mid && hit) {
+            adoptServerIdentity(m.id, mid, hit.mailbox, hit.uid, m.has_attachments === 1);
+          }
+        }
+      });
+    });
+  } catch (e) {
+    console.error(`[sent-reconcile] error:`, e instanceof Error ? e.message : e);
+  }
+}
