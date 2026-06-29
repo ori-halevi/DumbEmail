@@ -1745,6 +1745,11 @@ export async function openThread(
   return { bodiesFetched, bodiesError };
 }
 
+// How long the Sent-UID reconcile may hold the per-account lock before it gives up.
+// Deliberately short: it's a best-effort, retry-next-open enrichment, so freeing the
+// lock fast for the user's real sync/open matters far more than completing it now.
+const RECONCILE_TIMEOUT_MS = 25_000;
+
 /**
  * Adopt the real Sent-folder UID for any locally-mirrored sent message in this thread
  * still at imap_uid 0. Without it, zero-state can't fetch that message's attachments
@@ -1771,7 +1776,14 @@ export async function reconcileSentUids(account: AccountRow, threadId: string): 
   if (pendingSent.length === 0) return;
   try {
     await withAccountLock(account.id, async () => {
-      await withPooledClient(account, async (client) => {
+      // This best-effort reconcile runs on EVERY thread open and holds the per-account
+      // lock while it SEARCHes Gmail — and that SEARCH can be slow or wedge entirely.
+      // Bound the LOCKED section tightly (well under the lock's own 150s backstop) so a
+      // sluggish search can't make the user's actual sync/open queue behind it: on
+      // timeout we reject, release the lock immediately, and (via the outer catch) just
+      // leave uid 0 to retry on the next open. The abandoned search keeps its own pooled
+      // connection, cleaned up by withPooledClient when it finally settles.
+      const work = withPooledClient(account, async (client) => {
         const found = await locateServerCopies(
           client,
           account,
@@ -1785,8 +1797,22 @@ export async function reconcileSentUids(account: AccountRow, threadId: string): 
           }
         }
       });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const guard = new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("reconcileSentUids timed out")),
+          RECONCILE_TIMEOUT_MS,
+        );
+        timer.unref?.();
+      });
+      try {
+        await Promise.race([work, guard]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
     });
   } catch {
-    // Search-hostile server / transient IMAP error — leave uid 0, retry next open.
+    // Search-hostile server / transient IMAP error / our own time-bound — leave uid 0,
+    // retry next open. Never let a Sent-UID reconcile failure surface to the user.
   }
 }
