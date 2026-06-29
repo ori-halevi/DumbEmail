@@ -366,6 +366,13 @@ export function ChatScreen({
   // Whether the thread is parked at its foot — kept live by the scroll handler so
   // the keyboard callback can consult the state from *before* the keyboard opened.
   const atBottomRef = useRef(true);
+  // Last seen scrollTop, used to tell a *user* scroll-up apart from a layout
+  // growth. When a bubble grows (skeleton→body, image decode, a fresh send) the
+  // column gets taller while scrollTop stays put — that reads as "far from foot"
+  // by geometry alone and would wrongly unstick us, so the foot-pin observer
+  // below stands down and the latest message is left buried. We only release the
+  // pin when scrollTop actually *decreases* (a genuine drag toward history).
+  const lastScrollTopRef = useRef(0);
   // Live "is the soft keyboard actually up?" flag, kept by the viewport hook
   // below. The DOM can't be trusted for this on mobile: dismissing the keyboard
   // (back gesture / swipe-down) leaves the composer as document.activeElement,
@@ -2275,7 +2282,18 @@ export function ChatScreen({
       <div
         ref={scrollRef}
         onScroll={() => {
-          atBottomRef.current = isNearBottom();
+          const el = scrollRef.current;
+          if (!el) return;
+          const st = el.scrollTop;
+          // Only a genuine upward drag (scrollTop shrinks) releases the foot-pin;
+          // returning near the foot re-arms it. A pure content growth leaves
+          // scrollTop unchanged, so the flag — and the pin — survive it.
+          if (st < lastScrollTopRef.current - 4) {
+            atBottomRef.current = false;
+          } else if (isNearBottom()) {
+            atBottomRef.current = true;
+          }
+          lastScrollTopRef.current = st;
         }}
         className="scroll-area flex flex-1 flex-col overflow-y-auto px-3 py-3"
         // Reserve room for the floating composer so the last bubble settles just
@@ -3679,7 +3697,17 @@ function AttachmentChip({ att, messageId }: { att: AttachmentDTO; messageId: str
 // download chip: the just-uploaded local cache (instant), else a lazy relay fetch
 // from IMAP (received / old). Shows a skeleton while loading, opens full-screen on
 // tap, and falls back to the plain download chip if the bytes can't be had.
-function ImagePreview({ att, messageId }: { att: AttachmentDTO; messageId: string }) {
+function ImagePreview({
+  att,
+  messageId,
+  compact = false,
+}: {
+  att: AttachmentDTO;
+  messageId: string;
+  // In a multi-image grid: a fixed square cell (object-cover) instead of the full
+  // bounded thumbnail. The lightbox still shows the whole image.
+  compact?: boolean;
+}) {
   const cached = getSentAttachment(messageId, att.index);
   const lazy = !cached && att.imapUid != null && !!att.mailbox;
   const [blobUrl, setBlobUrl] = useState<string | null>(cached);
@@ -3719,7 +3747,7 @@ function ImagePreview({ att, messageId }: { att: AttachmentDTO; messageId: strin
   if (status === "loading" || !blobUrl) {
     return (
       <div
-        className="flex h-40 w-40 animate-pulse items-center justify-center rounded-lg"
+        className={`flex animate-pulse items-center justify-center rounded-lg ${compact ? "h-28 w-28" : "h-40 w-40"}`}
         style={{
           background:
             "linear-gradient(110deg, rgba(0,0,0,0.05) 30%, rgba(0,0,0,0.10) 50%, rgba(0,0,0,0.05) 70%)",
@@ -3742,8 +3770,8 @@ function ImagePreview({ att, messageId }: { att: AttachmentDTO; messageId: strin
         <img
           src={blobUrl}
           alt={att.filename || "image"}
-          className="object-contain"
-          style={{ maxWidth: "16rem", maxHeight: "18rem" }}
+          className={compact ? "h-28 w-28 object-cover" : "object-contain"}
+          style={compact ? undefined : { maxWidth: "16rem", maxHeight: "18rem" }}
           loading="lazy"
         />
       </button>
@@ -3769,7 +3797,9 @@ function Lightbox({
 }) {
   const [shown, setShown] = useState(false);
   const [dragY, setDragY] = useState(0);
+  const [zoom, setZoom] = useState(false);
   const startY = useRef<number | null>(null);
+  const lastTap = useRef(0);
 
   // Mount → next frame → animate in (so the transition has a "from" state to run from).
   useEffect(() => {
@@ -3783,17 +3813,30 @@ function Lightbox({
     window.setTimeout(onClose, 180); // let the fade-out play
   };
 
-  const dragging = startY.current != null;
+  const dragging = startY.current != null && dragY > 0;
   const onTouchStart = (e: React.TouchEvent) => {
     startY.current = e.touches[0].clientY;
   };
   const onTouchMove = (e: React.TouchEvent) => {
-    if (startY.current == null) return;
+    if (startY.current == null || zoom) return; // no swipe-dismiss while zoomed in
     setDragY(Math.max(0, e.touches[0].clientY - startY.current));
   };
-  const onTouchEnd = () => {
-    if (dragY > 110) close();
-    else setDragY(0);
+  const onTouchEnd = (e: React.TouchEvent) => {
+    if (!zoom && dragY > 110) {
+      close();
+      startY.current = null;
+      return;
+    }
+    // A tap (no real drag): a quick second tap toggles zoom (double-tap to zoom).
+    if (dragY < 10) {
+      if (e.timeStamp - lastTap.current < 300) {
+        setZoom((z) => !z);
+        lastTap.current = 0;
+      } else {
+        lastTap.current = e.timeStamp;
+      }
+    }
+    setDragY(0);
     startY.current = null;
   };
 
@@ -3815,13 +3858,17 @@ function Lightbox({
       <img
         src={src}
         alt={filename || "image"}
-        className="max-h-full max-w-full object-contain"
+        className={`max-h-full max-w-full object-contain ${zoom ? "cursor-zoom-out" : "cursor-zoom-in"}`}
         style={{
-          transform: `translateY(${dragY}px) scale(${shown ? 1 : 0.92})`,
+          transform: `translateY(${dragY}px) scale(${shown ? (zoom ? 2 : 1) : 0.92})`,
           opacity: shown ? 1 : 0,
-          transition: dragging ? "none" : "transform 180ms ease, opacity 180ms ease",
+          transition: dragging ? "none" : "transform 200ms ease, opacity 180ms ease",
         }}
         onClick={(e) => e.stopPropagation()}
+        onDoubleClick={(e) => {
+          e.stopPropagation();
+          setZoom((z) => !z);
+        }}
         onTouchStart={onTouchStart}
         onTouchMove={onTouchMove}
         onTouchEnd={onTouchEnd}
@@ -5095,18 +5142,41 @@ function Bubble({
 
         {linkUrl && <LinkPreview url={linkUrl} />}
 
-        {message.attachments.length > 0 && (
-          <div className="mt-1 flex flex-col gap-1">
-            {message.attachments.map((a) => {
-              const ct = a.contentType.toLowerCase();
-              if (ct.startsWith("audio/"))
-                return <AudioPlayer key={a.index} att={a} messageId={message.id} />;
-              if (ct.startsWith("image/"))
-                return <ImagePreview key={a.index} att={a} messageId={message.id} />;
-              return <AttachmentChip key={a.index} att={a} messageId={message.id} />;
-            })}
-          </div>
-        )}
+        {message.attachments.length > 0 &&
+          (() => {
+            const images = message.attachments.filter((a) =>
+              a.contentType.toLowerCase().startsWith("image/"),
+            );
+            const rest = message.attachments.filter(
+              (a) => !a.contentType.toLowerCase().startsWith("image/"),
+            );
+            // 2+ images cluster into a compact grid (WhatsApp-style); a lone image
+            // keeps its full bounded preview.
+            const grid = images.length > 1;
+            return (
+              <div className="mt-1 flex flex-col gap-1">
+                {images.length > 0 && (
+                  <div className={grid ? "flex flex-wrap gap-1" : ""}>
+                    {images.map((a) => (
+                      <ImagePreview
+                        key={a.index}
+                        att={a}
+                        messageId={message.id}
+                        compact={grid}
+                      />
+                    ))}
+                  </div>
+                )}
+                {rest.map((a) =>
+                  a.contentType.toLowerCase().startsWith("audio/") ? (
+                    <AudioPlayer key={a.index} att={a} messageId={message.id} />
+                  ) : (
+                    <AttachmentChip key={a.index} att={a} messageId={message.id} />
+                  ),
+                )}
+              </div>
+            );
+          })()}
 
         {reactions && reactions.length > 0 && (
           <div className="mt-1 flex flex-wrap gap-1">
