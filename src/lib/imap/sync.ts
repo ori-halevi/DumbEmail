@@ -1759,7 +1759,15 @@ export async function openThread(
  * retries. Once adopted, the message is no longer pending, so the search stops.
  */
 export async function reconcileSentUids(account: AccountRow, threadId: string): Promise<void> {
-  const pendingSent = getPendingSentMessages(account.id, threadId).filter((m) => m.message_id);
+  // Only chase RECENT sends. A message that's still uid 0 after a week won't ever
+  // reconcile (a provider that rewrote its Message-ID), so searching it on every
+  // open is pure connection churn — bound it. Gmail files within seconds, so this
+  // never costs a real reconcile.
+  const RECENT_MS = 7 * 24 * 60 * 60 * 1000;
+  const cutoff = Date.now() - RECENT_MS;
+  const pendingSent = getPendingSentMessages(account.id, threadId).filter(
+    (m) => m.message_id && m.date > cutoff,
+  );
   if (pendingSent.length === 0) return;
   try {
     await withAccountLock(account.id, async () => {

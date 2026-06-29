@@ -293,14 +293,16 @@ export const api = {
     return { ok: true as const, newCount: r.newCount, done: r.done };
   },
 
+  // Background list loads — a failure shows nothing rather than a toast (they're
+  // fired from effects with their own .catch and reload on the next open).
   contacts: async (q?: string) => {
     const { contactsLocalFirst } = await import("./local-first");
-    return { contacts: (await contactsLocalFirst(q)) ?? [] };
+    return { contacts: (await suppressErrorToasts(() => contactsLocalFirst(q))) ?? [] };
   },
 
   groups: async () => {
     const { groupsLocalFirst } = await import("./local-first");
-    return { groups: (await groupsLocalFirst()) ?? [] };
+    return { groups: (await suppressErrorToasts(() => groupsLocalFirst())) ?? [] };
   },
 
   // Open a new conversation (1 recipient → 1:1, 2+ → group). Returns the new
@@ -343,7 +345,7 @@ export const api = {
   // from the local OPFS store (own address + any From seen on sent mail).
   identities: async () => {
     const { identitiesLocalFirst } = await import("./local-first");
-    return { addresses: (await identitiesLocalFirst()) ?? [] };
+    return { addresses: (await suppressErrorToasts(() => identitiesLocalFirst())) ?? [] };
   },
 
   searchMessages: async (q: string) => {
@@ -398,7 +400,7 @@ export const api = {
 
   threads: async (contactId: string) => {
     const { threadsLocalFirst } = await import("./local-first");
-    const local = await threadsLocalFirst(contactId);
+    const local = await suppressErrorToasts(() => threadsLocalFirst(contactId));
     if (local) return local;
     throw new Error("zero-state: contact not found in local store");
   },

@@ -648,6 +648,8 @@ export const he: Messages = {
   "chat.copiedMany": "{count} הודעות הועתקו",
   "chat.copyFailed": "ההעתקה נכשלה",
   "chat.deletePartialFailed": "חלק מההודעות לא נמחקו",
+  "chat.deletedOne": "ההודעה נמחקה",
+  "chat.deletedN": "{count} הודעות נמחקו",
   "chat.reactionFailed": "התגובה לא נשלחה",
   "chat.saveFailed": "השמירה נכשלה — נסה שוב",
   "chat.emptyThread": "אין כאן הודעות עדיין",

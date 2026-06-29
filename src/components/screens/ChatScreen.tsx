@@ -44,6 +44,8 @@ import {
   Search,
   ChevronUp,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   SmilePlus,
   Underline,
   Strikethrough,
@@ -66,6 +68,8 @@ import {
 import { api } from "@/lib/client/api";
 import { fetchAttachmentBlob } from "@/lib/client/attachments";
 import { getSentAttachment } from "@/lib/client/sent-attachments";
+import { haptic } from "@/lib/client/haptics";
+import { toastSuccess } from "@/lib/client/toast";
 import {
   setPendingForward,
   takePendingForwardFor,
@@ -318,6 +322,7 @@ export function ChatScreen({
   const [addSilentOpen, setAddSilentOpen] = useState(false);
   const [manageSilentOpen, setManageSilentOpen] = useState(false);
   const enterSelect = useCallback((id: string) => {
+    haptic(15); // a firm tap as long-press selection engages
     setSelectionMode(true);
     setSelectedIds(new Set([id]));
   }, []);
@@ -1026,6 +1031,7 @@ export function ChatScreen({
     const key = `${m.messageId}:${emoji}`;
     if (reactingRef.current.has(key)) return;
     reactingRef.current.add(key);
+    haptic(); // a little tap as the reaction lands
     const tid = threadId;
     // Show the reaction immediately (optimistic) — it clusters onto its parent as
     // a reaction chip — and pull it back cleanly if the send fails, mirroring how
@@ -1113,6 +1119,9 @@ export function ChatScreen({
       // note) so a partial-delete failure stays visible until acknowledged.
       setError(t("chat.deletePartialFailed"));
       void refresh(false);
+    } else {
+      haptic(15);
+      toastSuccess(ids.length > 1 ? t("chat.deletedN", { count: ids.length }) : t("chat.deletedOne"));
     }
   }
 
@@ -3693,33 +3702,32 @@ function AttachmentChip({ att, messageId }: { att: AttachmentDTO; messageId: str
   );
 }
 
-// An inline image preview. Bytes come from the same places as the audio player /
-// download chip: the just-uploaded local cache (instant), else a lazy relay fetch
-// from IMAP (received / old). Shows a skeleton while loading, opens full-screen on
-// tap, and falls back to the plain download chip if the bytes can't be had.
-function ImagePreview({
-  att,
-  messageId,
-  compact = false,
-}: {
-  att: AttachmentDTO;
-  messageId: string;
-  // In a multi-image grid: a fixed square cell (object-cover) instead of the full
-  // bounded thumbnail. The lightbox still shows the whole image.
-  compact?: boolean;
-}) {
+// Fetch an image attachment's bytes as an object URL — from the just-sent local
+// cache (instant) or a lazy relay fetch from IMAP (received / old). Shared by the
+// inline thumbnail and the full-screen viewer.
+function useAttachmentImage(
+  att: AttachmentDTO,
+  messageId: string,
+): { url: string | null; status: "loading" | "ready" | "error" } {
   const cached = getSentAttachment(messageId, att.index);
   const lazy = !cached && att.imapUid != null && !!att.mailbox;
-  const [blobUrl, setBlobUrl] = useState<string | null>(cached);
+  const [url, setUrl] = useState<string | null>(cached);
   const [status, setStatus] = useState<"loading" | "ready" | "error">(
     cached ? "ready" : lazy ? "loading" : "error",
   );
-  const [open, setOpen] = useState(false);
-
   useEffect(() => {
-    if (!lazy) return;
+    if (cached) {
+      setUrl(cached);
+      setStatus("ready");
+      return;
+    }
+    if (!lazy) {
+      setStatus("error");
+      return;
+    }
     let cancelled = false;
     let created: string | null = null;
+    setUrl(null);
     setStatus("loading");
     fetchAttachmentBlob(att.mailbox!, att.imapUid!, att.index)
       .then((f) => {
@@ -3729,7 +3737,7 @@ function ImagePreview({
           return;
         }
         created = f.url;
-        setBlobUrl(f.url);
+        setUrl(f.url);
         setStatus("ready");
       })
       .catch(() => {
@@ -3739,10 +3747,34 @@ function ImagePreview({
       cancelled = true;
       if (created) URL.revokeObjectURL(created);
     };
-  }, [lazy, att.mailbox, att.imapUid, att.index]);
+  }, [cached, lazy, att.mailbox, att.imapUid, att.index]);
+  return { url, status };
+}
 
-  // Can't fetch the bytes (no coordinates / fetch failed) → the honest download chip.
-  if (status === "error") return <AttachmentChip att={att} messageId={messageId} />;
+// An inline image preview: a skeleton while loading, opens the full-screen viewer on
+// tap, falls back to the plain download chip if the bytes can't be had.
+function ImagePreview({
+  att,
+  messageId,
+  compact = false,
+  siblings,
+}: {
+  att: AttachmentDTO;
+  messageId: string;
+  // In a multi-image grid: a fixed square cell (object-cover) instead of the full
+  // bounded thumbnail.
+  compact?: boolean;
+  // The other images in the same message — so the viewer can swipe between them.
+  siblings?: AttachmentDTO[];
+}) {
+  const { url: blobUrl, status } = useAttachmentImage(att, messageId);
+  const [open, setOpen] = useState(false);
+  const [decoded, setDecoded] = useState(false); // <img> painted → fade it in
+  const [imgError, setImgError] = useState(false); // bytes fetched but can't decode
+
+  // Can't fetch the bytes (no coordinates / fetch failed) OR the bytes won't decode
+  // as an image → the honest download chip instead of an invisible/broken element.
+  if (status === "error" || imgError) return <AttachmentChip att={att} messageId={messageId} />;
 
   if (status === "loading" || !blobUrl) {
     return (
@@ -3758,12 +3790,15 @@ function ImagePreview({
     );
   }
 
+  const group = siblings && siblings.length > 1 ? siblings : [att];
+  const startIndex = Math.max(0, group.indexOf(att));
   return (
     <>
       <button
         type="button"
         onClick={() => setOpen(true)}
         className="block overflow-hidden rounded-lg transition-transform active:scale-[0.98]"
+        style={{ background: "rgba(0,0,0,0.06)" }}
         aria-label={att.filename || "image"}
       >
         {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -3771,37 +3806,53 @@ function ImagePreview({
           src={blobUrl}
           alt={att.filename || "image"}
           className={compact ? "h-28 w-28 object-cover" : "object-contain"}
-          style={compact ? undefined : { maxWidth: "16rem", maxHeight: "18rem" }}
+          style={{
+            ...(compact ? {} : { maxWidth: "16rem", maxHeight: "18rem" }),
+            opacity: decoded ? 1 : 0,
+            transition: "opacity 250ms ease",
+          }}
           loading="lazy"
+          onLoad={() => setDecoded(true)}
+          onError={() => setImgError(true)}
         />
       </button>
 
       {open && (
-        <Lightbox src={blobUrl} filename={att.filename} onClose={() => setOpen(false)} />
+        <Lightbox
+          images={group}
+          messageId={messageId}
+          startIndex={startIndex}
+          onClose={() => setOpen(false)}
+        />
       )}
     </>
   );
 }
 
-// Full-screen image viewer. Fades + scales in on open; on mobile, drag it down to
-// dismiss (the backdrop fades with the drag, WhatsApp/Telegram-style). Portaled to
-// the body so it sits above every panel.
+// Full-screen image viewer / gallery. Fades + scales in; drag down to dismiss; swipe
+// (or arrows) to move between a message's images; double-tap to zoom. Portaled to the
+// body so it sits above every panel.
 function Lightbox({
-  src,
-  filename,
+  images,
+  messageId,
+  startIndex,
   onClose,
 }: {
-  src: string;
-  filename: string | null;
+  images: AttachmentDTO[];
+  messageId: string;
+  startIndex: number;
   onClose: () => void;
 }) {
+  const [index, setIndex] = useState(startIndex);
   const [shown, setShown] = useState(false);
   const [dragY, setDragY] = useState(0);
   const [zoom, setZoom] = useState(false);
-  const startY = useRef<number | null>(null);
+  const start = useRef<{ x: number; y: number } | null>(null);
   const lastTap = useRef(0);
+  const att = images[index];
+  const { url, status } = useAttachmentImage(att, messageId);
+  const multi = images.length > 1;
 
-  // Mount → next frame → animate in (so the transition has a "from" state to run from).
   useEffect(() => {
     const id = requestAnimationFrame(() => setShown(true));
     return () => cancelAnimationFrame(id);
@@ -3812,22 +3863,40 @@ function Lightbox({
     setShown(false);
     window.setTimeout(onClose, 180); // let the fade-out play
   };
+  const go = (delta: number) => {
+    setZoom(false);
+    setDragY(0);
+    setIndex((i) => (i + delta + images.length) % images.length);
+  };
 
-  const dragging = startY.current != null && dragY > 0;
+  const dragging = start.current != null && dragY > 0;
   const onTouchStart = (e: React.TouchEvent) => {
-    startY.current = e.touches[0].clientY;
+    start.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
   };
   const onTouchMove = (e: React.TouchEvent) => {
-    if (startY.current == null || zoom) return; // no swipe-dismiss while zoomed in
-    setDragY(Math.max(0, e.touches[0].clientY - startY.current));
+    if (start.current == null || zoom) return;
+    const dy = e.touches[0].clientY - start.current.y;
+    const dx = e.touches[0].clientX - start.current.x;
+    // Vertical drag dismisses; a horizontal swipe is handled on release (navigate).
+    if (Math.abs(dy) > Math.abs(dx)) setDragY(Math.max(0, dy));
   };
   const onTouchEnd = (e: React.TouchEvent) => {
-    if (!zoom && dragY > 110) {
-      close();
-      startY.current = null;
-      return;
+    const s = start.current;
+    start.current = null;
+    if (s && !zoom) {
+      const dx = e.changedTouches[0].clientX - s.x;
+      const dy = e.changedTouches[0].clientY - s.y;
+      if (multi && Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy)) {
+        // Swipe horizontally to the next/prev image (RTL-agnostic: left = forward).
+        go(dx < 0 ? 1 : -1);
+        return;
+      }
+      if (dragY > 110) {
+        close();
+        return;
+      }
     }
-    // A tap (no real drag): a quick second tap toggles zoom (double-tap to zoom).
+    // A tap (no real drag): a quick second tap toggles zoom (double-tap).
     if (dragY < 10) {
       if (e.timeStamp - lastTap.current < 300) {
         setZoom((z) => !z);
@@ -3837,12 +3906,13 @@ function Lightbox({
       }
     }
     setDragY(0);
-    startY.current = null;
   };
 
   if (typeof document === "undefined") return null;
   // Backdrop dims less as you drag the image away; chrome (buttons) hides while dragging.
   const backdrop = shown ? Math.max(0.88 - dragY / 600, 0.2) : 0;
+  const arrowCls =
+    "absolute top-1/2 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full text-white";
   return createPortal(
     <div
       className="fixed inset-0 z-[70] flex items-center justify-center p-4"
@@ -3854,25 +3924,31 @@ function Lightbox({
       role="dialog"
       aria-modal="true"
     >
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img
-        src={src}
-        alt={filename || "image"}
-        className={`max-h-full max-w-full object-contain ${zoom ? "cursor-zoom-out" : "cursor-zoom-in"}`}
-        style={{
-          transform: `translateY(${dragY}px) scale(${shown ? (zoom ? 2 : 1) : 0.92})`,
-          opacity: shown ? 1 : 0,
-          transition: dragging ? "none" : "transform 200ms ease, opacity 180ms ease",
-        }}
-        onClick={(e) => e.stopPropagation()}
-        onDoubleClick={(e) => {
-          e.stopPropagation();
-          setZoom((z) => !z);
-        }}
-        onTouchStart={onTouchStart}
-        onTouchMove={onTouchMove}
-        onTouchEnd={onTouchEnd}
-      />
+      {status === "error" || !url ? (
+        <Loader2 className="h-7 w-7 animate-spin" style={{ color: "rgba(255,255,255,0.7)" }} />
+      ) : (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          key={index}
+          src={url}
+          alt={att.filename || "image"}
+          className={`max-h-full max-w-full object-contain ${zoom ? "cursor-zoom-out" : "cursor-zoom-in"}`}
+          style={{
+            transform: `translateY(${dragY}px) scale(${shown ? (zoom ? 2 : 1) : 0.92})`,
+            opacity: shown ? 1 : 0,
+            transition: dragging ? "none" : "transform 200ms ease, opacity 180ms ease",
+          }}
+          onClick={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => {
+            e.stopPropagation();
+            setZoom((z) => !z);
+          }}
+          onTouchStart={onTouchStart}
+          onTouchMove={onTouchMove}
+          onTouchEnd={onTouchEnd}
+        />
+      )}
+
       <div
         className="absolute inset-x-0 top-0 flex items-center justify-between p-4"
         style={{ opacity: shown && !dragging ? 1 : 0, transition: "opacity 180ms ease" }}
@@ -3889,17 +3965,55 @@ function Lightbox({
         >
           <X className="h-5 w-5" />
         </button>
-        <a
-          href={src}
-          download={filename ?? "image"}
-          onClick={(e) => e.stopPropagation()}
-          className="flex h-10 w-10 items-center justify-center rounded-full text-white"
-          style={{ background: "rgba(0,0,0,0.5)" }}
-          aria-label="Download"
-        >
-          <Download className="h-5 w-5" />
-        </a>
+        {multi && (
+          <span className="text-[0.8125rem] font-medium" style={{ color: "rgba(255,255,255,0.9)" }}>
+            {index + 1} / {images.length}
+          </span>
+        )}
+        {url ? (
+          <a
+            href={url}
+            download={att.filename ?? "image"}
+            onClick={(e) => e.stopPropagation()}
+            className="flex h-10 w-10 items-center justify-center rounded-full text-white"
+            style={{ background: "rgba(0,0,0,0.5)" }}
+            aria-label="Download"
+          >
+            <Download className="h-5 w-5" />
+          </a>
+        ) : (
+          <span className="h-10 w-10" />
+        )}
       </div>
+
+      {multi && !zoom && (
+        <div style={{ opacity: shown && !dragging ? 1 : 0, transition: "opacity 180ms ease" }}>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              go(-1);
+            }}
+            className={`${arrowCls} start-2`}
+            style={{ background: "rgba(0,0,0,0.5)" }}
+            aria-label="הקודם"
+          >
+            <ChevronLeft className="h-5 w-5" />
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              go(1);
+            }}
+            className={`${arrowCls} end-2`}
+            style={{ background: "rgba(0,0,0,0.5)" }}
+            aria-label="הבא"
+          >
+            <ChevronRight className="h-5 w-5" />
+          </button>
+        </div>
+      )}
     </div>,
     document.body,
   );
@@ -5163,6 +5277,7 @@ function Bubble({
                         att={a}
                         messageId={message.id}
                         compact={grid}
+                        siblings={images}
                       />
                     ))}
                   </div>

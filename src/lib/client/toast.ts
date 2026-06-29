@@ -89,6 +89,11 @@ export function suppressErrorToasts<T>(fn: () => Promise<T>): Promise<T> {
   });
 }
 
+/** A green confirmation toast for a completed action ("נמחק", "נשמר"…). Short-lived. */
+export function toastSuccess(message: string, ttl = 3000): number {
+  return pushToast({ kind: "success", message }, ttl);
+}
+
 // ── Error → toast ─────────────────────────────────────────────────────────────
 
 /** Turn any thrown value into a toast. Network errors are skipped (the

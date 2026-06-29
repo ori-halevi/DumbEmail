@@ -647,6 +647,8 @@ export const en = {
   "chat.copiedMany": "{count} messages copied",
   "chat.copyFailed": "Copy failed",
   "chat.deletePartialFailed": "Some messages were not deleted",
+  "chat.deletedOne": "Message deleted",
+  "chat.deletedN": "{count} messages deleted",
   "chat.reactionFailed": "The reaction wasn't sent",
   "chat.saveFailed": "Couldn't save — try again",
   "chat.emptyThread": "No messages here yet",
