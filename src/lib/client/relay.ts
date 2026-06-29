@@ -6,6 +6,7 @@
 import { getCredsMap } from "./creds";
 import { reportOffline, reportOnline } from "./connection";
 import { ApiError } from "./errors";
+import { toastError } from "./toast";
 
 // Relay ops open real IMAP/SMTP connections, so they're slower than plain JSON
 // calls. Bound them so a stalled upstream eventually rejects instead of leaving
@@ -44,7 +45,9 @@ export async function relayPost<T = any>(
     // Surface the REAL relay error as a classified ApiError (carries code/category
     // /retryAfter), so callers can branch and `withRetry` can honor it — instead of
     // a bare Error that classifies as "unknown".
-    throw ApiError.fromResponse(r, data);
+    const err = ApiError.fromResponse(r, data);
+    toastError(err); // surface it app-wide (no-op when a caller opted out)
+    throw err;
   }
   return data;
 }
@@ -74,6 +77,10 @@ export async function relayPostForm<T = any>(
   }
   reportOnline();
   const data = (await r.json().catch(() => ({}))) as T & { error?: string };
-  if (!r.ok) throw ApiError.fromResponse(r, data);
+  if (!r.ok) {
+    const err = ApiError.fromResponse(r, data);
+    toastError(err);
+    throw err;
+  }
   return data;
 }

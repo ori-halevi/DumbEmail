@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { ChevronRight } from "lucide-react";
 import { useT } from "@/components/prefs/PrefsProvider";
 import { ConnectionBanner } from "@/components/ConnectionBanner";
+import { Toaster } from "@/components/Toaster";
 
 // App bar. In RTL the "back" affordance points right.
 export function Header({
@@ -48,8 +49,10 @@ export function Header({
 
   return (
     <>
-      {/* App-wide offline notice — sits just under the bar, in flow, on every screen */}
+      {/* App-wide offline notice + error/warning toasts — stacked just above the bar,
+          in flow, on every screen that renders the header. */}
       <ConnectionBanner />
+      <Toaster />
       <header
         className="flex items-center gap-2 px-2 py-2 text-fg"
         dir={forceLtr ? "ltr" : undefined}

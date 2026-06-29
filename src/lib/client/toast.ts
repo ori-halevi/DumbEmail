@@ -1,0 +1,110 @@
+"use client";
+
+// A tiny global toast store — the app-wide channel for surfacing errors (and the
+// occasional success/info) so the user always understands what happened: a mistake
+// they made (validation → a warning) or something abnormal (server/auth → an error).
+// Mirrors connection.ts's external-store pattern. The <Toaster> renders the stack;
+// any module can push via pushToast / toastError without a React context.
+
+import { useSyncExternalStore } from "react";
+import { ApiError } from "./errors";
+
+export type ToastKind = "error" | "warning" | "success" | "info";
+
+export interface Toast {
+  id: number;
+  kind: ToastKind;
+  message: string;
+  // An optional one-tap action (e.g. "re-login" on an auth error).
+  action?: { label: string; run: () => void };
+}
+
+const EMPTY: Toast[] = [];
+let toasts: Toast[] = EMPTY;
+let nextId = 1;
+const listeners = new Set<() => void>();
+const timers = new Map<number, ReturnType<typeof setTimeout>>();
+const DEFAULT_TTL = 6000;
+
+function emit(): void {
+  for (const l of listeners) l();
+}
+
+function armTimer(id: number, ttl: number): void {
+  const prev = timers.get(id);
+  if (prev) clearTimeout(prev);
+  if (ttl > 0) timers.set(id, setTimeout(() => dismissToast(id), ttl));
+}
+
+/** Show a toast. A duplicate (same kind+message already up) just refreshes its
+ *  timer, so a retried action can't stack five identical bars. */
+export function pushToast(t: Omit<Toast, "id">, ttl: number = DEFAULT_TTL): number {
+  const existing = toasts.find((x) => x.kind === t.kind && x.message === t.message);
+  if (existing) {
+    armTimer(existing.id, ttl);
+    return existing.id;
+  }
+  const id = nextId++;
+  toasts = [...toasts, { ...t, id }];
+  emit();
+  armTimer(id, ttl);
+  return id;
+}
+
+export function dismissToast(id: number): void {
+  const timer = timers.get(id);
+  if (timer) {
+    clearTimeout(timer);
+    timers.delete(id);
+  }
+  const next = toasts.filter((x) => x.id !== id);
+  if (next.length !== toasts.length) {
+    toasts = next.length ? next : EMPTY;
+    emit();
+  }
+}
+
+export function useToasts(): Toast[] {
+  return useSyncExternalStore(
+    (cb) => {
+      listeners.add(cb);
+      return () => listeners.delete(cb);
+    },
+    () => toasts,
+    () => EMPTY,
+  );
+}
+
+// ── Suppression ─────────────────────────────────────────────────────────────
+// Run an async op WITHOUT auto error-toasts — for calls the caller already handles
+// itself (a background poll that silently retries, a send that shows a failed bubble
+// + retry). Depth-counted so nesting is safe; the toast layer reads it synchronously
+// inside the failed call, before the finally runs.
+let suppressDepth = 0;
+
+export function suppressErrorToasts<T>(fn: () => Promise<T>): Promise<T> {
+  suppressDepth++;
+  return fn().finally(() => {
+    suppressDepth--;
+  });
+}
+
+// ── Error → toast ─────────────────────────────────────────────────────────────
+
+/** Turn any thrown value into a toast. Network errors are skipped (the
+ *  ConnectionBanner already shows connectivity); validation (a user mistake) is a
+ *  warning, everything else an error; an auth error offers a re-login tap. Returns
+ *  the toast id, or null when nothing was shown (suppressed / network). */
+export function toastError(err: unknown): number | null {
+  if (suppressDepth > 0) return null;
+  const cls = err instanceof ApiError ? err.clientClass : "unknown";
+  if (cls === "network") return null; // the offline banner owns connectivity
+  const message =
+    err instanceof Error && err.message ? err.message : "אירעה שגיאה. נסו שוב.";
+  const kind: ToastKind = cls === "validation" ? "warning" : "error";
+  const action =
+    cls === "auth" && typeof window !== "undefined"
+      ? { label: "התחבר מחדש", run: () => window.location.assign("/login") }
+      : undefined;
+  return pushToast({ kind, message, action });
+}

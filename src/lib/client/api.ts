@@ -21,6 +21,7 @@ import type {
 import { reportOffline, reportOnline } from "./connection";
 import { relayPost } from "./relay";
 import { ApiError } from "./errors";
+import { toastError, suppressErrorToasts } from "./toast";
 
 // `ApiError` is the canonical client error type — it now lives in `./errors`
 // alongside the rest of the client error handling (classification, retry). It's
@@ -74,7 +75,9 @@ async function req<T>(
   reportOnline(); // got a response → the connection works
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw toApiError(res, data);
+    const err = toApiError(res, data);
+    toastError(err); // surface it app-wide (no-op when a caller opted out)
+    throw err;
   }
   return data as T;
 }
@@ -272,9 +275,11 @@ export const api = {
 
   // Sync through the stateless relay into OPFS (the server keeps nothing).
   sync: async () => {
+    // Background/manual sync — failures are handled inline (silent poll retry / a
+    // syncNote), so don't fire a global error toast on top.
     const { syncLocalFirst } = await import("./local-first");
     return (
-      (await syncLocalFirst()) ?? {
+      (await suppressErrorToasts(() => syncLocalFirst())) ?? {
         ok: true,
         newCount: 0,
         changes: { new: 0, flags: 0, deletes: 0 },
@@ -421,18 +426,19 @@ export const api = {
       `/api/link-preview?url=${encodeURIComponent(url)}`,
     ),
 
+  // Drafts are silent background autosave/restore — never toast on failure.
   getDraft: async (threadId: string) => {
     const { getDraftLocal } = await import("./local-first");
-    return getDraftLocal(threadId);
+    return suppressErrorToasts(() => getDraftLocal(threadId));
   },
   saveDraft: async (threadId: string, html: string) => {
     const { saveDraftLocal } = await import("./local-first");
-    await saveDraftLocal(threadId, html);
+    await suppressErrorToasts(() => saveDraftLocal(threadId, html));
     return { ok: true as const };
   },
   deleteDraft: async (threadId: string) => {
     const { deleteDraftLocal } = await import("./local-first");
-    await deleteDraftLocal(threadId);
+    await suppressErrorToasts(() => deleteDraftLocal(threadId));
     return { ok: true as const };
   },
 
@@ -492,7 +498,8 @@ export const api = {
 
   setFlag: async (messageId: string, flagged: boolean) => {
     const { setFlagLocalFirst } = await import("./local-first");
-    const r = await setFlagLocalFirst(messageId, flagged);
+    // Optimistic in the chat (reverts + shows inline on failure) — no global toast.
+    const r = await suppressErrorToasts(() => setFlagLocalFirst(messageId, flagged));
     if (r) return r;
     throw new Error("zero-state: flag failed");
   },
@@ -509,7 +516,8 @@ export const api = {
   // effort on the server. The other side's copy is untouched.
   deleteMessage: async (messageId: string) => {
     const { deleteMessageLocalFirst } = await import("./local-first");
-    const r = await deleteMessageLocalFirst(messageId);
+    // ChatScreen surfaces a delete failure inline — no global toast.
+    const r = await suppressErrorToasts(() => deleteMessageLocalFirst(messageId));
     if (r) return r;
     throw new Error("zero-state: delete failed");
   },
@@ -545,7 +553,8 @@ export const api = {
     note?: { text: string; html?: string | null },
   ) => {
     const { forwardLocalFirst } = await import("./local-first");
-    const r = await forwardLocalFirst(messageIds, target, mode, note);
+    // Caller surfaces failures inline (the composer error / the forward chip).
+    const r = await suppressErrorToasts(() => forwardLocalFirst(messageIds, target, mode, note));
     if (r) return r;
     throw new Error("zero-state: forward failed");
   },
@@ -560,7 +569,8 @@ export const api = {
 
   rsvp: async (messageId: string, status: "accepted" | "declined" | "tentative") => {
     const { rsvpLocalFirst } = await import("./local-first");
-    const r = await rsvpLocalFirst(messageId, status);
+    // ChatScreen shows an RSVP failure inline — no global toast.
+    const r = await suppressErrorToasts(() => rsvpLocalFirst(messageId, status));
     if (r) return r;
     throw new Error("zero-state: RSVP failed");
   },
@@ -576,7 +586,11 @@ export const api = {
     resolveBlobs = true,
   ) => {
     const { messagesLocalFirst } = await import("./local-first");
-    const local = await messagesLocalFirst(threadId, withBodies, markRead, resolveBlobs);
+    // Open/poll failures are shown inline (the chat's "load failed" + retry), so
+    // don't also fire a global toast.
+    const local = await suppressErrorToasts(() =>
+      messagesLocalFirst(threadId, withBodies, markRead, resolveBlobs),
+    );
     if (local) return local;
     throw new Error("zero-state: thread not found in local store");
   },
@@ -598,7 +612,9 @@ export const api = {
     // base64-in-JSON, which inflated them ~33% and bounced as a 400 past ~11MB.
     const { sendLocalFirst } = await import("./local-first");
     const files = input.files ?? [];
-    const r = await sendLocalFirst({
+    // The composer surfaces a send failure on the message bubble (with retry), so
+    // suppress the global toast for this path.
+    const r = await suppressErrorToasts(() => sendLocalFirst({
       threadId: input.threadId,
       contactId: input.contactId,
       body: input.body,
@@ -609,7 +625,7 @@ export const api = {
       includeHistory: input.includeHistory,
       fromAddress: input.fromAddress,
       files,
-    });
+    }));
     if (r) {
       // Keep the just-uploaded bytes locally so the file is instantly playable /
       // downloadable, before its Sent-folder UID is reconciled on the next open.
