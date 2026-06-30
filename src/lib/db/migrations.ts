@@ -56,4 +56,10 @@ export const ADDITIVE_COLUMNS: AdditiveColumn[] = [
   // reply resolves by a single-table thread lookup, not a message-join that needs the
   // establishing message's stub hydrated). See upsertThread / getThreadByGmThrid.
   { table: "threads", column: "gm_thrid", decl: "TEXT" },
+  // Where a draft was mirrored into the user's REAL IMAP Drafts mailbox (fidelity:
+  // the draft exists in the actual account, visible in Gmail/Apple Mail). These
+  // coordinates let us REPLACE the previous draft (delete-then-append, one per
+  // thread) and remove it once the message is sent. NULL until first mirrored.
+  { table: "drafts", column: "imap_uid", decl: "INTEGER" },
+  { table: "drafts", column: "mailbox", decl: "TEXT" },
 ];

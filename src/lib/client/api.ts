@@ -11,6 +11,7 @@ import type {
   AdminAccountDTO,
   AdminDataInventoryDTO,
   AdminOverviewDTO,
+  PreapprovalDTO,
   MyDataDTO,
   FolderMessageBodyDTO,
   FolderMessageDTO,
@@ -18,6 +19,11 @@ import type {
   MessageDTO,
   SessionAccountDTO,
 } from "../api/dto";
+import type {
+  ProviderStatus as ProviderHealthStatus,
+  ProviderSnapshot as ProviderHealthSnapshot,
+  ProviderEvent as ProviderHealthEvent,
+} from "../imap/provider-health";
 import { reportOffline, reportOnline } from "./connection";
 import { relayPost } from "./relay";
 import { ApiError } from "./errors";
@@ -159,23 +165,32 @@ export const api = {
     return r;
   },
 
-  // Default logs out only the active account (others stay); `all` logs out of
-  // everything. `active` is the account that's active afterwards, or null.
-  logout: async (all = false) => {
+  // Default logs out only ONE account (others stay): the explicit `targetEmail` the
+  // UI named — so the right mailbox always leaves, even if the server's active
+  // pointer has drifted (another tab, stale render) — falling back to the active
+  // account when omitted. `all` logs out of everything. `active` is the account
+  // that's active afterwards, or null.
+  logout: async (all = false, targetEmail?: string) => {
     const r = await req<{ ok: true; active: AccountDTO | null; removed?: string | null }>(
       "/api/auth/logout",
-      { method: "POST", body: JSON.stringify({ all }) },
+      { method: "POST", body: JSON.stringify({ all, email: targetEmail }) },
     );
     try {
-      // Full logout wipes every stored credential. A single-account logout drops
-      // ONLY the mailbox that left (by the `removed` email the server reports),
-      // so the other still-logged-in accounts keep working through the relay.
-      if (all || !r.removed) {
+      // Only an EXPLICIT full logout (`all`) wipes every stored credential. A
+      // single-account logout drops ONLY the mailbox that left — the server-confirmed
+      // `removed`, or, as a fallback, the `targetEmail` we asked to remove — so the
+      // other still-logged-in accounts keep working through the relay. Critically, a
+      // missing target must NOT fall back to clearing everything: that would silently
+      // log the browser out of every OTHER account too.
+      if (all) {
         const { clearCreds } = await import("./creds");
         clearCreds();
       } else {
-        const { removeCreds } = await import("./creds");
-        removeCreds(r.removed);
+        const removed = r.removed ?? targetEmail;
+        if (removed) {
+          const { removeCreds } = await import("./creds");
+          removeCreds(removed);
+        }
       }
       // Re-anchor the active mailbox to whichever account remains active (a single-
       // account logout falls back to another logged-in mailbox), or clear it on a
@@ -188,21 +203,29 @@ export const api = {
     return r;
   },
 
-  // "Right to be forgotten": permanently erase the active account and all of its
-  // server-side state, then log out. `active` is the account left active
-  // afterwards (another logged-in mailbox), or null when the user is fully out;
-  // `email` is the address that was wiped.
-  forget: async () => {
+  // "Right to be forgotten": permanently erase ONE account and all of its
+  // server-side state, then log out of it. `targetEmail` names the account the UI
+  // showed the user (falls back to the active one). `active` is the account left
+  // active afterwards (another logged-in mailbox), or null when the user is fully
+  // out; `email` is the address that was wiped.
+  forget: async (targetEmail?: string) => {
     const r = await req<{ ok: true; active: AccountDTO | null; email: string | null }>(
       "/api/auth/forget",
-      { method: "POST" },
+      { method: "POST", body: JSON.stringify({ email: targetEmail }) },
     );
     // "Right to be forgotten" must also erase the browser-held credentials of the
     // wiped mailbox — otherwise the password lingers in localStorage.
     try {
-      const { removeCreds, clearCreds } = await import("./creds");
-      if (r.email) removeCreds(r.email);
-      if (!r.active) clearCreds();
+      // Erase ONLY the wiped mailbox's browser credentials (server-confirmed
+      // `email`, or the `targetEmail` we asked to wipe). We deliberately do NOT
+      // clearCreds() when the server reports no remaining `active` account: a
+      // single-account "forget" must never wipe the still-logged-in accounts'
+      // creds, and `active` can come back null for reasons unrelated to whether the
+      // browser still holds them (the session list filtered empty server-side). If
+      // this really was the last account, removeCreds() already empties the map.
+      const removed = r.email ?? targetEmail;
+      const { removeCreds } = await import("./creds");
+      if (removed) removeCreds(removed);
       // Same re-anchor as logout: point at the mailbox left active, or clear it
       // when the user is now fully signed out.
       const { setActiveAccountEmail } = await import("./active-account");
@@ -255,7 +278,30 @@ export const api = {
   adminDeleteAccount: (id: string) =>
     req<{ ok: true }>(`/api/admin/accounts/${id}`, { method: "DELETE" }),
 
+  // Pre-approvals: clear an email to skip the approval gate before they sign up.
+  adminPreapprovals: () =>
+    req<{ preapprovals: PreapprovalDTO[] }>("/api/admin/preapprovals"),
+  adminAddPreapproval: (email: string) =>
+    req<{ ok: true; preapprovals: PreapprovalDTO[] }>("/api/admin/preapprovals", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    }),
+  adminRemovePreapproval: (email: string) =>
+    req<{ ok: true; preapprovals: PreapprovalDTO[] }>("/api/admin/preapprovals", {
+      method: "DELETE",
+      body: JSON.stringify({ email }),
+    }),
+
   adminStats: () => req<{ overview: AdminOverviewDTO }>("/api/admin/stats"),
+
+  // Live outbound-IMAP provider health (circuit-breaker state + recent throttle
+  // events) for the admin board. In-memory/per-process on the server (zero-state).
+  adminProviderHealth: () =>
+    req<{
+      status: ProviderHealthStatus;
+      providers: ProviderHealthSnapshot[];
+      events: ProviderHealthEvent[];
+    }>("/api/admin/provider-health"),
 
   // A physical inventory of the whole server DB (tables/sizes/config) — the admin
   // "everything the server holds" view.
@@ -291,6 +337,15 @@ export const api = {
     const { runClientBackfill } = await import("./sync");
     const r = await runClientBackfill();
     return { ok: true as const, newCount: r.newCount, done: r.done };
+  },
+
+  // User-driven "reconnect / reset sync": drop the cursors and force a clean full
+  // re-fetch (the escape hatch for a wedged "advanced cursors but empty" store).
+  // Caller shows the outcome inline, so don't fire a global toast on top.
+  reconnect: async () => {
+    const { reconnectSync } = await import("./sync");
+    const r = await suppressErrorToasts(() => reconnectSync());
+    return { ok: true as const, newCount: r.newCount };
   },
 
   // Background list loads — a failure shows nothing rather than a toast (they're
@@ -441,6 +496,14 @@ export const api = {
   deleteDraft: async (threadId: string) => {
     const { deleteDraftLocal } = await import("./local-first");
     await suppressErrorToasts(() => deleteDraftLocal(threadId));
+    return { ok: true as const };
+  },
+  // Mirror the thread's local draft into the user's real IMAP Drafts mailbox so it
+  // exists in the actual account (visible in other clients, synced to other devices).
+  // Best-effort & silent — the instant OPFS draft is the source of truth regardless.
+  promoteDraft: async (threadId: string) => {
+    const { promoteDraftLocalFirst } = await import("./local-first");
+    await suppressErrorToasts(() => promoteDraftLocalFirst(threadId));
     return { ok: true as const };
   },
 
@@ -595,6 +658,15 @@ export const api = {
     );
     if (local) return local;
     throw new Error("zero-state: thread not found in local store");
+  },
+
+  // Instant, RELAY-FREE first paint for a thread with no snapshot yet: plain-text
+  // bubbles straight from OPFS, so a first-ever open isn't a multi-second blank.
+  // Returns null when there's nothing local to show. The caller follows up with
+  // `messages()` to refine into the server-serialized rich bodies.
+  messagesLocal: async (threadId: string) => {
+    const { messagesLocalPlainFirst } = await import("./local-first");
+    return suppressErrorToasts(() => messagesLocalPlainFirst(threadId));
   },
 
   send: async (input: {

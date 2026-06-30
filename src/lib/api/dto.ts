@@ -31,6 +31,13 @@ export interface AdminAccountDTO {
   lastSyncAt: number | null;
 }
 
+/** An operator pre-approval: an email cleared to skip the approval gate before
+ *  that person has signed up. Consumed at their first login. */
+export interface PreapprovalDTO {
+  email: string;
+  createdAt: number;
+}
+
 /** System-wide counters for the admin Overview tab — all real & live (the server
  *  holds no mail, so there are deliberately no message/contact counts). */
 export interface AdminOverviewDTO {
@@ -124,6 +131,10 @@ export interface ContactDTO {
   muted: boolean;
   archived: boolean;
   snoozedUntil: number | null;
+  // A plain-text glimpse of an unsent local draft on this contact's most recent
+  // topic (Telegram's "Draft:" label). Local-only (OPFS), so optional — the
+  // server path never sets it. null/undefined → no draft.
+  draftPreview?: string | null;
   canUnsubscribe: boolean;
   hasDirect: boolean; // has a 1:1 (non-group) thread — drives people/groups split
   inInbox: boolean; // 1:1 conversation is in the Inbox (active) vs archived
@@ -141,6 +152,9 @@ export interface GroupThreadDTO {
   muted: boolean; // local-only: notifications silenced
   archived: boolean; // local-only: hidden from the Groups list
   inInbox: boolean; // group conversation is in the Inbox (active) vs archived
+  // Plain-text glimpse of an unsent local draft on this group (Telegram's "Draft:"
+  // label). Local-only (OPFS); null/undefined → no draft.
+  draftPreview?: string | null;
 }
 
 export interface ThreadDTO {
@@ -165,6 +179,9 @@ export interface ThreadDTO {
   // send here. NOT part of `participants` — invisible to everyone, including the
   // visible cast. They receive only your messages, never the others' replies.
   silentBcc: AddressDTO[];
+  // Plain-text glimpse of an unsent local draft on this topic (Telegram's "Draft:"
+  // label). Local-only (OPFS); null/undefined → no draft.
+  draftPreview?: string | null;
 }
 
 export interface AddressDTO {

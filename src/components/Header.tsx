@@ -5,6 +5,7 @@ import { ChevronRight } from "lucide-react";
 import { useT } from "@/components/prefs/PrefsProvider";
 import { ConnectionBanner } from "@/components/ConnectionBanner";
 import { Toaster } from "@/components/Toaster";
+import { ReAuthSheet } from "@/components/ReAuthSheet";
 
 // App bar. In RTL the "back" affordance points right.
 export function Header({
@@ -53,6 +54,9 @@ export function Header({
           in flow, on every screen that renders the header. */}
       <ConnectionBanner />
       <Toaster />
+      {/* Targeted re-auth prompt — shown app-wide when a relay call reports the
+          active mailbox's credentials are missing from this browser. */}
+      <ReAuthSheet />
       <header
         className="flex items-center gap-2 px-2 py-2 text-fg"
         dir={forceLtr ? "ltr" : undefined}

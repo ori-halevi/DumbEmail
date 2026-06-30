@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
+import { useAccount } from "@/components/screens/AccountContext";
 import {
   Loader2,
   Send,
@@ -69,12 +70,15 @@ import { api } from "@/lib/client/api";
 import { fetchAttachmentBlob } from "@/lib/client/attachments";
 import { getSentAttachment } from "@/lib/client/sent-attachments";
 import { haptic } from "@/lib/client/haptics";
-import { toastSuccess } from "@/lib/client/toast";
+import { toastSuccess, pushToast } from "@/lib/client/toast";
 import {
   setPendingForward,
   takePendingForwardFor,
   peekPendingForwardFor,
   clearPendingForward,
+  saveDraftNote,
+  getDraftNote,
+  clearDraftNote,
   type PendingForward,
 } from "@/lib/client/pending-forward";
 import type {
@@ -187,16 +191,20 @@ const DRAFT_THREAD_ID = "new";
 export function ChatScreen({
   contactId,
   threadId,
-  accountEmail,
+  accountEmail: accountEmailProp,
   paneMode = false,
 }: {
   contactId: string;
   threadId: string;
-  accountEmail: string;
+  // Optional: the routed page omits it and we read it from context (AccountProvider),
+  // so the page needs no server session fetch. The desktop panes still pass it.
+  accountEmail?: string;
   // When rendered as the conversation pane of the desktop shell, fill the pane
   // instead of centering as a phone column. Mobile leaves this false (unchanged).
   paneMode?: boolean;
 }) {
+  const ctxAccount = useAccount();
+  const accountEmail = accountEmailProp ?? ctxAccount.email;
   const { prefs, update, t, locale } = usePrefs();
   const router = useRouter();
   // A real mouse/trackpad (desktop). Drives Enter-to-send and the cursor-only
@@ -244,6 +252,9 @@ export function ChatScreen({
   const [replyMenu, setReplyMenu] = useState(false);
   const [recipients, setRecipients] = useState<AddressDTO[]>([]);
   const [recipientsDirty, setRecipientsDirty] = useState(false);
+  // Bumped to flash the recipient bar red when a send is blocked for having no
+  // recipients — the static "add at least one" hint is easy to miss mid-type.
+  const [recipientFlash, setRecipientFlash] = useState(0);
   const [composerEmpty, setComposerEmpty] = useState(true);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [files, setFiles] = useState<File[]>([]);
@@ -691,6 +702,21 @@ export function ChatScreen({
     setBodiesError(false);
     (async () => {
       try {
+        // No snapshot → paint INSTANTLY from the local OPFS rows (plain-text bubbles)
+        // before the relay-thread round-trip, so a first-ever open isn't a multi-second
+        // blank. `cached` (relay, server-serialized rich bodies) replaces it a beat later.
+        if (!shown) {
+          const localPaint = await api.messagesLocal(threadId);
+          if (!alive) return;
+          if (localPaint && localPaint.messages.length) {
+            setThread(localPaint.thread);
+            setContact(localPaint.contact);
+            setMessages(localPaint.messages);
+            setLoading(false);
+            shown = true;
+            scrollToBottom();
+          }
+        }
         const cached = await api.messages(threadId, false);
         if (!alive) return;
         setThread(cached.thread);
@@ -904,8 +930,17 @@ export function ChatScreen({
     if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
     if (editorRef.current) editorRef.current.innerHTML = "";
     setComposerEmpty(true);
-    // A draft chat has no real thread to key a persisted draft on — start clean.
-    if (isDraft) return;
+    // A draft chat ("create & enter") has no real thread for an OPFS draft — its note
+    // lives in sessionStorage (like the pending-forward that created it). Restore it so
+    // a typed note survives navigating away / reload until the conversation is created.
+    if (isDraft) {
+      const note = getDraftNote();
+      if (note && editorRef.current) {
+        editorRef.current.innerHTML = note;
+        setComposerEmpty((editorRef.current.innerText ?? "").trim().length === 0);
+      }
+      return;
+    }
     api
       .getDraft(threadId)
       .then((r) => {
@@ -919,6 +954,41 @@ export function ChatScreen({
       alive = false;
     };
   }, [threadId]);
+
+  // Mirror the composer's unsent text into the user's REAL IMAP Drafts mailbox when
+  // the app is backgrounded or closed (tab hidden / phone locked / app switch) — so a
+  // half-written reply exists in the actual account: visible in Gmail/Apple Mail and
+  // ready to pick up on another device. We promote on hide (not on every keystroke)
+  // to keep IMAP connection volume low; the instant OPFS draft already covers in-app
+  // navigation. Best-effort: failures are swallowed and never block anything.
+  const promotedDraftRef = useRef<{ threadId: string; html: string } | null>(null);
+  useEffect(() => {
+    function flush() {
+      const el = editorRef.current;
+      if (!el || isDraft) return; // a "new" draft chat has no real thread to key on
+      const html = (el.innerText ?? "").trim() ? el.innerHTML : "";
+      if (!html) return; // nothing to mirror
+      // Skip a re-mirror when nothing changed since the last one for this thread —
+      // otherwise repeated hide/show would churn the real folder (delete + re-append).
+      const last = promotedDraftRef.current;
+      if (last && last.threadId === threadId && last.html === html) return;
+      promotedDraftRef.current = { threadId, html };
+      // Persist the latest text locally first, then mirror it to the real folder.
+      api
+        .saveDraft(threadId, html)
+        .then(() => api.promoteDraft(threadId))
+        .catch(() => {});
+    }
+    function onVisibility() {
+      if (document.visibilityState === "hidden") flush();
+    }
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", flush);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", flush);
+    };
+  }, [threadId, isDraft]);
 
   // Pick up a forward staged in another chat and routed here (one-shot, consumed
   // from the store). It surfaces as a chip above the composer until sent/cleared.
@@ -945,9 +1015,11 @@ export function ChatScreen({
   }, [messages, chatQuery]);
 
   function scrollToMatch(id: string) {
+    // CSS.escape: an optimistic id like "pending:uuid" (and real Message-IDs with
+    // "<", "@", ".") aren't valid bare selectors — escape so the lookup never throws.
     requestAnimationFrame(() =>
       scrollRef.current
-        ?.querySelector(`[data-mid="${id}"]`)
+        ?.querySelector(`[data-mid="${CSS.escape(id)}"]`)
         ?.scrollIntoView({ behavior: "smooth", block: "center" }),
     );
   }
@@ -1019,6 +1091,16 @@ export function ChatScreen({
   const visibleMessages = useMemo(
     () => messages.filter((m) => !reactionIds.has(m.id)),
     [messages, reactionIds],
+  );
+
+  // Failed sends that are still sitting in the timeline. Their bubbles carry an
+  // inline retry, but once the user scrolls up to read history the failed bubble
+  // leaves the viewport — so a sticky footer banner keeps the unsent count visible
+  // and one tap jumps back to the (first) failed message. Clears itself the moment a
+  // retry settles (sendState flips off "failed").
+  const failedSends = useMemo(
+    () => visibleMessages.filter((m) => m.sendState === "failed"),
+    [visibleMessages],
   );
 
   // Send a reaction as an emoji-only reply, quoting the reacted message so a
@@ -1438,6 +1520,7 @@ export function ChatScreen({
           if (el) el.innerHTML = "";
           setComposerEmpty(true);
           clearPendingForward();
+          clearDraftNote(); // conversation created — the staged note is consumed
           setFwd(null);
           router.replace(`/chats/${res.contactId}/${res.threadId}`);
         } catch (e) {
@@ -1488,6 +1571,7 @@ export function ChatScreen({
     if (!text && files.length === 0) return;
     if (recipientsDirty && recipients.length === 0) {
       setError(t("chat.pickRecipient"));
+      setRecipientFlash((n) => n + 1); // draw the eye to the empty recipient bar
       return;
     }
     // Re-entry guard against a same-tick double-fire (the cross-tap case is already
@@ -1565,27 +1649,51 @@ export function ChatScreen({
     // uploaded in full, and only then rejected with a 413 — wasting mobile data.
     let running = files.reduce((sum, f) => sum + f.size, 0);
     const accepted: File[] = [];
-    let rejected = false;
+    const rejected: File[] = [];
+    // Skip (don't break on) anything that won't fit, so a single huge file in the
+    // middle of a multi-pick doesn't silently drop the smaller files after it.
     for (const f of chosen) {
       if (running + f.size > MAX_ATTACH_BYTES) {
-        rejected = true;
-        break;
+        rejected.push(f);
+        continue;
       }
       running += f.size;
       accepted.push(f);
     }
     if (accepted.length) setFiles((prev) => [...prev, ...accepted]);
-    if (rejected) setError(t("chats.attachTooLarge", { max: MAX_ATTACH_LABEL }));
+    // Name the rejected file(s) and their size — a bare "over 18MB" left the user
+    // guessing which file (and by how much) to drop. The accepted ones stay attached.
+    if (rejected.length === 1)
+      setError(
+        t("chats.attachTooLargeOne", {
+          name: rejected[0].name,
+          size: formatSize(rejected[0].size),
+          max: MAX_ATTACH_LABEL,
+        }),
+      );
+    else if (rejected.length > 1)
+      setError(t("chats.attachTooLargeMany", { count: rejected.length, max: MAX_ATTACH_LABEL }));
   }
 
-  // Autosave the composer to a per-thread server draft (debounced).
+  // Autosave the composer to a per-thread draft (debounced). A draft chat ("create &
+  // enter") has no real thread, so its note autosaves to sessionStorage instead of the
+  // OPFS drafts table — surviving navigate-away / reload until the conversation exists.
   function scheduleDraftSave() {
-    if (isDraft) return; // no real thread to key a persisted draft on yet
     if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
     draftTimerRef.current = setTimeout(() => {
       const el = editorRef.current;
       if (!el) return;
-      if ((el.innerText ?? "").trim()) api.saveDraft(threadId, el.innerHTML).catch(() => {});
+      if (isDraft) {
+        saveDraftNote((el.innerText ?? "").trim() ? el.innerHTML : "");
+        return;
+      }
+      // A failed save means typed-but-unsaved work could vanish on navigate/reload.
+      // Warn (deduped, auto-dismiss) so the user can copy their text out; a later
+      // keystroke reschedules and a success silently clears the worry.
+      if ((el.innerText ?? "").trim())
+        api.saveDraft(threadId, el.innerHTML).catch(() =>
+          pushToast({ kind: "warning", message: t("chat.draftSaveFailed") }),
+        );
       else api.deleteDraft(threadId).catch(() => {});
     }, 800);
   }
@@ -1984,6 +2092,17 @@ export function ChatScreen({
           >
             <X className="h-4 w-4" />
           </button>
+        </div>
+      )}
+      {/* No-match note: a bare "0" in the counter is easy to miss, so say it plainly
+          — otherwise the unchanged message list reads as "search didn't run". */}
+      {searchOpen && chatQuery.trim() && matches.length === 0 && (
+        <div
+          className="px-3 py-1.5 text-center text-xs"
+          style={{ background: "var(--chat-header)", color: "var(--muted)" }}
+          aria-live="polite"
+        >
+          {t("chat.noMatches")}
         </div>
       )}
 
@@ -2533,6 +2652,26 @@ export function ChatScreen({
         </div>
       )}
 
+      {/* Unsent-message banner — a persistent, tappable reminder that survives
+          scrolling away from the failed bubble. Tap jumps to the first one (where
+          the inline retry lives); it disappears as soon as the send succeeds. */}
+      {failedSends.length > 0 && (
+        <button
+          type="button"
+          onClick={() => scrollToMatch(failedSends[0].id)}
+          className="mx-3 mb-1 mt-1 flex w-[calc(100%-1.5rem)] items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-medium"
+          style={{ background: "#fee2e2", color: "#b91c1c" }}
+        >
+          <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+          <span className="flex-1 text-start" dir="auto">
+            {failedSends.length === 1
+              ? t("chat.unsentOne")
+              : t("chat.unsentMany", { count: failedSends.length })}
+          </span>
+          <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+        </button>
+      )}
+
       {/* The transient toast — only when there are messages on screen; an error
           with an empty thread is shown full-screen above instead. */}
       {error && visibleMessages.length > 0 && (
@@ -2565,6 +2704,7 @@ export function ChatScreen({
         <RecipientBar
           recipients={recipients}
           dirty={recipientsDirty}
+          flash={recipientFlash}
           isWhisper={isWhisper}
           includeHistory={includeHistory}
           onRemove={removeRecipient}
@@ -2717,8 +2857,12 @@ export function ChatScreen({
               setFwdMenu(false);
               setFwd(null);
               // In a draft chat the forward IS the reason we're here — cancelling it
-              // leaves an unsendable empty thread, so step back out instead.
-              if (isDraft) router.back();
+              // leaves an unsendable empty thread, so step back out instead (and drop
+              // the staged note so it can't resurface in a later new conversation).
+              if (isDraft) {
+                clearDraftNote();
+                router.back();
+              }
             }}
             aria-label={t("chat.cancelForward")}
           >
@@ -2804,7 +2948,10 @@ export function ChatScreen({
                     clearPendingForward();
                     setFwdMenu(false);
                     setFwd(null);
-                    if (isDraft) router.back();
+                    if (isDraft) {
+                      clearDraftNote();
+                      router.back();
+                    }
                   }}
                   className="flex w-full items-center gap-2.5 px-3 py-2 text-start"
                   style={{ color: "#dc2626" }}
@@ -3196,6 +3343,7 @@ function firstUrl(text: string | null): string | null {
 function RecipientBar({
   recipients,
   dirty,
+  flash,
   isWhisper,
   includeHistory,
   onRemove,
@@ -3206,6 +3354,9 @@ function RecipientBar({
 }: {
   recipients: AddressDTO[];
   dirty: boolean;
+  // Bumped by the parent when a send was blocked for an empty recipient list;
+  // each change pulses a red ring to pull the eye here.
+  flash: number;
   isWhisper: boolean;
   includeHistory: boolean;
   onRemove: (addr: string) => void;
@@ -3229,6 +3380,19 @@ function RecipientBar({
   // about two lines and fold the rest into a "+N" pill; tapping it expands into
   // a bounded, scrollable list, so even a huge group can't grow the bar forever.
   const [expanded, setExpanded] = useState(false);
+  // A brief red ring when `flash` changes (a blocked, no-recipient send). Skip the
+  // initial mount so the bar doesn't pulse just for appearing.
+  const [flashing, setFlashing] = useState(false);
+  const firstFlash = useRef(true);
+  useEffect(() => {
+    if (firstFlash.current) {
+      firstFlash.current = false;
+      return;
+    }
+    setFlashing(true);
+    const id = setTimeout(() => setFlashing(false), 700);
+    return () => clearTimeout(id);
+  }, [flash]);
   const MAX_COLLAPSED = 6;
   const collapsed = !expanded && recipients.length > MAX_COLLAPSED + 1;
   const visible = collapsed ? recipients.slice(0, MAX_COLLAPSED) : recipients;
@@ -3240,6 +3404,8 @@ function RecipientBar({
       style={{
         background: "var(--chat-panel)",
         border: "1px solid var(--border)",
+        boxShadow: flashing ? "0 0 0 2px #dc2626" : "none",
+        transition: "box-shadow 0.15s ease",
         // The recipient chips/labels are controls, not content — a tap shouldn't
         // smear a text selection across the names. (Message bodies stay selectable.)
         userSelect: "none",

@@ -51,6 +51,29 @@ function cleanAlias(name: unknown): string | null {
   return s || null;
 }
 
+/** Strip composer HTML to plain text (block tags → newlines), for the draft's text
+ *  MIME part and the list-label preview. Not a sanitizer — just a readable projection. */
+function stripDraftHtml(html: string): string {
+  return html
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(p|div|li|tr)>/gi, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+/** A short plain-text glimpse of an unsent draft (composer HTML) for the "Draft:"
+ *  list label. Reuses makeSnippet (which collapses whitespace and trims any quoted
+ *  reply block, so a reply-draft preview shows the new text). */
+function draftPreviewText(html: unknown): string | null {
+  if (typeof html !== "string" || !html) return null;
+  return makeSnippet(stripDraftHtml(html), 80) || null;
+}
+
 // Mirrors contactDTO() in lib/api/serialize.ts.
 function toContactDTO(c: ContactListRowLocal): ContactDTO {
   return {
@@ -69,6 +92,7 @@ function toContactDTO(c: ContactListRowLocal): ContactDTO {
     muted: (c.muted as number) === 1,
     archived: (c.archived as number) === 1,
     snoozedUntil: (c.snoozed_until as number | null) ?? null,
+    draftPreview: draftPreviewText(c.draft_html),
     canUnsubscribe: (c.has_unsubscribe as number) === 1,
     hasDirect: (c.has_direct as number) !== 0,
     inInbox: (c.in_inbox as number) !== 0,
@@ -95,7 +119,194 @@ export async function saveDraftLocal(threadId: string, html: string): Promise<vo
 export async function deleteDraftLocal(threadId: string): Promise<void> {
   const accountId = await currentAccountId();
   if (!accountId) return;
+  // If this draft was mirrored to the real IMAP Drafts mailbox, remove that copy too
+  // (best-effort) BEFORE we drop the local row that holds its coordinates — so a sent
+  // or discarded conversation leaves no orphan draft visible in Gmail/Apple Mail.
+  const rows = await clientAll<{ mailbox: string | null; imap_uid: number | null }>(
+    `SELECT mailbox, imap_uid FROM drafts WHERE account_id = ? AND thread_id = ?`,
+    [accountId, threadId],
+  );
+  const c = rows[0];
+  if (c?.mailbox && c.imap_uid) {
+    // Quiet best-effort (the api wrapper already suppresses error toasts); a failed
+    // IMAP delete must never block dropping the local draft row.
+    await relayPost("/api/sync/relay-draft", {
+      kind: "delete",
+      mailbox: c.mailbox,
+      uid: c.imap_uid,
+    }).catch(() => {});
+  }
   await clientExec(`DELETE FROM drafts WHERE account_id = ? AND thread_id = ?`, [accountId, threadId]);
+}
+
+/** Mirror a thread's local draft into the user's REAL IMAP Drafts mailbox (fidelity:
+ *  the draft then exists in the actual account — visible in other mail clients, synced
+ *  to other devices). Best-effort and quiet: a failure leaves the instant OPFS draft
+ *  untouched. Records where the draft landed so the next mirror REPLACES it (one draft
+ *  per conversation) and a later send can delete it. No-op for an empty draft / no
+ *  account / a draft chat with no real thread yet. */
+export async function promoteDraftLocalFirst(threadId: string): Promise<void> {
+  const accountId = await currentAccountId();
+  if (!accountId) return;
+  const rows = await clientAll<{ html: string; mailbox: string | null; imap_uid: number | null }>(
+    `SELECT html, mailbox, imap_uid FROM drafts WHERE account_id = ? AND thread_id = ?`,
+    [accountId, threadId],
+  );
+  const d = rows[0];
+  if (!d?.html || !stripDraftHtml(d.html)) return; // nothing worth mirroring
+  const thread = await getThreadRowLocal(accountId, threadId);
+  if (!thread) return; // a synthetic "new" draft chat has no real thread to key on
+  const contactId = thread.contact_id;
+  const contact = await getContactLocal(accountId, contactId);
+  const messages = await getMessagesForThreadLocal(accountId, threadId);
+  const threadState = await getThreadStateLocal(accountId, threadId);
+  const prev = d.mailbox && d.imap_uid ? { mailbox: d.mailbox, uid: d.imap_uid } : null;
+  // Quiet best-effort — the api wrapper already suppresses error toasts.
+  const resp = await relayPost<{ ok: true; uid: number | null; mailbox: string | null }>(
+    "/api/sync/relay-draft",
+    {
+      kind: "save",
+      threadId,
+      contactId,
+      body: stripDraftHtml(d.html),
+      bodyHtml: d.html,
+      prev,
+      contact: contact ?? null,
+      thread,
+      threadState: threadState ?? null,
+      messages,
+    },
+  );
+  if (resp?.ok && resp.uid && resp.mailbox) {
+    // Record the new coordinates (html untouched — the upsert sets only these cols).
+    await clientUpsert("drafts", [
+      { account_id: accountId, thread_id: threadId, mailbox: resp.mailbox, imap_uid: resp.uid },
+    ]);
+  }
+}
+
+/** Minimal text→HTML for an ingested text-only draft (escape + line breaks), so it
+ *  restores into the composer readably. Not a sanitizer (the relay already sanitized). */
+function draftTextToHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/\r\n|\r|\n/g, "<br>");
+}
+
+/** Resolve which local thread an IMAP draft belongs to, from its threading headers
+ *  (In-Reply-To / References → a known message-id → that message's thread). Returns
+ *  null for a draft that references nothing we hold (e.g. a brand-new-conversation
+ *  draft) — those are left for a later phase, never mis-filed. */
+async function matchThreadByMessageIds(
+  accountId: string,
+  ids: string[],
+): Promise<string | null> {
+  // Normalize like the server's normMid (strip <>, trim, lowercase) on BOTH sides:
+  // the stored message_id keeps angle brackets + original case, while a draft's
+  // In-Reply-To/References (from another client) may differ — an exact match would miss.
+  const norm = (s: string) => s.replace(/[<>]/g, "").trim().toLowerCase();
+  const uniq = [...new Set(ids.map(norm).filter(Boolean))].slice(0, 50);
+  if (!uniq.length) return null;
+  const placeholders = uniq.map(() => "?").join(",");
+  const rows = await clientAll<{ thread_id: string }>(
+    `SELECT thread_id FROM messages
+      WHERE account_id = ?
+        AND lower(replace(replace(message_id, '<', ''), '>', '')) IN (${placeholders})
+      LIMIT 1`,
+    [accountId, ...uniq],
+  );
+  return rows[0]?.thread_id ?? null;
+}
+
+interface ImapDraftSummaryDTO {
+  uid: number;
+  mailbox: string;
+  inReplyTo: string | null;
+  references: string[];
+  to: { address: string; name: string | null }[];
+  subject: string | null;
+  html: string | null;
+  text: string | null;
+  date: number;
+}
+
+// Don't hammer the real Drafts mailbox: at most one ingest per this interval (the
+// inbound direction is a convenience, not the hot path). `force` (manual refresh)
+// bypasses it. Module-scoped so it survives across the screens' frequent sync polls.
+let lastDraftIngestAt = 0;
+const DRAFT_INGEST_MIN_INTERVAL_MS = 10 * 60_000;
+
+/**
+ * Pull the OTHER direction of drafts: read the real IMAP Drafts mailbox (read-only)
+ * and (1) surface drafts authored in another client into the matching DumbEmail chat,
+ * and (2) reconcile — clear a local draft whose IMAP copy was sent/deleted elsewhere.
+ * NEVER overwrites a draft that already exists locally (the device's own in-progress
+ * text wins), and never mutates the mailbox. Best-effort and quiet.
+ */
+export async function ingestImapDraftsLocalFirst(force = false): Promise<void> {
+  if (!force && Date.now() - lastDraftIngestAt < DRAFT_INGEST_MIN_INTERVAL_MS) return;
+  const accountId = await currentAccountId();
+  if (!accountId) return;
+  lastDraftIngestAt = Date.now();
+  const resp = await relayPost<{
+    ok: true;
+    complete: boolean;
+    drafts: ImapDraftSummaryDTO[];
+  }>("/api/sync/relay-draft", { kind: "list" });
+  if (!resp?.ok) return;
+  const imapDrafts = resp.drafts ?? [];
+
+  // (1) Reconcile — only when we saw the WHOLE folder, so a draft beyond the fetch
+  //     cap is never mistaken for "deleted". A local draft with IMAP coordinates no
+  //     longer present in the folder was sent/discarded elsewhere → drop it locally.
+  if (resp.complete) {
+    const live = new Set(imapDrafts.map((d) => `${d.mailbox}:${d.uid}`));
+    // Leave very-recently-edited drafts alone: their IMAP copy may have been appended
+    // AFTER this (throttled) snapshot was taken, so "missing from the list" wouldn't
+    // mean "sent elsewhere". Only reconcile drafts that have been settled for a while.
+    const settledBefore = Date.now() - 2 * 60_000;
+    const coorded = await clientAll<{ thread_id: string; mailbox: string; imap_uid: number }>(
+      `SELECT thread_id, mailbox, imap_uid FROM drafts
+        WHERE account_id = ? AND imap_uid IS NOT NULL AND mailbox IS NOT NULL
+          AND updated_at < ?`,
+      [accountId, settledBefore],
+    );
+    for (const l of coorded) {
+      if (!live.has(`${l.mailbox}:${l.imap_uid}`)) {
+        await clientExec(`DELETE FROM drafts WHERE account_id = ? AND thread_id = ?`, [
+          accountId,
+          l.thread_id,
+        ]);
+      }
+    }
+  }
+
+  // (2) Ingest — match each IMAP draft to a thread and add it ONLY when that thread
+  //     has no local draft yet (never clobber what the user is actively typing here).
+  for (const d of imapDrafts) {
+    const ids = [...d.references, ...(d.inReplyTo ? [d.inReplyTo] : [])];
+    const threadId = await matchThreadByMessageIds(accountId, ids);
+    if (!threadId) continue; // no matching thread (e.g. a new-conversation draft)
+    const existing = await clientAll<{ thread_id: string }>(
+      `SELECT thread_id FROM drafts WHERE account_id = ? AND thread_id = ?`,
+      [accountId, threadId],
+    );
+    if (existing.length) continue; // keep the local draft as-is
+    const html = d.html?.trim() || (d.text ? draftTextToHtml(d.text) : "");
+    if (!html.trim()) continue;
+    await clientUpsert("drafts", [
+      {
+        account_id: accountId,
+        thread_id: threadId,
+        html,
+        updated_at: d.date,
+        mailbox: d.mailbox,
+        imap_uid: d.uid,
+      },
+    ]);
+  }
 }
 
 function parseAddrs(json: unknown): AddressDTO[] {
@@ -122,6 +333,7 @@ function toGroupDTO(t: GroupThreadRowLocal): GroupThreadDTO {
     muted: t.muted === 1,
     archived: t.archived === 1,
     inInbox: t.in_inbox !== 0,
+    draftPreview: draftPreviewText(t.draft_html),
   };
 }
 
@@ -145,6 +357,7 @@ function toThreadDTO(t: ThreadRowLocal): ThreadDTO {
     archived: (t.archived as number) === 1,
     inInbox: (t.in_inbox as number) !== 0,
     silentBcc: parseAddrs(t.silent_bcc),
+    draftPreview: draftPreviewText(t.draft_html),
   };
 }
 
@@ -208,6 +421,10 @@ export async function syncLocalFirst(): Promise<
   | null
 > {
   const r = await runClientSync();
+  // Piggyback the inbound Drafts scan on the refresh cadence (internally throttled to
+  // ~10 min, so it doesn't add to the hot mailbox-scan volume). Fire-and-forget and
+  // quiet — it's a convenience layer, never allowed to fail or slow down a sync.
+  void ingestImapDraftsLocalFirst().catch(() => {});
   // Surface `changes` (flag updates / deletes), not just newCount: a read receipt
   // (✓✓) or bounce arrives as a FLAG change with no new message, and the open chat
   // needs to know to re-render it.
@@ -674,6 +891,19 @@ export async function sendLocalFirst(input: {
   try {
     if (resp.rawThread) await clientUpsert("threads", [resp.rawThread]);
     if (resp.raw) await clientUpsert("messages", [resp.raw]);
+    // Bubble the CONTACT to the top of the chat list. rawThread above refreshes the
+    // THREAD aggregate (so the topic rises in the contact's topic list, and a group
+    // rises in the groups/all list — groups are ordered by their thread row), but the
+    // contact's OWN last_message_at/snippet are not — so without this the chat list
+    // keeps the contact in its old slot even though they're now the most recent.
+    // Scoped to is_group=0 via CONTACT_AGGREGATE_SET, and only for a 1:1 send, so a
+    // GROUP message never bubbles a member contact (it only bubbles the group row).
+    if (thread.is_group !== 1 && thread.contact_id) {
+      await clientExec(
+        `UPDATE contacts SET ${CONTACT_AGGREGATE_SET} WHERE account_id = ? AND id = ?`,
+        [accountId, String(thread.contact_id)],
+      );
+    }
   } catch (e) {
     console.error("[sendLocalFirst] persist failed (message WAS delivered):", e);
   }
@@ -976,6 +1206,71 @@ export async function deleteMessageLocalFirst(
   return { ok: true };
 }
 
+// Map an OPFS message row to a MessageDTO for an INSTANT first paint — plain text
+// only. CRITICAL: bodyHtml is forced null. The OPFS body_html is the RAW synced HTML
+// (the server's messageDTO is what sanitizes it); rendering it directly would be an
+// XSS hole. So the instant bubble shows the safe plain `bodyText`, and the relay
+// refine (messagesLocalFirst) replaces it with the sanitized rich body a beat later.
+// The rich extras (attachments, quotes, calendar, OTP, receipts…) also fill in then.
+function toLocalMessageDTO(m: Row): MessageDTO {
+  const num = (v: unknown): number => (typeof v === "number" ? v : Number(v ?? 0));
+  return {
+    id: String(m.id),
+    threadId: String(m.thread_id ?? ""),
+    direction: ((m.direction as MessageDTO["direction"]) ?? "in"),
+    fromEmail: (m.from_email as string) ?? null,
+    fromName: (m.from_name as string) ?? null,
+    to: parseAddrs(m.to_json),
+    cc: parseAddrs(m.cc_json),
+    subject: (m.subject as string) ?? null,
+    date: num(m.date),
+    orderAt: num(m.internal_date ?? m.date),
+    snippet: (m.snippet as string) ?? null,
+    attachments: [],
+    bodyText: (m.body_text as string) ?? null,
+    bodyHtml: null, // never render unsanitized OPFS html — see note above
+    quoted: null,
+    quotedHtml: false,
+    quotedPreview: null,
+    hasBody: !!(m.body_text || m.body_html),
+    seen: num(m.seen) === 1,
+    flagged: num(m.flagged) === 1,
+    hasAttachments: num(m.has_attachments) === 1,
+    inReplyTo: (m.in_reply_to as string) ?? null,
+    messageId: (m.message_id as string) ?? null,
+    verified: false,
+    otp: null,
+    calendar: null,
+    rsvpStatus: null,
+    tracking: null,
+    amount: null,
+  };
+}
+
+/** Instant, RELAY-FREE first paint for a thread that has no localStorage snapshot
+ *  yet (a first-ever open): read its rows straight from OPFS and return plain-text
+ *  bubbles, so the chat appears immediately instead of waiting on the relay-thread
+ *  round-trip. messagesLocalFirst then refines it with the server-serialized rich
+ *  bodies. Null → nothing local to show (let the relay path own the open). */
+export async function messagesLocalPlainFirst(threadId: string): Promise<{
+  thread: ThreadDTO;
+  contact: ContactDTO | null;
+  messages: MessageDTO[];
+} | null> {
+  const accountId = await currentAccountId();
+  if (!accountId) return null;
+  const thread = await getThreadRowLocal(accountId, threadId);
+  if (!thread) return null;
+  const rows = await getMessagesForThreadLocal(accountId, threadId);
+  if (!rows.length) return null;
+  const contact = await getContactLocal(accountId, String(thread.contact_id));
+  return {
+    thread: toThreadDTO(thread),
+    contact: contact ? toContactDTO(contact) : null,
+    messages: (rows as unknown as Row[]).map(toLocalMessageDTO),
+  };
+}
+
 /** Open a thread: ship its rows to the relay (which fetches any missing bodies via
  *  IMAP and serializes with the real server messageDTO — sanitize/quote stay on
  *  the server), persist returned bodies, and return API-shaped DTOs. Null → fall
@@ -1081,7 +1376,12 @@ export async function messagesLocalFirst(
 // attachment call opens a fresh IMAP connection, so an unbounded fan-out on a
 // thread full of images could trip the provider's simultaneous-connection cap
 // (Gmail ~15). A small pool keeps it fast without flooding upstream.
-const ATTACHMENT_FETCH_CONCURRENCY = 4;
+// Kept low on purpose: each concurrent fetch opens its OWN IMAP connection (the
+// relay-attachment path isn't serialized by the per-account lock), and when the
+// provider throttles the server's IP a fresh LOGIN can cost 8–20s — so a wide
+// fan-out becomes many slow parallel logins that deepen the throttle. 2 keeps inline
+// images flowing without piling on connections.
+const ATTACHMENT_FETCH_CONCURRENCY = 2;
 
 // Inline image bytes the relay already downloaded while fetching bodies and shipped
 // in the relay-thread response — keyed to a message + simpleParser part index.

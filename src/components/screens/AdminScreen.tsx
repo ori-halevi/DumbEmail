@@ -19,6 +19,8 @@ import {
   Server,
   ChevronDown,
   Image as ImageIcon,
+  AlertTriangle,
+  Zap,
   type LucideIcon,
 } from "lucide-react";
 import { Header } from "@/components/Header";
@@ -28,7 +30,8 @@ import type { MessageKey } from "@/lib/i18n";
 import { api, type AdminStatus } from "@/lib/client/api";
 import { formatNumber, formatBytes, formatDateTime } from "@/lib/client/format";
 import { STATUS_COLOR, STATUS_KEY } from "@/lib/client/account-status";
-import type { AccountDataDTO, AdminAccountDTO, AdminDataInventoryDTO, AdminOverviewDTO } from "@/lib/api/dto";
+import type { AccountDataDTO, AdminAccountDTO, AdminDataInventoryDTO, AdminOverviewDTO, PreapprovalDTO } from "@/lib/api/dto";
+import type { ProviderStatus, ProviderSnapshot, ProviderEvent } from "@/lib/imap/provider-health";
 import { AccountDataView } from "@/components/AccountDataView";
 
 type TabId = "overview" | "users" | "activity" | "data" | "maintenance";
@@ -47,6 +50,11 @@ export function AdminScreen({ myEmail }: { myEmail: string }) {
   const [accounts, setAccounts] = useState<AdminAccountDTO[]>([]);
   const [overview, setOverview] = useState<AdminOverviewDTO | null>(null);
   const [inventory, setInventory] = useState<AdminDataInventoryDTO | null>(null);
+  const [health, setHealth] = useState<{
+    status: ProviderStatus;
+    providers: ProviderSnapshot[];
+    events: ProviderEvent[];
+  } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -63,14 +71,16 @@ export function AdminScreen({ myEmail }: { myEmail: string }) {
   const load = useCallback(async () => {
     setError(null);
     try {
-      const [{ accounts }, { overview }, { inventory }] = await Promise.all([
+      const [{ accounts }, { overview }, { inventory }, health] = await Promise.all([
         api.adminAccounts(),
         api.adminStats(),
         api.adminDataInventory(),
+        api.adminProviderHealth(),
       ]);
       setAccounts(accounts);
       setOverview(overview);
       setInventory(inventory);
+      setHealth(health);
     } catch (err) {
       setError(err instanceof Error ? err.message : t("common.loadFailed"));
     } finally {
@@ -81,6 +91,19 @@ export function AdminScreen({ myEmail }: { myEmail: string }) {
   useEffect(() => {
     load();
   }, [load]);
+
+  // Keep provider health LIVE (it's the alerting signal) without re-pulling the whole
+  // board: a light poll of just the breaker state every 20s. Failures are ignored —
+  // the next tick (or a manual refresh) recovers.
+  useEffect(() => {
+    const id = setInterval(() => {
+      api
+        .adminProviderHealth()
+        .then(setHealth)
+        .catch(() => {});
+    }, 20_000);
+    return () => clearInterval(id);
+  }, []);
 
   const pendingCount = overview?.pending ?? accounts.filter((a) => a.status === "pending").length;
   const ActiveIcon = TABS.find((x) => x.id === tab)?.Icon;
@@ -145,6 +168,28 @@ export function AdminScreen({ myEmail }: { myEmail: string }) {
           </div>
         )}
 
+        {/* Live provider-health alert — visible on every tab so an admin notices a
+            throttle/back-off without hunting for it. Tap → the Activity detail card. */}
+        {health && health.status !== "healthy" && tab !== "activity" && (
+          <button
+            onClick={() => setTab("activity")}
+            className="mb-3 flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start text-sm font-medium"
+            style={
+              health.status === "throttled"
+                ? { background: "#fee2e2", color: "#b91c1c" }
+                : { background: "#fef3c7", color: "#92400e" }
+            }
+          >
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span className="flex-1">
+              {health.status === "throttled"
+                ? t("admin.health.alertThrottled")
+                : t("admin.health.alertWarning")}
+            </span>
+            <ChevronDown className="h-4 w-4 shrink-0 -rotate-90 rtl:rotate-90" />
+          </button>
+        )}
+
         {loading ? (
           <div className="flex justify-center py-12" style={{ color: "var(--muted)" }}>
             <Loader2 className="h-6 w-6 animate-spin" />
@@ -155,7 +200,12 @@ export function AdminScreen({ myEmail }: { myEmail: string }) {
               <OverviewSection overview={overview} pendingCount={pendingCount} onReviewUsers={() => setTab("users")} />
             )}
             {tab === "users" && <UsersSection accounts={accounts} myEmail={myEmail} onChanged={load} when={when} />}
-            {tab === "activity" && <ActivitySection accounts={accounts} when={when} onRefresh={load} />}
+            {tab === "activity" && (
+              <>
+                <ProviderHealthCard health={health} when={when} />
+                <ActivitySection accounts={accounts} when={when} onRefresh={load} />
+              </>
+            )}
             {tab === "data" && <DataSection inventory={inventory} accounts={accounts} when={when} />}
             {tab === "maintenance" && <MaintenanceSection accounts={accounts} onChanged={load} />}
           </>
@@ -262,8 +312,24 @@ function UsersSection({
     return act(() => api.adminDeleteAccount(a.id), a.id);
   }
 
-  if (accounts.length === 0)
-    return <p className="py-10 text-center text-sm" style={{ color: "var(--muted)" }}>{t("admin.empty")}</p>;
+  // Approve everyone awaiting approval in one go — one click instead of N on an
+  // instance with a wave of signups. Sequential (the relay is one IMAP op/request
+  // anyway) and reloads once at the end. Uses the shared "bulk" busy key.
+  const pending = accounts.filter((a) => a.status === "pending");
+  async function approveAllPending() {
+    if (!window.confirm(t("admin.approveAllConfirm", { count: pending.length }))) return;
+    setBusyId("bulk");
+    setError(null);
+    try {
+      for (const a of pending) await api.adminSetStatus(a.id, "active");
+      onChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("admin.updateFailed"));
+      onChanged(); // some may have gone through — resync the board to the truth
+    } finally {
+      setBusyId(null);
+    }
+  }
 
   return (
     <div className="flex flex-col gap-3">
@@ -271,11 +337,27 @@ function UsersSection({
       {error && (
         <div className="rounded-lg px-3 py-2 text-sm" style={{ background: "#fee2e2", color: "#b91c1c" }}>{error}</div>
       )}
+      {pending.length >= 2 && (
+        <button
+          onClick={approveAllPending}
+          disabled={busyId !== null}
+          className="flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium disabled:opacity-50"
+          style={{ background: "#dcfce7", color: "#15803d" }}
+        >
+          {busyId === "bulk" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
+          {t("admin.approveAll", { count: pending.length })}
+        </button>
+      )}
+      <PreapprovalCard when={when} />
+      {accounts.length === 0 ? (
+        <p className="py-10 text-center text-sm" style={{ color: "var(--muted)" }}>{t("admin.empty")}</p>
+      ) : (
       <ul className="flex flex-col gap-2">
         {accounts.map((a) => {
           const color = STATUS_COLOR[a.status] ?? STATUS_COLOR.error;
           const isMe = a.email.toLowerCase() === myEmail.toLowerCase();
-          const busy = busyId === a.id;
+          // Also locked while a bulk approve runs, so a row tap can't race it.
+          const busy = busyId === a.id || busyId === "bulk";
           return (
             <li key={a.id} className="rounded-xl p-3" style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}>
               <div className="flex items-center gap-2">
@@ -311,6 +393,121 @@ function UsersSection({
           );
         })}
       </ul>
+      )}
+    </div>
+  );
+}
+
+// Pre-approve an email before the person has ever signed up: the login route
+// admits a matching first login as 'active' (skipping the pending gate) and spends
+// the entry. Self-contained — fetches/mutates its own list so the parent board
+// stays untouched.
+function PreapprovalCard({ when }: { when: (ms: number | null) => string }) {
+  const { t } = usePrefs();
+  const [preapps, setPreapps] = useState<PreapprovalDTO[]>([]);
+  const [email, setEmail] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const reload = useCallback(async () => {
+    try {
+      const { preapprovals } = await api.adminPreapprovals();
+      setPreapps(preapprovals);
+    } catch {
+      /* leave the current list; a later action retries */
+    }
+  }, []);
+  useEffect(() => {
+    reload();
+  }, [reload]);
+
+  async function add(e: React.FormEvent) {
+    e.preventDefault();
+    const value = email.trim();
+    if (!value || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const { preapprovals } = await api.adminAddPreapproval(value);
+      setPreapps(preapprovals);
+      setEmail("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("admin.updateFailed"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function drop(target: string) {
+    setBusy(true);
+    setError(null);
+    try {
+      const { preapprovals } = await api.adminRemovePreapproval(target);
+      setPreapps(preapprovals);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("admin.updateFailed"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="rounded-xl p-3" style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}>
+      <div className="flex items-center gap-2">
+        <UserPlus className="h-4 w-4" style={{ color: "var(--accent)" }} />
+        <span className="text-sm font-medium">{t("admin.preapprove.title")}</span>
+      </div>
+      <p className="mt-1 text-xs" style={{ color: "var(--muted)" }}>{t("admin.preapprove.hint")}</p>
+      {/* Stacks on a phone (full-width field then full-width button), inlines from
+          sm up — a side-by-side row squeezes the email field too narrow on mobile. */}
+      <form onSubmit={add} className="mt-2 flex flex-col gap-2 sm:flex-row sm:items-center">
+        <input
+          type="email"
+          inputMode="email"
+          dir="ltr"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          placeholder={t("admin.preapprove.placeholder")}
+          className="h-10 w-full rounded-lg px-3 text-sm outline-none sm:h-9 sm:flex-1"
+          style={{ background: "var(--chat-bg)", border: "1px solid var(--border)" }}
+        />
+        <button
+          type="submit"
+          disabled={busy || !email.trim()}
+          className="flex h-10 w-full shrink-0 items-center justify-center gap-1.5 rounded-lg px-3 text-sm font-medium disabled:opacity-40 sm:h-9 sm:w-auto"
+          style={{ background: "#dcfce7", color: "#15803d" }}
+        >
+          {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
+          {t("admin.preapprove.add")}
+        </button>
+      </form>
+      {error && (
+        <div className="mt-2 rounded-lg px-3 py-2 text-sm" style={{ background: "#fee2e2", color: "#b91c1c" }}>{error}</div>
+      )}
+      {preapps.length > 0 && (
+        <ul className="mt-3 flex flex-col gap-1.5">
+          {preapps.map((p) => (
+            <li key={p.email} className="flex items-center gap-2 rounded-lg px-2.5 py-1.5" style={{ background: "var(--chat-bg)" }}>
+              {/* Email + date stacked so a long datetime never crowds the address
+                  off-screen on a narrow phone. */}
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-sm" dir="ltr">{p.email}</div>
+                <div className="text-[0.7rem]" style={{ color: "var(--muted)" }}>{when(p.createdAt)}</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => drop(p.email)}
+                disabled={busy}
+                aria-label={t("admin.preapprove.remove")}
+                className="shrink-0 p-1 disabled:opacity-40"
+                style={{ color: "#b91c1c" }}
+              >
+                <Trash2 className="h-4 w-4" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }
@@ -356,6 +553,114 @@ function relParts(ms: number, now: number): { key: MessageKey; count?: number } 
   if (d < 3_600_000) return { key: "admin.act.minutesAgo", count: Math.floor(d / 60_000) };
   if (d < DAY_MS) return { key: "admin.act.hoursAgo", count: Math.floor(d / 3_600_000) };
   return { key: "admin.act.daysAgo", count: Math.floor(d / DAY_MS) };
+}
+
+// Live outbound-IMAP provider health: the circuit-breaker state per provider plus a
+// short feed of recent slow/failed connects + breaker trips. The operational view of
+// "is a provider throttling our server's IP right now". All in-memory on the server.
+function ProviderHealthCard({
+  health,
+  when,
+}: {
+  health: { status: ProviderStatus; providers: ProviderSnapshot[]; events: ProviderEvent[] } | null;
+  when: (ms: number | null) => string;
+}) {
+  const { t } = usePrefs();
+  const tone: Record<ProviderStatus, { bg: string; fg: string; label: string }> = {
+    healthy: { bg: "#dcfce7", fg: "#166534", label: t("admin.health.healthy") },
+    warning: { bg: "#fef3c7", fg: "#92400e", label: t("admin.health.warning") },
+    throttled: { bg: "#fee2e2", fg: "#b91c1c", label: t("admin.health.throttled") },
+  };
+
+  return (
+    <div className="mb-4 rounded-xl" style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}>
+      <div className="flex items-center gap-2 px-3 py-2.5" style={{ borderBottom: "1px solid var(--border)" }}>
+        <Zap className="h-4 w-4" style={{ color: "var(--accent)" }} />
+        <span className="text-[0.9375rem] font-semibold">{t("admin.health.title")}</span>
+        {health && (
+          <span
+            className="ms-auto rounded-full px-2 py-0.5 text-[0.6875rem] font-bold"
+            style={{ background: tone[health.status].bg, color: tone[health.status].fg }}
+          >
+            {tone[health.status].label}
+          </span>
+        )}
+      </div>
+
+      <p className="px-3 pt-2 text-[0.6875rem] leading-relaxed" style={{ color: "var(--muted)" }}>
+        {t("admin.health.hint")}
+      </p>
+
+      {!health || health.providers.length === 0 ? (
+        <p className="px-3 py-3 text-[0.8125rem]" style={{ color: "var(--muted)" }}>
+          {t("admin.health.none")}
+        </p>
+      ) : (
+        <div className="px-3 py-2">
+          {health.providers.map((p) => (
+            <div
+              key={p.host}
+              className="flex flex-wrap items-center gap-x-3 gap-y-0.5 py-1.5"
+              style={{ borderTop: "1px solid var(--border)" }}
+            >
+              <span
+                className="h-2 w-2 shrink-0 rounded-full"
+                style={{ background: tone[p.status].fg }}
+                aria-hidden
+              />
+              <span className="font-mono text-[0.8125rem]" dir="ltr">
+                {p.host}
+              </span>
+              {p.status === "throttled" && (
+                <span className="text-[0.75rem] font-medium" style={{ color: tone.throttled.fg }}>
+                  {t("admin.health.cooldown", { sec: Math.ceil(p.cooldownRemainingMs / 1000) })}
+                </span>
+              )}
+              <span className="ms-auto text-[0.75rem]" style={{ color: "var(--muted)" }}>
+                {t("admin.health.lastConnect", { ms: p.lastConnectMs })} · {t("admin.health.slowRatio", {
+                  slow: p.slowConnects,
+                  total: p.totalConnects,
+                })}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {health && health.events.length > 0 && (
+        <div className="px-3 pb-3">
+          <div className="mb-1 mt-1 text-[0.6875rem] font-semibold" style={{ color: "var(--muted)" }}>
+            {t("admin.health.recentEvents")}
+          </div>
+          <div className="space-y-0.5">
+            {[...health.events]
+              .reverse()
+              .slice(0, 12)
+              .map((e, i) => (
+                <div key={i} className="flex items-center gap-2 text-[0.75rem]" style={{ color: "var(--muted)" }}>
+                  <span
+                    className="shrink-0 rounded px-1 text-[0.625rem] font-bold"
+                    style={
+                      e.kind === "trip"
+                        ? { background: "#fee2e2", color: "#b91c1c" }
+                        : e.kind === "fail"
+                          ? { background: "#fee2e2", color: "#b91c1c" }
+                          : { background: "#fef3c7", color: "#92400e" }
+                    }
+                  >
+                    {t(`admin.health.evt.${e.kind}` as MessageKey)}
+                  </span>
+                  <span className="font-mono" dir="ltr">
+                    {e.ms}ms
+                  </span>
+                  <span className="ms-auto">{when(e.ts)}</span>
+                </div>
+              ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
 }
 
 function ActivitySection({
@@ -809,7 +1114,8 @@ function MaintenanceSection({ accounts, onChanged }: { accounts: AdminAccountDTO
     }
   }
 
-  const suspended = accounts.filter((a) => a.status === "suspended").length;
+  const suspendedEmails = accounts.filter((a) => a.status === "suspended").map((a) => a.email);
+  const suspended = suspendedEmails.length;
 
   return (
     <div className="flex flex-col gap-3">
@@ -835,7 +1141,11 @@ function MaintenanceSection({ accounts, onChanged }: { accounts: AdminAccountDTO
           disabled={suspended === 0}
           danger
           onClick={() => {
-            if (!window.confirm(t("admin.mt.purgeConfirm"))) return;
+            // Show EXACTLY which accounts will be permanently deleted before the
+            // irreversible run — a dry-run preview, so the admin can't purge a
+            // mis-suspended account on a vague "delete all suspended?".
+            const preview = `${t("admin.mt.purgeConfirmList", { count: suspended })}\n\n${suspendedEmails.join("\n")}`;
+            if (!window.confirm(preview)) return;
             run("purge", () => api.adminMaintenance({ action: "purgeSuspended" }), true);
           }}
           label={t("common.run")}

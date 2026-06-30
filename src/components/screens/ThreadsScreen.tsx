@@ -21,6 +21,7 @@ import {
   ArchiveRestore,
   ListChecks,
   Check,
+  History,
 } from "lucide-react";
 import { api } from "@/lib/client/api";
 import type { ContactDTO, GroupThreadDTO, ThreadDTO } from "@/lib/api/dto";
@@ -32,30 +33,37 @@ import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { RenameSheet } from "@/components/RenameSheet";
 import { BottomSheet, SheetRow } from "@/components/ui/BottomSheet";
 import { UnreadBadge } from "@/components/ui/UnreadBadge";
+import { LinkPending } from "@/components/util/LinkPending";
 import { SelectionBar, SelectionAction } from "@/components/ui/SelectionBar";
 import { useMultiSelect } from "@/components/util/useMultiSelect";
 import { useLongPress } from "@/components/util/useLongPress";
 import { useBackClose, useScreenBack } from "@/components/util/useBackClose";
 import { useScrollRestore } from "@/components/util/useScrollRestore";
 import { dropContact, dropThread, getThreads, saveThreads } from "@/lib/client/snapshot";
+import { warmThreads } from "@/lib/client/warm";
+import { useAccount } from "@/components/screens/AccountContext";
 import { onUnreadChanged } from "@/lib/client/unread-events";
 import { formatListStamp } from "@/lib/client/format";
 import { useT } from "@/components/prefs/PrefsProvider";
 
 export function ThreadsScreen({
   contactId,
-  accountEmail,
+  accountEmail: accountEmailProp,
   paneMode = false,
   selectedThreadId,
 }: {
   contactId: string;
-  accountEmail: string;
+  // Optional: routed page omits it → read from context (AccountProvider); desktop
+  // panes still pass it. Lets the page skip the server session fetch (instant nav).
+  accountEmail?: string;
   // When rendered as the middle (topics) pane of the desktop shell: fill the pane
   // instead of centering, drop the Back chevron (the rail sits beside it), and
   // highlight the open topic. Mobile leaves these unset and is unchanged.
   paneMode?: boolean;
   selectedThreadId?: string;
 }) {
+  const ctxAccount = useAccount();
+  const accountEmail = accountEmailProp ?? ctxAccount.email;
   // `tr` (not `t`) — the threads map below already binds `t` to a thread.
   const tr = useT();
   const router = useRouter();
@@ -69,6 +77,13 @@ export function ThreadsScreen({
   const [showProfile, setShowProfile] = useState(false);
   const [showNewTopic, setShowNewTopic] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
+  // "Load older history": a user-initiated remote IMAP search for THIS contact's
+  // address, importing conversations the initial/incremental sync hasn't reached yet
+  // (e.g. years of "ביטוח לאומי" mail when only one recent topic synced). Explicit
+  // tap = controlled provider load (and it rides the provider breaker).
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [historyDone, setHistoryDone] = useState(false);
+  const [historyNote, setHistoryNote] = useState<string | null>(null);
   // The contact-level actions sheet (⋮) and the rename sheet it can open.
   const [menuOpen, setMenuOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -92,6 +107,28 @@ export function ThreadsScreen({
   const enterSelect = useCallback((id: string) => select.enter(id, true), [select.enter]);
   const toggleSelect = useCallback((id: string) => select.toggle(id, true), [select.toggle]);
   const exitSelect = select.exit;
+
+  // Pull older history for this contact via a targeted remote IMAP search on their
+  // address, then re-read the (now larger) topic list from OPFS. Pages on repeat taps
+  // (searchAndImport skips already-imported UIDs); stops offering once nothing more
+  // remains. Best-effort — a tripped provider breaker just surfaces as the note.
+  const loadHistory = useCallback(async () => {
+    if (!contact || loadingHistory) return;
+    setLoadingHistory(true);
+    setHistoryNote(null);
+    try {
+      const { imported, more } = await api.searchRemote(contact.email, 100);
+      setHistoryNote(
+        imported > 0 ? tr("threads.historyAdded", { count: imported }) : tr("threads.historyNone"),
+      );
+      if (!more) setHistoryDone(true);
+      if (imported > 0) setReloadKey((k) => k + 1); // re-read threads (incl. the imports)
+    } catch (e) {
+      setHistoryNote(e instanceof Error ? e.message : tr("common.loadFailed"));
+    } finally {
+      setLoadingHistory(false);
+    }
+  }, [contact, loadingHistory, tr]);
 
   // The device Back button leaves selection mode before it would exit the screen,
   // mirroring the ✕ in the selection bar.
@@ -203,6 +240,9 @@ export function ThreadsScreen({
           setContact(contact);
           setThreads(threads);
           saveThreads(accountEmail, contactId, contact, threads);
+          // Warm the top topics in the background so tapping one opens instantly
+          // (snapshot) instead of waiting on its relay round-trip.
+          void warmThreads(accountEmail, threads);
         }
       } catch (e) {
         // With a cached list already on screen, keep it rather than wiping it for
@@ -468,6 +508,31 @@ export function ThreadsScreen({
                 </ul>
               </>
             )}
+
+            {/* Load older history: pull conversations with this contact that the sync
+                hasn't reached yet. Hidden for the self-chat and once exhausted. */}
+            {!isSelf && !historyDone && (
+              <div className="px-2 pt-4 pb-2">
+                <button
+                  onClick={() => void loadHistory()}
+                  disabled={loadingHistory}
+                  className="flex w-full items-center justify-center gap-2 rounded-lg py-2.5 text-[0.8125rem] font-medium disabled:opacity-60"
+                  style={{ border: "1px solid var(--border)", color: "var(--accent)" }}
+                >
+                  {loadingHistory ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <History className="h-4 w-4" />
+                  )}
+                  {tr("threads.loadHistory")}
+                </button>
+                {historyNote && (
+                  <p className="mt-2 text-center text-[0.75rem]" style={{ color: "var(--muted)" }}>
+                    {historyNote}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -615,9 +680,18 @@ function TopicRow({
         <div className="flex items-center justify-between gap-2">
           <span className="min-w-0 flex-1 truncate text-[0.8125rem]" style={{ color: "var(--muted)" }} dir="auto">
             {t.isGroup ? `👥 ${t.participants.length + 1} · ` : ""}
-            {t.snippet || tr("common.messages", { count: t.messageCount })}
+            {t.draftPreview ? (
+              <>
+                <span style={{ color: "var(--accent)" }}>{tr("chats.draftLabel")}: </span>
+                {t.draftPreview}
+              </>
+            ) : (
+              t.snippet || tr("common.messages", { count: t.messageCount })
+            )}
           </span>
           <span className="flex shrink-0 items-center gap-1.5">
+            {/* Instant tap feedback while this topic's (force-dynamic) route loads. */}
+            <LinkPending />
             {/* How many messages this topic holds — always shown. (When there's
                 no snippet the count already fills the line on the left, so the
                 chip would just duplicate it.) */}
@@ -699,6 +773,7 @@ function GroupRow({ group: g, active = false }: { group: GroupThreadDTO; active?
               {`👥 ${g.participants.length + 1}`}
               {g.snippet ? ` · ${g.snippet}` : ""}
             </span>
+            <LinkPending />
             <UnreadBadge count={g.unreadCount} />
           </div>
         </div>

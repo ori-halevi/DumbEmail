@@ -10,6 +10,7 @@ import {
   LAYOUT_DEFAULTS,
 } from "@/components/util/useDesktopLayout";
 import { useT } from "@/components/prefs/PrefsProvider";
+import { AccountProvider } from "@/components/screens/AccountContext";
 import { ContactsScreen } from "@/components/screens/ContactsScreen";
 import { ContactsRail } from "@/components/screens/ContactsRail";
 import { ThreadsScreen } from "@/components/screens/ThreadsScreen";
@@ -215,10 +216,10 @@ export function ChatsShell({
   }
 
   return (
-    <>
+    <AccountProvider value={{ email: accountEmail, displayName, isAdmin, lastSyncAt }}>
       <OpfsLockBanner />
       {content}
-    </>
+    </AccountProvider>
   );
 }
 

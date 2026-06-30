@@ -89,6 +89,13 @@ export function suppressErrorToasts<T>(fn: () => Promise<T>): Promise<T> {
   });
 }
 
+/** Whether toasts are currently suppressed (inside a suppressErrorToasts scope).
+ *  Lets non-error feedback — e.g. relay.ts's "this is taking a while" slow note —
+ *  stay silent for background ops the caller already handles itself. */
+export function toastsSuppressed(): boolean {
+  return suppressDepth > 0;
+}
+
 /** A green confirmation toast for a completed action ("נמחק", "נשמר"…). Short-lived. */
 export function toastSuccess(message: string, ttl = 3000): number {
   return pushToast({ kind: "success", message }, ttl);
@@ -111,5 +118,9 @@ export function toastError(err: unknown): number | null {
     cls === "auth" && typeof window !== "undefined"
       ? { label: "התחבר מחדש", run: () => window.location.assign("/login") }
       : undefined;
-  return pushToast({ kind, message, action });
+  // An error is something abnormal the user must actually see — don't let it
+  // evaporate while they're typing/reading. It stays until they tap ✕ (or an
+  // action). A warning is a softer "your mistake" note, so it still auto-dismisses.
+  const ttl = kind === "error" ? 0 : DEFAULT_TTL;
+  return pushToast({ kind, message, action }, ttl);
 }

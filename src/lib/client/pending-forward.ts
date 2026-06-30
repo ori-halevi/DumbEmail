@@ -29,12 +29,51 @@ export interface PendingForward {
 }
 
 const KEY = "dumbemail:pending-forward";
+// The composer note typed in a draft chat ("create & enter" — a not-yet-created
+// conversation). It has no real thread, so it can't live in the OPFS `drafts` table
+// (FK to threads); like the pending-forward that created the draft chat, it rides in
+// sessionStorage — surviving a route change / reload, never leaking across sessions.
+const NOTE_KEY = "dumbemail:draft-note";
+// The draft-chat sentinel (mirrors ChatScreen's DRAFT_THREAD_ID). A pending-forward
+// with this threadId is a brand-new-conversation "create & enter".
+const DRAFT_SENTINEL = "new";
 
 export function setPendingForward(p: PendingForward): void {
   try {
+    // Starting a fresh draft compose → drop any note left over from a prior, abandoned
+    // draft chat so it can't bleed into this new conversation (different recipients).
+    if (p.threadId === DRAFT_SENTINEL) sessionStorage.removeItem(NOTE_KEY);
     sessionStorage.setItem(KEY, JSON.stringify(p));
   } catch {
     /* private mode / quota — the feature just degrades to no chip */
+  }
+}
+
+/** Persist (or clear, when blank) the draft chat's composer note. */
+export function saveDraftNote(html: string): void {
+  try {
+    if (html && html.trim()) sessionStorage.setItem(NOTE_KEY, html);
+    else sessionStorage.removeItem(NOTE_KEY);
+  } catch {
+    /* private mode / quota — the note just won't persist */
+  }
+}
+
+/** Restore the draft chat's composer note (null if none). Non-destructive. */
+export function getDraftNote(): string | null {
+  try {
+    return sessionStorage.getItem(NOTE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+/** Drop the draft chat's note — on send (conversation created) or cancel. */
+export function clearDraftNote(): void {
+  try {
+    sessionStorage.removeItem(NOTE_KEY);
+  } catch {
+    /* ignore */
   }
 }
 

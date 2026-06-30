@@ -23,6 +23,7 @@ import { usePullToReveal } from "@/components/util/usePullToReveal";
 import { useHasFinePointer } from "@/components/util/useIsDesktop";
 import { ContextMenu, type ContextMenuItem } from "@/components/ui/ContextMenu";
 import { UnreadBadge } from "@/components/ui/UnreadBadge";
+import { LinkPending } from "@/components/util/LinkPending";
 import { SelectionBar, SelectionAction } from "@/components/ui/SelectionBar";
 import { useMultiSelect } from "@/components/util/useMultiSelect";
 import { usePrefs, useT } from "@/components/prefs/PrefsProvider";
@@ -31,6 +32,8 @@ import type { TFunction } from "@/lib/i18n";
 import { formatListStamp } from "@/lib/client/format";
 import { dropContact, dropThread, getInbox, saveInbox } from "@/lib/client/snapshot";
 import { onUnreadChanged } from "@/lib/client/unread-events";
+import { useSyncHealth, canSyncNow, requestManualRetry } from "@/lib/client/sync-health";
+import { useAccount } from "@/components/screens/AccountContext";
 import { warmInbox } from "@/lib/client/warm";
 import { avatarColor, contactMatchesQuery, displayNameFor, groupMatchesQuery } from "@/lib/utils";
 
@@ -66,17 +69,20 @@ const DRAWER_H = 74;
 const SYNC_STRIP_H = 44;
 
 export function ContactsScreen({
-  accountEmail,
-  displayName,
-  isAdmin,
-  lastSyncAt,
+  accountEmail: accountEmailProp,
+  displayName: displayNameProp,
+  isAdmin: isAdminProp,
+  lastSyncAt: lastSyncAtProp,
   paneMode = false,
   activeContactId,
 }: {
-  accountEmail: string;
-  displayName: string | null;
-  isAdmin: boolean;
-  lastSyncAt: number | null;
+  // All four are optional: the routed page omits them and they come from context
+  // (AccountProvider in ChatsShell), so the page needs no server session fetch — the
+  // change that makes /chats navigation instant. The desktop panes still pass them.
+  accountEmail?: string;
+  displayName?: string | null;
+  isAdmin?: boolean;
+  lastSyncAt?: number | null;
   // When rendered as the full-list pane of the desktop shell, fill the pane
   // instead of centering as a phone-width column. Mobile leaves this false.
   paneMode?: boolean;
@@ -85,6 +91,13 @@ export function ContactsScreen({
   // anchored. Undefined on mobile and at the bare list, where nothing is open.
   activeContactId?: string;
 }) {
+  // Resolve account fields from the prop (desktop panes) or, when omitted (the routed
+  // page), from context — see AccountContext.
+  const ctxAccount = useAccount();
+  const accountEmail = accountEmailProp ?? ctxAccount.email;
+  const displayName = displayNameProp ?? ctxAccount.displayName;
+  const isAdmin = isAdminProp ?? ctxAccount.isAdmin;
+  const lastSyncAt = lastSyncAtProp ?? ctxAccount.lastSyncAt;
   const router = useRouter();
   const { prefs, locale, t } = usePrefs();
   const [contacts, setContacts] = useState<ContactDTO[]>([]);
@@ -243,6 +256,19 @@ export function ContactsScreen({
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [statusError, setStatusError] = useState(false);
+  // Client circuit-breaker health: open after repeated sync failures (incl. silent
+  // background polls), so we can show an honest "trouble updating" strip + retry
+  // instead of leaving the user staring at a stale list with no signal.
+  const syncHealth = useSyncHealth();
+  // While the breaker is backing off, tick once a second so the trouble strip can
+  // show a live "retry in Ns" countdown (sets expectations, so the user waits the
+  // backoff out instead of mashing retry). Runs only while open — idle otherwise.
+  const [, setRetryTick] = useState(0);
+  useEffect(() => {
+    if (!syncHealth.open || syncHealth.retryAt <= Date.now()) return;
+    const id = setInterval(() => setRetryTick((n) => n + 1), 1000);
+    return () => clearInterval(id);
+  }, [syncHealth.open, syncHealth.retryAt]);
   // The sync flourish: a new object (fresh id) restarts the overlay even when the
   // count repeats. burstSeq just gives each firing a unique key.
   const [burst, setBurst] = useState<Burst | null>(null);
@@ -532,9 +558,20 @@ export function ContactsScreen({
     Promise.resolve(runSync(t("chats.syncing"), { manual: true })).finally(() => setPullSync(false));
   });
 
+  // User tapped the "trouble updating" strip: close the breaker so the attempt runs
+  // now (instead of waiting out the backoff) and kick a manual sync.
+  const manualRetry = useCallbackRef(() => {
+    if (syncing) return;
+    requestManualRetry();
+    void runSync(t("chats.syncing"), { manual: true });
+  });
+
   // Background polling: quietly pull new mail while the list is open and visible.
+  // canSyncNow() gates the circuit breaker — after repeated failures the poll backs
+  // off (serving the OPFS cache) instead of firing a doomed relay call every tick;
+  // the honest "trouble updating" strip + retry below covers the user-visible side.
   const pollingRef = useCallbackRef(async () => {
-    if (syncing || loadingOlder || document.visibilityState !== "visible") return;
+    if (syncing || loadingOlder || document.visibilityState !== "visible" || !canSyncNow()) return;
     try {
       const { newCount } = await api.sync();
       await reload();
@@ -1369,27 +1406,64 @@ export function ContactsScreen({
                     open at SYNC_STRIP_H whenever a sync is in flight or a status is
                     showing; otherwise its height is the raw pull distance. */}
                 {(() => {
-                  // Open (rest at full height with text) while syncing or while a
-                  // status note is up; otherwise the height is the elastic pull.
-                  const syncOpen = pullSync || syncing || !!status;
+                  // The breaker is backing off after repeated failures (incl. silent
+                  // background polls) — show an honest, tappable "trouble updating"
+                  // shelf so the user isn't left with a stale list and no signal.
+                  const trouble = syncHealth.open && !syncing;
+                  // A provider THROTTLE is the calm case (the app is fine, the provider
+                  // is just slow) — amber + "showing saved mail", not red "trouble".
+                  const throttled = trouble && syncHealth.throttled;
+                  // A slow-but-successful round soft-paced the next sync — show the same
+                  // calm amber "updating slowly · showing saved messages" reassurance so
+                  // the gap reads as "working", not "stuck". Yields to any live status.
+                  const slow = syncHealth.slow && !syncing && !status && !trouble;
+                  // Calm amber covers both the throttle back-off and the soft slow pace.
+                  const amber = throttled || slow;
+                  // Open (rest at full height with text) while syncing, while a status
+                  // note is up, while in trouble, or while soft-pacing; else it's the pull.
+                  const syncOpen = pullSync || syncing || !!status || trouble || slow;
+                  // A tinted shelf on an explicit sync error OR while backing off.
+                  const showError = statusError || trouble;
+                  // Prefer a live status note; otherwise the calm throttle line or the
+                  // trouble + retry hint.
+                  // While backing off, count down to the next auto-attempt so the user
+                  // knows to wait rather than tapping retry to no effect; once the
+                  // cooldown elapses, switch to the actionable "retry now" hint.
+                  const retryIn =
+                    trouble && !throttled
+                      ? Math.ceil((syncHealth.retryAt - Date.now()) / 1000)
+                      : 0;
+                  const text =
+                    status ??
+                    (throttled || slow
+                      ? t("chats.syncThrottled")
+                      : trouble
+                        ? retryIn > 0
+                          ? `${t("chats.syncTrouble")} · ${t("chats.syncRetryIn", { n: retryIn })}`
+                          : `${t("chats.syncTrouble")} · ${t("chats.tapToRetry")}`
+                        : null);
+                  const tappable = showError && !syncing;
                   return (
                     <div
                       className="flex shrink-0 items-center justify-center gap-2 overflow-hidden px-3 text-xs"
+                      role={tappable ? "button" : undefined}
+                      tabIndex={tappable ? 0 : undefined}
+                      onClick={tappable ? manualRetry : undefined}
                       style={{
                         height: syncOpen ? SYNC_STRIP_H : drawerOver,
-                        // Blend with the list while you're pulling; firm up into a
-                        // legible "shelf" once it rests open to show the text. Red
-                        // when the last sync errored.
-                        background: statusError
-                          ? "#fee2e2"
-                          : syncOpen
-                            ? "var(--chat-header)"
-                            : "var(--chat-bg)",
-                        color: statusError ? "#b91c1c" : "var(--muted)",
+                        background: amber
+                          ? "#fef3c7"
+                          : showError
+                            ? "#fee2e2"
+                            : syncOpen
+                              ? "var(--chat-header)"
+                              : "var(--chat-bg)",
+                        color: amber ? "#92400e" : showError ? "#b91c1c" : "var(--muted)",
+                        cursor: tappable ? "pointer" : undefined,
                         transition: drawerSnapping ? "height 0.22s ease" : "none",
                       }}
                     >
-                      {statusError ? (
+                      {showError ? (
                         <AlertCircle className="h-4 w-4 shrink-0" />
                       ) : (
                         <Loader2
@@ -1401,7 +1475,7 @@ export function ContactsScreen({
                           }}
                         />
                       )}
-                      {syncOpen && status && <span className="truncate">{status}</span>}
+                      {syncOpen && text && <span className="truncate">{text}</span>}
                     </div>
                   );
                 })()}
@@ -2810,8 +2884,18 @@ function ContactRow({
               dir="auto"
             >
               {contact.muted && <BellOff className="h-3 w-3 shrink-0" />}
-              <span className="truncate">{contact.lastSnippet}</span>
+              <span className="truncate">
+                {contact.draftPreview ? (
+                  <>
+                    <span style={{ color: "var(--accent)" }}>{t("chats.draftLabel")}: </span>
+                    {contact.draftPreview}
+                  </>
+                ) : (
+                  contact.lastSnippet
+                )}
+              </span>
             </span>
+            <LinkPending />
             <UnreadBadge count={contact.unreadCount} muted={contact.muted} />
           </div>
         </div>
@@ -2928,8 +3012,16 @@ function GroupThreadRow({
           </div>
           <div className="flex items-center justify-between gap-2">
             <span className="truncate text-[0.8125rem]" style={{ color: "var(--muted)" }} dir="auto">
-              {group.snippet || roster || t("chats.participants", { count: group.participants.length + 1 })}
+              {group.draftPreview ? (
+                <>
+                  <span style={{ color: "var(--accent)" }}>{t("chats.draftLabel")}: </span>
+                  {group.draftPreview}
+                </>
+              ) : (
+                group.snippet || roster || t("chats.participants", { count: group.participants.length + 1 })
+              )}
             </span>
+            <LinkPending />
             <UnreadBadge count={group.unreadCount} muted={group.muted} />
           </div>
         </div>

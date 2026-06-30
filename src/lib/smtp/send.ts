@@ -17,6 +17,8 @@ import {
   connectForAccount,
   appendToSentMailbox,
   smtpAutoFilesSent,
+  saveImapDraft,
+  deleteImapDraft,
 } from "../imap/client";
 import { withAccountLock } from "../imap/lock";
 import {
@@ -613,6 +615,120 @@ export async function sendReply(account: AccountRow, input: SendInput): Promise<
     /* non-fatal cosmetic classification */
   }
   return row;
+}
+
+// ── Drafts: mirror the composer's unsent text into the real IMAP Drafts mailbox ──
+// The same threading/recipient computation as sendReply, but APPENDed (\Draft) to
+// the account's Drafts folder instead of sent — so a half-written reply exists in
+// the actual mailbox (visible in Gmail/Apple Mail, synced to other devices), faithful
+// to native email. The real send still goes through sendReply, which recomputes
+// everything; this draft only needs To/Subject/threading roughly right to read well.
+
+export interface DraftInput {
+  threadId: string;
+  contactId: string;
+  body: string; // plain-text projection (the composer's text)
+  bodyHtml?: string | null; // composed rich text, if any
+  replyToMessageId?: string | null;
+  replyAll?: boolean;
+  toOverride?: { address: string; name: string | null }[];
+  fromAddress?: string;
+  // Coordinates of the draft we last mirrored for this thread — deleted before the
+  // new one is appended, so Drafts holds exactly one draft per conversation.
+  prev?: { mailbox: string; uid: number } | null;
+}
+
+export async function saveDraft(
+  account: AccountRow,
+  input: DraftInput,
+): Promise<{ uid: number | null; mailbox: string | null }> {
+  const thread = getThread(account.id, input.threadId);
+  if (!thread) throw new Error("שרשור לא נמצא");
+  const contactId = thread.contact_id;
+  const contact = getContact(account.id, contactId);
+  if (!contact) throw new Error("איש קשר לא נמצא");
+
+  const msgs = getThreadMessages(account.id, input.threadId);
+  const parent =
+    (input.replyToMessageId && msgs.find((m) => m.message_id === input.replyToMessageId)) ||
+    msgs[msgs.length - 1] ||
+    null;
+
+  // Subject + threading headers, identical to sendReply, so the draft sits in the
+  // right conversation in other clients and re-files correctly if it's ever synced.
+  let subject = (thread.subject ?? parent?.subject ?? "").trim();
+  if (subject && !/^\s*(re|aw|sv|תגובה)\s*(\[\d+\])?\s*:/i.test(subject))
+    subject = `Re: ${subject}`;
+  const refSet = new Set<string>();
+  for (const r of (parent?.refs ?? "").split(/\s+/)) if (r) refSet.add(r);
+  for (const m of msgs) if (m.message_id) refSet.add(m.message_id);
+  if (parent?.message_id) refSet.add(parent.message_id);
+  let refs = [...refSet];
+  if (refs.length > 20) refs = [refs[0], ...refs.slice(refs.length - 19)];
+  const inReplyTo = parent?.message_id ?? null;
+
+  const domain = account.email.split("@")[1] || "dumbemail.local";
+  const messageId = `<${crypto.randomUUID()}@${domain}>`;
+
+  const self = normalizeEmail(account.email);
+  const isSelfChat = normalizeEmail(contact.email) === self;
+  const overrideTo: Recipient[] = [];
+  const seenTo = new Set<string>([self]);
+  for (const r of input.toOverride ?? []) {
+    const a = normalizeEmail(r.address);
+    if (!a || seenTo.has(a)) continue;
+    seenTo.add(a);
+    overrideTo.push({ address: a, name: r.name?.trim() || null });
+  }
+  const computed = computeRecipients({
+    replyAll: input.replyAll ?? true,
+    parent,
+    contact: { name: contact.name, email: contact.email },
+    selfEmail: account.email,
+  });
+  const to: Recipient[] = isSelfChat
+    ? [{ address: self, name: account.display_name?.trim() || null }]
+    : overrideTo.length
+      ? overrideTo
+      : computed.to;
+  const cc: Recipient[] = isSelfChat ? [] : overrideTo.length ? [] : computed.cc;
+  const asField = (r: Recipient) => (r.name ? { name: r.name, address: r.address } : r.address);
+
+  const bodyHtml =
+    input.bodyHtml && input.bodyHtml.trim()
+      ? `<div dir="auto">${sanitizeEmailHtml(input.bodyHtml)}</div>`
+      : textToHtml(input.body);
+  const fromAddr = resolveFrom(account, input.fromAddress);
+
+  const now = Date.now();
+  const mail: Mail.Options = {
+    from: account.display_name ? { name: account.display_name, address: fromAddr } : fromAddr,
+    to: to.length ? to.map(asField) : undefined,
+    cc: cc.length ? cc.map(asField) : undefined,
+    subject: subject || undefined,
+    text: input.body,
+    html: bodyHtml,
+    messageId,
+    inReplyTo: inReplyTo ?? undefined,
+    references: refs.length ? refs.join(" ") : undefined,
+    date: new Date(now),
+  };
+  const raw = await buildRaw(mail);
+  // Serialize IMAP work per account (the same lock the Sent-append uses) so a draft
+  // mirror can't race the per-account connection with a concurrent sync/send.
+  return withAccountLock(account.id, () =>
+    saveImapDraft(account, raw, new Date(now), input.prev ?? null),
+  );
+}
+
+/** Remove a previously-mirrored draft from IMAP (on send or discard). Best-effort:
+ *  a failure just leaves a stray draft in the real folder, never blocks the action. */
+export async function discardImapDraft(
+  account: AccountRow,
+  mailbox: string,
+  uid: number,
+): Promise<void> {
+  await withAccountLock(account.id, () => deleteImapDraft(account, mailbox, uid));
 }
 
 // ── Compose: start a brand-new conversation ─────────────────────────────────

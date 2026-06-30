@@ -648,12 +648,12 @@ function recompute(touched: Touched): void {
  * Sync new mail (and run the initial recent-batch on first login).
  * Returns how many new messages were stored.
  */
-export async function syncAccount(account: AccountRow): Promise<number> {
+export async function syncAccount(account: AccountRow, signal?: AbortSignal): Promise<number> {
   const touched: Touched = { contacts: new Set(), threads: new Set(), inserted: 0 };
   return withAccountLock(account.id, async () => {
     try {
       await withPooledClient(account, async (client) => {
-        const mailboxes = await pickSyncMailboxes(client, account.imap_host);
+        const mailboxes = await pickSyncMailboxes(client, account.imap_host, account.id);
 
         for (const mailbox of mailboxes) {
           const lock = await client.getMailboxLock(mailbox);
@@ -720,7 +720,7 @@ export async function syncAccount(account: AccountRow): Promise<number> {
             lock.release();
           }
         }
-      });
+      }, signal);
       markAccountSynced(account.id);
       return touched.inserted;
     } catch (err) {
@@ -751,12 +751,13 @@ export async function syncAccount(account: AccountRow): Promise<number> {
  */
 export async function backfillAccount(
   account: AccountRow,
+  signal?: AbortSignal,
 ): Promise<{ inserted: number; done: boolean }> {
   const touched: Touched = { contacts: new Set(), threads: new Set(), inserted: 0 };
   return withAccountLock(account.id, async () => {
     let done = false;
     await withPooledClient(account, async (client) => {
-      const mailboxes = await pickSyncMailboxes(client, account.imap_host);
+      const mailboxes = await pickSyncMailboxes(client, account.imap_host, account.id);
 
       for (const mailbox of mailboxes) {
         const state = getSyncState(account.id, mailbox);
@@ -787,7 +788,7 @@ export async function backfillAccount(
         const s = getSyncState(account.id, mailbox);
         return !s || s.fully_backfilled === 1 || (s.oldest_uid ?? 1) <= 1;
       });
-    });
+    }, signal);
     return { inserted: touched.inserted, done };
   });
 }
@@ -803,6 +804,7 @@ export async function searchAndImport(
   account: AccountRow,
   query: string,
   max = 40,
+  signal?: AbortSignal,
 ): Promise<{ imported: number; more: boolean }> {
   const q = query.trim();
   if (q.length < 2) return { imported: 0, more: false };
@@ -811,7 +813,7 @@ export async function searchAndImport(
     let imported = 0;
     let more = false;
     await withPooledClient(account, async (client) => {
-      const mailboxes = await pickSyncMailboxes(client, account.imap_host);
+      const mailboxes = await pickSyncMailboxes(client, account.imap_host, account.id);
       for (const mailbox of mailboxes) {
         if (imported >= max) {
           more = true;
@@ -849,7 +851,7 @@ export async function searchAndImport(
         }
       }
       recompute(touched);
-    });
+    }, signal);
     // Report rows actually inserted (cross-mailbox Message-ID dedup may drop a
     // few fetched ones), while paging above stays keyed off what we fetched.
     return { imported: touched.inserted, more };
@@ -1245,7 +1247,7 @@ async function locateServerCopies(
   const found = new Map<string, { mailbox: string; uid: number }>();
   const wanted = [...new Set(messageIds.filter((m): m is string => !!m))];
   if (wanted.length === 0) return found;
-  const mailboxes = await pickSyncMailboxes(client, account.imap_host);
+  const mailboxes = await pickSyncMailboxes(client, account.imap_host, account.id);
   for (const mailbox of mailboxes) {
     if (found.size === wanted.length) break;
     let lock: Awaited<ReturnType<typeof client.getMailboxLock>>;
@@ -1527,6 +1529,7 @@ export async function openThread(
   account: AccountRow,
   threadId: string,
   opts: { markRead?: boolean } = {},
+  signal?: AbortSignal,
 ): Promise<{ bodiesFetched: number; bodiesError: boolean }> {
   // markRead is DELIBERATELY decoupled from the body fetch. Opening a chat fires an
   // async body load; if the user backs out mid-load to another chat, that request
@@ -1695,7 +1698,7 @@ export async function openThread(
               lock.release();
             }
           }
-        });
+        }, signal);
       });
     } catch {
       // Non-fatal: fall back to cached bodies/snippets. Signal it so the UI can
@@ -1763,7 +1766,11 @@ const RECONCILE_TIMEOUT_MS = 25_000;
  * it yet, or a provider that rewrote the Message-ID) leaves uid 0 and the next open
  * retries. Once adopted, the message is no longer pending, so the search stops.
  */
-export async function reconcileSentUids(account: AccountRow, threadId: string): Promise<void> {
+export async function reconcileSentUids(
+  account: AccountRow,
+  threadId: string,
+  signal?: AbortSignal,
+): Promise<void> {
   // Only chase RECENT sends. A message that's still uid 0 after a week won't ever
   // reconcile (a provider that rewrote its Message-ID), so searching it on every
   // open is pure connection churn — bound it. Gmail files within seconds, so this
@@ -1783,20 +1790,24 @@ export async function reconcileSentUids(account: AccountRow, threadId: string): 
       // timeout we reject, release the lock immediately, and (via the outer catch) just
       // leave uid 0 to retry on the next open. The abandoned search keeps its own pooled
       // connection, cleaned up by withPooledClient when it finally settles.
-      const work = withPooledClient(account, async (client) => {
-        const found = await locateServerCopies(
-          client,
-          account,
-          pendingSent.map((m) => m.message_id),
-        );
-        for (const m of pendingSent) {
-          const mid = m.message_id;
-          const hit = mid ? found.get(mid) : undefined;
-          if (mid && hit) {
-            adoptServerIdentity(m.id, mid, hit.mailbox, hit.uid, m.has_attachments === 1);
+      const work = withPooledClient(
+        account,
+        async (client) => {
+          const found = await locateServerCopies(
+            client,
+            account,
+            pendingSent.map((m) => m.message_id),
+          );
+          for (const m of pendingSent) {
+            const mid = m.message_id;
+            const hit = mid ? found.get(mid) : undefined;
+            if (mid && hit) {
+              adoptServerIdentity(m.id, mid, hit.mailbox, hit.uid, m.has_attachments === 1);
+            }
           }
-        }
-      });
+        },
+        signal,
+      );
       let timer: ReturnType<typeof setTimeout> | undefined;
       const guard = new Promise<never>((_, reject) => {
         timer = setTimeout(

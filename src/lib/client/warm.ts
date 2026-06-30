@@ -10,10 +10,14 @@
 // read. Best-effort and gentle: sequential, and any single failure just leaves
 // that one entry uncached.
 import { api } from "./api";
-import { saveMessages, saveThreads } from "./snapshot";
-import type { ContactDTO, GroupThreadDTO } from "@/lib/api/dto";
+import { getMessages, saveMessages, saveThreads } from "./snapshot";
+import type { ContactDTO, GroupThreadDTO, ThreadDTO } from "@/lib/api/dto";
 
 const TOP_N = 5;
+// When a contact's topic list opens, warm this many of its top topics so tapping one
+// is instant. Kept small + body-free: each is a relay-thread round-trip that does NOT
+// open IMAP (withBodies=false → no openThread), so it adds no provider login load.
+const TOP_THREADS = 4;
 
 // The top contacts as they appear in the inbox "all" view: real 1:1 chats in the
 // Inbox (not archived) and not still snoozed. Recency-sorted from the server.
@@ -24,6 +28,23 @@ function topContacts(contacts: ContactDTO[]): ContactDTO[] {
       (c) => c.hasDirect && c.inInbox && !(c.snoozedUntil != null && c.snoozedUntil > now),
     )
     .slice(0, TOP_N);
+}
+
+/** Warm the top topics of a contact whose topic list just opened, so tapping any of
+ *  them paints instantly from the snapshot instead of waiting on the relay round-trip.
+ *  Body-free + skips already-cached topics; sequential and best-effort, so a failure
+ *  (or a tripped provider breaker) just leaves that one uncached. */
+export async function warmThreads(account: string, threads: ThreadDTO[]): Promise<void> {
+  if (typeof navigator !== "undefined" && !navigator.onLine) return;
+  for (const tThread of threads.slice(0, TOP_THREADS)) {
+    if (getMessages(account, tThread.id)) continue; // already instant — don't re-fetch
+    try {
+      const m = await api.messages(tThread.id, false, false, false);
+      saveMessages(account, tThread.id, m.thread, m.contact, m.messages);
+    } catch {
+      /* leave this topic uncached — opening it falls back to the local/relay paint */
+    }
+  }
 }
 
 export async function warmInbox(

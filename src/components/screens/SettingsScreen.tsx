@@ -20,6 +20,7 @@ import {
   Trash2,
   Eraser,
   ChevronLeft,
+  RotateCcw,
 } from "lucide-react";
 import { Header } from "@/components/Header";
 import { useScreenBack } from "@/components/util/useBackClose";
@@ -30,6 +31,7 @@ import { WipeDialog } from "@/components/WipeDialog";
 import { Flag } from "@/components/ui/Flag";
 import { usePrefs } from "@/components/prefs/PrefsProvider";
 import { api } from "@/lib/client/api";
+import { useSyncHealth } from "@/lib/client/sync-health";
 import { THEMES, type ThemeKey } from "@/lib/themes";
 import { WALLPAPERS, type WallpaperKey } from "@/lib/wallpapers";
 import {
@@ -92,6 +94,11 @@ export function SettingsScreen({
   const [nameSaved, setNameSaved] = useState(false);
   const [syncNote, setSyncNote] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
+  // While the sync breaker is backing off (often a provider throttle), soft-gate the
+  // HEAVY "reset sync" — it drops cursors + re-pulls everything, the worst thing to do
+  // into a throttle. Reading/writing/cached browsing stay fully available.
+  const syncHealth = useSyncHealth();
   // Opens the log-out dialog (log out only vs. erase everything from the server).
   const [logoutOpen, setLogoutOpen] = useState(false);
   const [wipeOpen, setWipeOpen] = useState(false);
@@ -128,6 +135,21 @@ export function SettingsScreen({
       setSyncNote(t("chats.syncFailed"));
     } finally {
       setSyncing(false);
+    }
+  }
+
+  // Escape hatch for a wedged sync (cursors advanced but the list looks empty): drop
+  // the cursors + force a clean full re-pull, keeping cached mail. See api.reconnect.
+  async function reconnectNow() {
+    setReconnecting(true);
+    setSyncNote(null);
+    try {
+      await api.reconnect();
+      setSyncNote(t("settings.sync.reconnectDone"));
+    } catch {
+      setSyncNote(t("chats.syncFailed"));
+    } finally {
+      setReconnecting(false);
     }
   }
 
@@ -312,6 +334,11 @@ export function SettingsScreen({
           />
           <div className="px-4 py-3" style={{ opacity: prefs.autoSync ? 1 : 0.5 }}>
             <div className="mb-2 text-[0.8125rem] font-medium">{t("settings.sync.interval")}</div>
+            {!prefs.autoSync && (
+              <p className="mb-2 text-[0.75rem]" style={{ color: "var(--muted)" }}>
+                {t("settings.sync.intervalDisabled")}
+              </p>
+            )}
             <div className="flex flex-wrap gap-2">
               {SYNC_INTERVALS.map((sec) => {
                 const selected = prefs.syncIntervalSec === sec;
@@ -625,6 +652,20 @@ export function SettingsScreen({
               {syncing ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
               {t("settings.data.syncNow")}
             </button>
+            {/* Reconnect / reset sync — the escape hatch when chats look stuck/empty:
+                drops the cursors and re-pulls everything, keeping cached mail. */}
+            <button
+              onClick={reconnectNow}
+              disabled={reconnecting || syncing || syncHealth.open}
+              className="mt-2 flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium disabled:opacity-60"
+              style={{ border: "1px solid var(--border)" }}
+            >
+              {reconnecting ? <Loader2 className="h-4 w-4 animate-spin" /> : <RotateCcw className="h-4 w-4" />}
+              {t("settings.sync.reconnectBtn")}
+            </button>
+            <p className="mt-2 text-[0.6875rem]" style={{ color: "var(--muted)" }}>
+              {syncHealth.open ? t("settings.sync.reconnectThrottled") : t("settings.sync.reconnectHint")}
+            </p>
             {syncNote && <p className="mt-2 text-[0.75rem]" style={{ color: "var(--muted)" }}>{syncNote}</p>}
           </div>
           {/* "Fresh start": wipe all this account's data (here + on the server) but

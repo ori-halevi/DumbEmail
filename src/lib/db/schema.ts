@@ -36,6 +36,17 @@ CREATE TABLE IF NOT EXISTS accounts (
   started_at       INTEGER
 );
 
+-- Operator pre-approvals: emails the admin cleared to skip the approval gate
+-- BEFORE the person has ever logged in (no account row exists yet, and we can't
+-- create one — an account needs real IMAP credentials we don't have). At first
+-- login the login route checks this allowlist; a match admits the new account as
+-- 'active' instead of 'pending' and the entry is consumed. Durable + non-secret
+-- (just an address the operator vouched for), so it lives on the server disk.
+CREATE TABLE IF NOT EXISTS preapproved_emails (
+  email      TEXT PRIMARY KEY,   -- lowercased
+  created_at INTEGER NOT NULL
+);
+
 -- Resolved contact photos (the 🟡 local-enrichment layer). NOT account-scoped:
 -- a photo depends only on the address/domain (BIMI logo, Gravatar, site favicon),
 -- so it's identical for every user and shared across the whole instance. data is

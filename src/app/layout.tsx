@@ -38,6 +38,12 @@ const heebo = Heebo({
   subsets: ["hebrew", "latin"],
   variable: "--font-app",
   display: "swap",
+  // Don't force-preload every subset. Next preloads one <link rel=preload> per
+  // subset, but this app is Hebrew-first, so the not-yet-rendered slice trips
+  // Chrome's "preloaded but not used within a few seconds" warning. With
+  // display:swap the slices still load on demand via @font-face (fallback shown
+  // first, no FOIT), so dropping the preload only removes the noise.
+  preload: false,
 });
 
 export const metadata: Metadata = {

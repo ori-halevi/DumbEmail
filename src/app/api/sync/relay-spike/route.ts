@@ -133,14 +133,14 @@ export async function POST(req: NextRequest) {
     // older → backfill older history; search → IMAP SEARCH+import; else new mail.
     const result = await runWithDb(mem, () =>
       client.mode === "older"
-        ? backfillAccount(acct)
+        ? backfillAccount(acct, req.signal)
         : client.mode === "search"
-          ? searchAndImport(acct, client.query ?? "", client.max ?? 40).then((r) => ({
+          ? searchAndImport(acct, client.query ?? "", client.max ?? 40, req.signal).then((r) => ({
               inserted: r.imported,
               done: false,
               more: r.more,
             }))
-          : syncAccount(acct).then((n) => ({ inserted: n, done: false })),
+          : syncAccount(acct, req.signal).then((n) => ({ inserted: n, done: false })),
     );
     const newCount = result.inserted;
     const backfillDone = result.done;
@@ -254,6 +254,15 @@ export async function POST(req: NextRequest) {
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    // The provider circuit breaker tripped (Gmail throttling our IP): surface it as a
+    // distinct transient back-off — 503 + code — so the client shows the CALM "showing
+    // saved mail, updating slowly" framing (and paces off) instead of a hard error.
+    if ((err as { code?: string })?.code === "PROVIDER_THROTTLED") {
+      return NextResponse.json(
+        { error: msg, code: "PROVIDER_THROTTLED" },
+        { status: 503 },
+      );
+    }
     return NextResponse.json({ error: `relay spike נכשל: ${msg}` }, { status: 502 });
   } finally {
     // Close = the in-RAM DB (and everything the engine wrote) is gone. The whole

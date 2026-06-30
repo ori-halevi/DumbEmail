@@ -3,7 +3,7 @@ import { z } from "zod";
 import { detectImapServer } from "@/lib/imap/providers";
 import { verifyCredentials } from "@/lib/imap/client";
 import { encrypt } from "@/lib/crypto";
-import { createAccount, countAccounts } from "@/lib/db/queries";
+import { createAccount, countAccounts, consumePreapproval } from "@/lib/db/queries";
 import { addAccountToSession } from "@/lib/auth/session";
 import { isAdminEmail, requireApproval, hasConfiguredAdmins } from "@/lib/auth/admin";
 import { resolvesToPublicOnly } from "@/lib/security/ssrf";
@@ -82,6 +82,12 @@ export const POST = withRoute(async (req: Request) => {
   // always reach the panel. Existing accounts keep whatever status they have.
   let initialStatus: "pending" | "active" =
     requireApproval() && !isAdminEmail(email) ? "pending" : "active";
+  // The operator can pre-clear an email in /admin before the person ever signs up.
+  // A match admits this first login straight to 'active' and spends the entry, so
+  // it's a one-time grant (a later re-creation isn't silently pre-approved).
+  if (initialStatus === "pending" && consumePreapproval(email)) {
+    initialStatus = "active";
+  }
   // Bootstrap safety net: if approval is required but NO admin email was
   // configured, the very first account would be stuck 'pending' with no one able
   // to approve it (and /admin unreachable) — a permanently bricked instance. Let

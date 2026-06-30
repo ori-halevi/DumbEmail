@@ -115,6 +115,19 @@ export async function removeAccountFromSession(
   return getAccountById(active) ?? getAccountById(accounts[0].accountId) ?? null;
 }
 
+/** Resolve a logged-in account's id by its email (case-insensitive), or null if
+ *  that email isn't part of the CURRENT session. Lets logout / "forget" act on the
+ *  exact account the UI named the user, instead of always targeting the active one
+ *  — which can differ (another tab moved the active pointer, or a stale render), and
+ *  whose mismatch is what made a single-account action hit the wrong mailbox. */
+export async function sessionAccountIdByEmail(email: string): Promise<string | null> {
+  const data = await readSession();
+  if (!data) return null;
+  const e = email.trim().toLowerCase();
+  const entry = data.accounts.find((a) => a.email.trim().toLowerCase() === e);
+  return entry?.accountId ?? null;
+}
+
 /**
  * Guard for endpoints that consume server resources (IMAP/SMTP). Returns the
  * account only if it's logged in AND approved ('active'); otherwise a typed

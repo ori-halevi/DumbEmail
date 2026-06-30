@@ -535,6 +535,27 @@ body.dragging-x * {
   animation: skeleton-shimmer 1.5s ease-in-out infinite;
 }
 
+/* Block-level skeleton (avatars, ghost bubbles, list rows) for the route loading
+   fallbacks — same shimmer as .skeleton-line but driven off the theme's --muted so
+   it reads on the page background (not currentColor, which is for in-bubble use). */
+.dumb-skeleton {
+  background-color: color-mix(in srgb, var(--muted) 16%, transparent);
+  background-image: linear-gradient(
+    90deg,
+    transparent 18%,
+    color-mix(in srgb, var(--muted) 28%, transparent) 50%,
+    transparent 82%
+  );
+  background-size: 200% 100%;
+  background-repeat: no-repeat;
+  animation: skeleton-shimmer 1.4s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .dumb-skeleton {
+    animation: none;
+  }
+}
+
 /* A gentle entrance for message bubbles, so threads and new mail ease in
    rather than snapping into place. */
 @keyframes bubble-in {

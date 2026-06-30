@@ -97,7 +97,9 @@ export function LogoutDialog({
     setStep("working");
     let target = { email, active: false };
     try {
-      const r = await api.logout(false);
+      // Pass the dialog's own `email` so the server logs out exactly the mailbox the
+      // user is looking at — not whatever the active pointer happens to be.
+      const r = await api.logout(false, email);
       target = { email: r.removed ?? email, active: !!r.active };
     } catch {
       // Logout request failed — clear locally anyway and fall back to the login page.
@@ -116,7 +118,8 @@ export function LogoutDialog({
     setBusy(true);
     setStep("working");
     try {
-      const r = await api.forget();
+      // Erase exactly the account this dialog names, not the active one.
+      const r = await api.forget(email);
       const target = { email: r.email ?? email, active: !!r.active };
       setStillIn(target.active);
       setLeaving(target);

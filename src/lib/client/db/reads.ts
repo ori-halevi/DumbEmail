@@ -56,7 +56,11 @@ const CONTACTS_BASE = `
          (SELECT COUNT(*) FROM threads t
                  WHERE t.account_id = c.account_id AND t.contact_id = c.id
                    AND t.is_group = 0
-                   AND EXISTS(SELECT 1 FROM messages m WHERE m.thread_id = t.id)) AS thread_count
+                   AND EXISTS(SELECT 1 FROM messages m WHERE m.thread_id = t.id)) AS thread_count,
+         (SELECT d.html FROM drafts d
+                  JOIN threads t ON t.id = d.thread_id
+                 WHERE d.account_id = c.account_id AND t.contact_id = c.id
+                 ORDER BY d.updated_at DESC LIMIT 1) AS draft_html
     FROM contacts c
     LEFT JOIN contact_state cs
       ON cs.account_id = c.account_id AND cs.contact_id = c.id
@@ -73,6 +77,7 @@ export interface ContactListRowLocal {
   message_count: number;
   custom_name: string | null;
   pinned: number | null;
+  draft_html: string | null;
   [key: string]: unknown;
 }
 
@@ -117,6 +122,7 @@ export interface ThreadRowLocal {
   message_count: number;
   unread_count: number;
   is_group: number;
+  draft_html: string | null;
   [key: string]: unknown;
 }
 
@@ -130,7 +136,10 @@ export async function getThreadsForContactLocal(
   contactId: string,
 ): Promise<ThreadRowLocal[]> {
   return clientAll<ThreadRowLocal>(
-    `SELECT * FROM threads
+    `SELECT threads.*,
+            (SELECT html FROM drafts d
+              WHERE d.account_id = threads.account_id AND d.thread_id = threads.id) AS draft_html
+       FROM threads
       WHERE account_id = ? AND contact_id = ? AND is_group = 0
         AND EXISTS(SELECT 1 FROM messages m WHERE m.thread_id = threads.id)
       ORDER BY (last_message_at IS NULL), last_message_at DESC`,
@@ -150,6 +159,7 @@ export interface GroupThreadRowLocal {
   muted: number | null;
   archived: number | null;
   in_inbox: number;
+  draft_html?: string | null;
   [key: string]: unknown;
 }
 
@@ -160,7 +170,9 @@ export async function getGroupsLocal(accountId: string): Promise<GroupThreadRowL
     `SELECT t.id, t.contact_id, t.subject, t.snippet, t.last_message_at,
             t.unread_count, t.participants_json, ts.custom_name, ts.muted, ts.archived,
             EXISTS(SELECT 1 FROM messages m
-                    WHERE m.thread_id = t.id AND m.in_inbox = 1) AS in_inbox
+                    WHERE m.thread_id = t.id AND m.in_inbox = 1) AS in_inbox,
+            (SELECT html FROM drafts d
+              WHERE d.account_id = t.account_id AND d.thread_id = t.id) AS draft_html
        FROM threads t
        LEFT JOIN thread_state ts
          ON ts.account_id = t.account_id AND ts.thread_id = t.id

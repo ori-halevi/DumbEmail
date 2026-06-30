@@ -78,6 +78,46 @@ export function createAccount(input: {
   return getAccountById(id)!;
 }
 
+// ── Pre-approvals (operator allowlist) ───────────────────────────────────────
+// Emails the admin cleared before the person has signed up. Consumed at first
+// login (see the login route), which admits them as 'active' instead of 'pending'.
+
+export interface PreapprovalRow {
+  email: string;
+  created_at: number;
+}
+
+/** Add an email to the pre-approval allowlist (idempotent — re-adding just keeps
+ *  the existing entry). Stored lowercased to match the login lookup. */
+export function addPreapproval(email: string): void {
+  db.prepare(
+    `INSERT INTO preapproved_emails (email, created_at) VALUES (?, ?)
+       ON CONFLICT(email) DO NOTHING`,
+  ).run(email.toLowerCase(), Date.now());
+}
+
+/** Remove an email from the allowlist (the admin changed their mind). */
+export function removePreapproval(email: string): void {
+  db.prepare(`DELETE FROM preapproved_emails WHERE email = ?`).run(email.toLowerCase());
+}
+
+/** Every pending pre-approval, newest first — for the admin list. */
+export function listPreapprovals(): PreapprovalRow[] {
+  return db
+    .prepare(`SELECT email, created_at FROM preapproved_emails ORDER BY created_at DESC`)
+    .all() as PreapprovalRow[];
+}
+
+/** Atomically claim a pre-approval at login: deletes the row and reports whether
+ *  it existed, so a matched email is admitted as 'active' AND the entry is spent
+ *  (a single sign-up consumes it — it doesn't pre-approve future re-creations). */
+export function consumePreapproval(email: string): boolean {
+  const res = db
+    .prepare(`DELETE FROM preapproved_emails WHERE email = ?`)
+    .run(email.toLowerCase());
+  return res.changes > 0;
+}
+
 /** How many accounts exist at all — used to detect the very first login so a
  *  no-admin deploy can bootstrap instead of dead-locking on the approval gate. */
 export function countAccounts(): number {

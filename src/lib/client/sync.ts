@@ -7,6 +7,7 @@
 import { initClientDb, clientAll, clientExec, clientBatch, type BatchStep } from "./db/client-db";
 import { getActiveAccountId } from "./db/reads";
 import { relayPost } from "./relay";
+import { recordSyncSuccess, recordSyncFailure, requestManualRetry } from "./sync-health";
 import { getActiveAccountEmail, setActiveAccountEmail } from "./active-account";
 import { THREAD_AGGREGATE_SET, CONTACT_AGGREGATE_SET } from "@/lib/db/aggregate-sql";
 
@@ -254,9 +255,25 @@ function enqueue<T>(fn: () => Promise<T>): Promise<T> {
  *  Concurrent calls share the single in-flight round. */
 export function runClientSync(): Promise<SyncResult> {
   if (!syncInFlight) {
-    syncInFlight = enqueue(() => doClientSync("new")).finally(() => {
-      syncInFlight = null;
-    });
+    // Feed every new-mail round into the client circuit breaker: a clean round clears
+    // the breaker, a failure counts toward backing off the poll + an honest status.
+    // (Re-throw so callers still see the real error — the breaker only observes.)
+    const startedAt = Date.now();
+    syncInFlight = enqueue(() => doClientSync("new"))
+      .then(
+        (r) => {
+          // Pass total wall-clock so a slow (throttled) round paces the next poll.
+          recordSyncSuccess(Date.now() - startedAt);
+          return r;
+        },
+        (e) => {
+          recordSyncFailure(e);
+          throw e;
+        },
+      )
+      .finally(() => {
+        syncInFlight = null;
+      });
   }
   return syncInFlight;
 }
@@ -503,6 +520,23 @@ async function doClientSync(mode: "new" | "older" = "new"): Promise<SyncResult> 
     accountId: resp.delta.account ? String(resp.delta.account.id) : null,
     done: resp.backfillDone ?? false,
   };
+}
+
+/** User-driven "reconnect / reset sync": drop THIS account's UID cursors so the next
+ *  round does a CLEAN full re-fetch instead of an incremental one — the escape hatch
+ *  for a store that wedged into "advanced cursors but empty list" (the relay syncs
+ *  from a stale position, finds nothing, and the mailbox looks permanently empty).
+ *  Cached mail is kept (it's re-reconciled on the full pull), so this is far lighter
+ *  than a full wipe. Also closes the circuit breaker so the attempt runs immediately.
+ *  Mirrors the in-sync self-heal (doClientSync), but on explicit user demand. */
+export async function reconnectSync(): Promise<SyncResult> {
+  await initClientDb();
+  const accountId = await getActiveAccountId();
+  if (accountId) {
+    await clientExec(`DELETE FROM sync_state WHERE account_id = ?`, [accountId]);
+  }
+  requestManualRetry();
+  return runClientSync();
 }
 
 /** Remote IMAP search through the relay: import matches and persist the delta into

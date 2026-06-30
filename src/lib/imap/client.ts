@@ -1,5 +1,6 @@
 // Thin wrapper around imapflow: build/connect clients and pick mailboxes.
 import { ImapFlow } from "imapflow";
+import { simpleParser } from "mailparser";
 import type { AccountRow } from "../db/types";
 import { getImapAuth } from "./auth";
 import { env } from "../env";
@@ -25,11 +26,14 @@ export function buildClient(creds: ImapCreds): ImapFlow {
     logger: false,
     // Bound every phase so a wedged server can't pin the per-account lock
     // indefinitely (which would stall all of that account's sync/send/open work).
-    // socketTimeout is INACTIVITY, so it stays comfortably above a slow large
-    // fetch while still capping a truly dead connection.
+    // socketTimeout is INACTIVITY: kept high (5 min) so a POOLED connection can sit
+    // warm between polls and be reused WITHOUT a fresh LOGIN — re-logins are the
+    // expensive op that triggers Gmail's per-IP throttle, so reuse is the whole point
+    // of keeping it alive (see pool IDLE_TTL_MS). A genuinely hung OPERATION is caught
+    // far sooner by withAccountLock's 150s backstop, so a long socket idle is safe.
     connectionTimeout: 20_000,
     greetingTimeout: 16_000,
-    socketTimeout: 120_000,
+    socketTimeout: 300_000,
     // Validate the server certificate by default. Public providers all have
     // valid certs; skipping validation would expose the app password to MITM.
     // Opt out only for internal/self-signed servers via ALLOW_INSECURE_TLS.
@@ -93,7 +97,33 @@ export async function connectForAccount(account: AccountRow): Promise<ImapFlow> 
  * Sent (both sides of a conversation) plus Archive, so mail moved out of the
  * inbox still shows up — matching the completeness Gmail users get.
  */
-export async function pickSyncMailboxes(client: ImapFlow, host: string): Promise<string[]> {
+// The set of mailboxes to sync almost never changes (it's the provider's special-use
+// folders), but `client.list()` is a real round-trip — measured at 5–10s on EVERY
+// sync/search/reconcile when Gmail is throttling the server's IP. Cache the result per
+// account so we pay LIST once per TTL, not on every operation. Keyed by account id
+// (NOT host) because Gmail's special-use folder PATHS can be localized per account.
+const mailboxCache = new Map<string, { paths: string[]; expires: number }>();
+const MAILBOX_CACHE_TTL_MS = 10 * 60_000;
+
+export async function pickSyncMailboxes(
+  client: ImapFlow,
+  host: string,
+  accountId?: string,
+): Promise<string[]> {
+  if (accountId) {
+    const hit = mailboxCache.get(accountId);
+    if (hit && hit.expires > Date.now()) return hit.paths;
+  }
+  const paths = await computeSyncMailboxes(client, host);
+  // Only cache a non-empty result — an empty list usually means a transient LIST
+  // failure (throttled/dropped), and caching it would blank the account for the TTL.
+  if (accountId && paths.length) {
+    mailboxCache.set(accountId, { paths, expires: Date.now() + MAILBOX_CACHE_TTL_MS });
+  }
+  return paths;
+}
+
+async function computeSyncMailboxes(client: ImapFlow, host: string): Promise<string[]> {
   const list = await client.list();
   const bySpecialUse = (use: string) =>
     list.find((m) => m.specialUse === use)?.path;
@@ -147,5 +177,146 @@ export async function appendToSentMailbox(
     await client.append(sent, raw, ["\\Seen"], date);
   } finally {
     await client.logout().catch(() => {});
+  }
+}
+
+/**
+ * Mirror an unsent draft into the account's REAL IMAP Drafts mailbox (the fidelity
+ * LAW: the draft must exist in the actual account, so it shows in Gmail/Apple Mail
+ * and crosses to the user's other devices — not only in our local OPFS copy).
+ * Marked `\Draft`, never `\Seen` (it's unsent). To keep the folder to ONE draft per
+ * conversation, the previously-mirrored copy (when its coordinates are known) is
+ * deleted before the new one is appended. Returns the new UID + mailbox path so the
+ * caller can record where it landed (for the next replace, and for delete-on-send).
+ * UID is null when the server lacks UIDPLUS (no append UID) — then we simply can't
+ * track it for a later replace/delete, and accept a possible stray draft.
+ */
+export async function saveImapDraft(
+  account: AccountRow,
+  raw: Buffer,
+  date: Date,
+  prev: { mailbox: string; uid: number } | null,
+): Promise<{ uid: number | null; mailbox: string | null }> {
+  const client = await connectForAccount(account);
+  try {
+    const list = await client.list();
+    const drafts =
+      list.find((m) => m.specialUse === "\\Drafts")?.path ??
+      list.find((m) => /drafts?/i.test(m.path))?.path;
+    if (!drafts) return { uid: null, mailbox: null }; // no Drafts mailbox — nothing to do
+    if (prev?.uid && prev.mailbox) await removeImapMessage(client, prev.mailbox, prev.uid);
+    const res = await client.append(drafts, raw, ["\\Draft"], date);
+    const uid = res && typeof res === "object" ? (res.uid ?? null) : null;
+    return { uid, mailbox: drafts };
+  } finally {
+    await client.logout().catch(() => {});
+  }
+}
+
+/** Remove a draft we previously mirrored to IMAP — called once the message is sent
+ *  (or the draft is discarded), so a sent conversation leaves no orphan in Drafts. */
+export async function deleteImapDraft(
+  account: AccountRow,
+  mailbox: string,
+  uid: number,
+): Promise<void> {
+  const client = await connectForAccount(account);
+  try {
+    await removeImapMessage(client, mailbox, uid);
+  } finally {
+    await client.logout().catch(() => {});
+  }
+}
+
+/** A parsed draft from the user's real IMAP Drafts mailbox — enough to match it to a
+ *  local conversation (threading headers) and restore it into the composer (html/text). */
+export interface ImapDraftSummary {
+  uid: number;
+  mailbox: string;
+  inReplyTo: string | null;
+  references: string[];
+  to: { address: string; name: string | null }[];
+  subject: string | null;
+  html: string | null;
+  text: string | null;
+  date: number;
+  // True when this is the WHOLE folder (≤ limit) — the caller only reconciles
+  // (deletes) local drafts whose IMAP copy vanished when it saw the complete folder.
+  complete?: boolean;
+}
+
+/**
+ * READ-ONLY snapshot of the account's real Drafts mailbox — for syncing drafts the
+ * OTHER way: drafts authored in another client (Gmail/Apple Mail) surface in the
+ * right DumbEmail chat, and a draft sent/deleted elsewhere can be reconciled away.
+ * Never mutates the mailbox. Bounded to the most-recent `limit` messages (drafts
+ * folders are small; a huge one just won't be fully reconciled). `complete` reports
+ * whether the whole folder fit, so the caller knows a "missing" draft is really gone.
+ */
+export async function listImapDrafts(
+  account: AccountRow,
+  limit = 100,
+): Promise<{ drafts: ImapDraftSummary[]; complete: boolean }> {
+  const client = await connectForAccount(account);
+  try {
+    const list = await client.list();
+    const drafts =
+      list.find((m) => m.specialUse === "\\Drafts")?.path ??
+      list.find((m) => /drafts?/i.test(m.path))?.path;
+    if (!drafts) return { drafts: [], complete: true };
+    const out: ImapDraftSummary[] = [];
+    const lock = await client.getMailboxLock(drafts);
+    let complete = true;
+    try {
+      const mb = client.mailbox;
+      const total = mb && typeof mb === "object" ? mb.exists : 0;
+      if (!total) return { drafts: [], complete: true };
+      const from = Math.max(1, total - limit + 1);
+      complete = from === 1;
+      for await (const msg of client.fetch(`${from}:*`, { uid: true, source: true })) {
+        if (!msg.source) continue;
+        const parsed = await simpleParser(msg.source as Buffer);
+        const refs = parsed.references
+          ? Array.isArray(parsed.references)
+            ? parsed.references
+            : [parsed.references]
+          : [];
+        const to = (parsed.to ? (Array.isArray(parsed.to) ? parsed.to : [parsed.to]) : [])
+          .flatMap((a) => a.value ?? [])
+          .map((a) => ({ address: a.address ?? "", name: a.name || null }))
+          .filter((a) => a.address);
+        out.push({
+          uid: msg.uid,
+          mailbox: drafts,
+          inReplyTo: parsed.inReplyTo ?? null,
+          references: refs,
+          to,
+          subject: parsed.subject ?? null,
+          html: typeof parsed.html === "string" ? parsed.html : null,
+          text: parsed.text ?? null,
+          date: parsed.date ? parsed.date.getTime() : Date.now(),
+        });
+      }
+    } finally {
+      lock.release();
+    }
+    return { drafts: out, complete };
+  } finally {
+    await client.logout().catch(() => {});
+  }
+}
+
+/** Delete one message by UID within a mailbox, swallowing "already gone" (the draft
+ *  may have been sent/edited from another client between our read and this call). */
+async function removeImapMessage(client: ImapFlow, mailbox: string, uid: number): Promise<void> {
+  try {
+    const lock = await client.getMailboxLock(mailbox);
+    try {
+      await client.messageDelete(String(uid), { uid: true });
+    } finally {
+      lock.release();
+    }
+  } catch {
+    /* the message was already gone — nothing to clean up */
   }
 }
