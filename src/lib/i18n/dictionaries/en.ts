@@ -451,7 +451,7 @@ export const en = {
   "settings.sync.reconnectDone": "Sync reset — re-pulling everything",
   "settings.section.chats": "Chats & composing",
   "settings.chats.enterToSend": "Enter sends the message",
-  "settings.chats.enterToSendHint": "When off, Enter adds a newline and the button sends",
+  "settings.chats.enterToSendHint": "With a physical keyboard (desktop). When off, Enter adds a newline and the button sends. On mobile, Enter always adds a newline — the button sends",
   "settings.chats.loadImages": "Always load images",
   "settings.chats.loadImagesHint": "Off keeps remote images blocked so senders can't track when you open mail; you can still reveal them per message",
   "settings.chats.signature": "Signature",

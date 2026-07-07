@@ -3243,12 +3243,15 @@ export function ChatScreen({
                   void send();
                   return;
                 }
-                // Enter sends; Shift+Enter is always a newline. On desktop a real
-                // pointer always sends on Enter (standard chat-app behaviour); on
-                // touch we honour the "Enter to send" preference (default: newline,
-                // button sends). Skip while an IME is composing so Enter confirming
-                // a candidate doesn't fire off a half-typed message.
-                const enterSends = finePointer || prefs.enterToSend;
+                // Shift+Enter is always a newline. Enter-to-send is a KEYBOARD
+                // behaviour, so it needs a real pointer (mouse/trackpad ⇒ physical
+                // keyboard). On touch, Enter is ALWAYS a newline — the soft
+                // keyboard's return key must never fire off a message; the send
+                // button sends (matching WhatsApp/Telegram). The "Enter to send"
+                // pref then only tunes desktop (default on; turn off for
+                // newline-on-Enter there too). Skip while an IME is composing so
+                // Enter confirming a candidate doesn't send a half-typed message.
+                const enterSends = finePointer && prefs.enterToSend;
                 if (enterSends && e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
                   void send();

@@ -452,7 +452,7 @@ export const he: Messages = {
   "settings.sync.reconnectDone": "הסנכרון אופס — מושך הכול מחדש",
   "settings.section.chats": "שיחות וכתיבה",
   "settings.chats.enterToSend": "Enter שולח את ההודעה",
-  "settings.chats.enterToSendHint": "כשכבוי — Enter יורד שורה, ושליחה בלחיצה על הכפתור",
+  "settings.chats.enterToSendHint": "עם מקלדת פיזית (מחשב). כשכבוי — Enter יורד שורה, ושולחים בכפתור. במובייל Enter תמיד יורד שורה ושולחים בכפתור",
   "settings.chats.loadImages": "תמיד טען תמונות",
   "settings.chats.loadImagesHint": "כשכבוי — תמונות חיצוניות נחסמות כדי ששולחים לא יוכלו לעקוב מתי פתחת את המייל; אפשר תמיד להציג אותן לכל הודעה בנפרד",
   "settings.chats.signature": "חתימה",
