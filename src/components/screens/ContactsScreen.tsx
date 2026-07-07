@@ -249,6 +249,10 @@ export function ContactsScreen({
   const [remoteMore, setRemoteMore] = useState(false);
   const [confirmSearchAll, setConfirmSearchAll] = useState(false);
   const [booting, setBooting] = useState(true);
+  // Flips true once the FULL contact/group list has landed from the network (the
+  // instant snapshot only holds the top few chats). Scroll-restore waits for this
+  // so a saved offset isn't clamped against the tiny snapshot's short height.
+  const [listHydrated, setListHydrated] = useState(false);
   // The initial list load failed AND there was nothing cached to show — so the
   // empty space is a failure, not a genuinely empty mailbox. Offer a retry.
   const [bootError, setBootError] = useState(false);
@@ -642,6 +646,7 @@ export function ContactsScreen({
           setContacts(contacts);
           setGroups(groups);
           setBootError(false);
+          setListHydrated(true);
           saveInbox(accountEmail, contacts, groups);
           // Preload the first thread of each top chat in the background so they
           // open instantly and survive a connection drop.
@@ -827,22 +832,21 @@ export function ContactsScreen({
     const el = listRef.current;
     if (!el || booting) return;
     const storeKey = `scroll:chats:${tab}`;
+
+    let saved = 0;
     try {
-      const saved = sessionStorage.getItem(storeKey);
-      const top = saved != null ? Number(saved) || 0 : 0;
-      requestAnimationFrame(() => {
-        if (listRef.current) listRef.current.scrollTop = top;
-      });
-      setShowScrollTop(top > 600);
+      saved = Number(sessionStorage.getItem(storeKey)) || 0;
     } catch {
       /* storage unavailable — position just won't persist */
     }
-    let frame = 0;
+    setShowScrollTop(saved > 600);
+
+    let saveFrame = 0;
     const onScroll = () => {
       const v = el.scrollTop > 600;
       setShowScrollTop((prev) => (prev === v ? prev : v));
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
+      cancelAnimationFrame(saveFrame);
+      saveFrame = requestAnimationFrame(() => {
         try {
           sessionStorage.setItem(storeKey, String(el.scrollTop));
         } catch {
@@ -850,12 +854,52 @@ export function ContactsScreen({
         }
       });
     };
-    el.addEventListener("scroll", onScroll, { passive: true });
-    return () => {
-      cancelAnimationFrame(frame);
-      el.removeEventListener("scroll", onScroll);
+
+    // Attach the save-listener only AFTER we've restored — otherwise the
+    // programmatic scrollTop set below fires a `scroll` event whose (possibly
+    // clamped) value overwrites the good saved offset.
+    let saveAttached = false;
+    const attachSave = () => {
+      if (saveAttached) return;
+      saveAttached = true;
+      el.addEventListener("scroll", onScroll, { passive: true });
     };
-  }, [tab, booting]);
+
+    // Restore the saved position — but the list paints in two waves (a 5-row
+    // snapshot, then the full network list), and setting scrollTop against the
+    // short snapshot would clamp near the top. So re-apply each frame until the
+    // content is finally tall enough to honour the offset (or we give up), then
+    // start persisting.
+    let restoreFrame = 0;
+    let cancelled = false;
+    if (saved <= 0) {
+      attachSave();
+    } else {
+      let tries = 0;
+      const MAX_TRIES = 90; // ~1.5s at 60fps — covers a slow full-list fetch
+      const tryRestore = () => {
+        if (cancelled) return;
+        const node = listRef.current;
+        if (!node) return;
+        const maxTop = node.scrollHeight - node.clientHeight;
+        node.scrollTop = Math.min(saved, Math.max(0, maxTop));
+        if (maxTop < saved && tries < MAX_TRIES) {
+          tries++;
+          restoreFrame = requestAnimationFrame(tryRestore);
+        } else {
+          attachSave();
+        }
+      };
+      restoreFrame = requestAnimationFrame(tryRestore);
+    }
+
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(restoreFrame);
+      cancelAnimationFrame(saveFrame);
+      if (saveAttached) el.removeEventListener("scroll", onScroll);
+    };
+  }, [tab, booting, listHydrated]);
 
   // Re-collapse when switching tabs (a revealed drawer shouldn't bleed across
   // tabs). Opening a folder overlay deliberately does NOT collapse it — returning
