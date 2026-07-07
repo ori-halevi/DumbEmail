@@ -1912,7 +1912,14 @@ export function ChatScreen({
       if (next) saveMessages(accountEmail, threadId, next, contact, messages);
       return next;
     });
-    api.threadState(threadId, { seen: value }).catch(() => revertThread(prev));
+    api
+      .threadState(threadId, { seen: value })
+      // Marking read clears the badge (visible enough); marking UNREAD is subtle —
+      // a tiny dot — so confirm it with a toast.
+      .then(() => {
+        if (!value) toastSuccess(t("chat.markedUnread"));
+      })
+      .catch(() => revertThread(prev));
   }
   // Silent members: people auto-Bcc'd on every message you send here. Optimistic
   // + persisted to the 🟡 thread_state; the very next send rides them along as
@@ -4033,6 +4040,7 @@ function ImagePreview({
   messageId,
   compact = false,
   siblings,
+  overlayCount = 0,
 }: {
   att: AttachmentDTO;
   messageId: string;
@@ -4041,15 +4049,16 @@ function ImagePreview({
   compact?: boolean;
   // The other images in the same message — so the viewer can swipe between them.
   siblings?: AttachmentDTO[];
+  // On a capped grid's last visible cell: how many MORE images are hidden behind it
+  // (renders a "+N" overlay; the gallery still reaches all of them).
+  overlayCount?: number;
 }) {
   const { url: blobUrl, status } = useAttachmentImage(att, messageId);
   const [open, setOpen] = useState(false);
   const [decoded, setDecoded] = useState(false); // <img> painted → fade it in
-  const [imgError, setImgError] = useState(false); // bytes fetched but can't decode
 
-  // Can't fetch the bytes (no coordinates / fetch failed) OR the bytes won't decode
-  // as an image → the honest download chip instead of an invisible/broken element.
-  if (status === "error" || imgError) return <AttachmentChip att={att} messageId={messageId} />;
+  // Can't fetch the bytes (no coordinates / fetch failed) → the honest download chip.
+  if (status === "error") return <AttachmentChip att={att} messageId={messageId} />;
 
   if (status === "loading" || !blobUrl) {
     return (
@@ -4072,7 +4081,7 @@ function ImagePreview({
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="block overflow-hidden rounded-lg transition-transform active:scale-[0.98]"
+        className="relative block overflow-hidden rounded-lg transition-transform active:scale-[0.98]"
         style={{ background: "rgba(0,0,0,0.06)" }}
         aria-label={att.filename || "image"}
       >
@@ -4088,8 +4097,16 @@ function ImagePreview({
           }}
           loading="lazy"
           onLoad={() => setDecoded(true)}
-          onError={() => setImgError(true)}
+          onError={() => setDecoded(true)}
         />
+        {overlayCount > 0 && (
+          <div
+            className="absolute inset-0 flex items-center justify-center text-2xl font-semibold text-white"
+            style={{ background: "rgba(0,0,0,0.5)" }}
+          >
+            +{overlayCount}
+          </div>
+        )}
       </button>
 
       {open && (
@@ -5550,19 +5567,28 @@ function Bubble({
                     messageId={message.id}
                   />
                 )}
-                {images.length > 0 && (
-                  <div className={grid ? "flex flex-wrap gap-1" : ""}>
-                    {images.map((a) => (
-                      <ImagePreview
-                        key={a.index}
-                        att={a}
-                        messageId={message.id}
-                        compact={grid}
-                        siblings={images}
-                      />
-                    ))}
-                  </div>
-                )}
+                {images.length > 0 &&
+                  (() => {
+                    // Cap a busy grid at 4 cells; the 4th shows "+N" for the rest,
+                    // which the gallery still reaches by swiping.
+                    const MAX_CELLS = 4;
+                    const shown = grid && images.length > MAX_CELLS ? images.slice(0, MAX_CELLS) : images;
+                    const hidden = images.length - shown.length;
+                    return (
+                      <div className={grid ? "flex flex-wrap gap-1" : ""}>
+                        {shown.map((a, i) => (
+                          <ImagePreview
+                            key={a.index}
+                            att={a}
+                            messageId={message.id}
+                            compact={grid}
+                            siblings={images}
+                            overlayCount={i === shown.length - 1 ? hidden : 0}
+                          />
+                        ))}
+                      </div>
+                    );
+                  })()}
                 {rest.map((a) =>
                   a.contentType.toLowerCase().startsWith("audio/") ? (
                     <AudioPlayer key={a.index} att={a} messageId={message.id} />

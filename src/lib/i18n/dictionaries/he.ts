@@ -706,6 +706,7 @@ export const he: Messages = {
   "chat.unsentMany": "{count} הודעות לא נשלחו — הקישו כדי לנסות שוב",
   "chat.deletePartialFailed": "חלק מההודעות לא נמחקו",
   "chat.deletedOne": "ההודעה נמחקה",
+  "chat.markedUnread": "סומן כלא נקרא",
   "chat.deletedN": "{count} הודעות נמחקו",
   "chat.reactionFailed": "התגובה לא נשלחה",
   "chat.saveFailed": "השמירה נכשלה — נסה שוב",

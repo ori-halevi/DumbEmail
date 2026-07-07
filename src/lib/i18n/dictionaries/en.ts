@@ -705,6 +705,7 @@ export const en = {
   "chat.unsentMany": "{count} messages didn't send — tap to retry",
   "chat.deletePartialFailed": "Some messages were not deleted",
   "chat.deletedOne": "Message deleted",
+  "chat.markedUnread": "Marked as unread",
   "chat.deletedN": "{count} messages deleted",
   "chat.reactionFailed": "The reaction wasn't sent",
   "chat.saveFailed": "Couldn't save — try again",

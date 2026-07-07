@@ -82,12 +82,12 @@ export async function POST(req: NextRequest) {
         openThread(acct, threadId, { markRead: !!markRead }, req.signal),
       );
       bodiesError = r.bodiesError;
+      // Adopt the real Sent-folder UID for any still-uid-0 sent message, so its
+      // attachments/inline images become fetchable. ONLY on a real display/read open
+      // — NOT the cheap metadata preload (which warms the chat list for many chats at
+      // once; opening IMAP there churns connections and can starve attachment fetches).
+      await runWithDb(mem, () => reconcileSentUids(acct, threadId, req.signal));
     }
-
-    // Adopt the real Sent-folder UID for any still-uid-0 sent message — runs on EVERY
-    // open (not just body fetches), else a re-opened sent message (body already local,
-    // already read) never reconciles and its attachments/inline images 404 forever.
-    await runWithDb(mem, () => reconcileSentUids(acct, threadId, req.signal));
 
     // Read back + serialize with the real server serializer (inside the scope so
     // the queries hit the :memory: DB).

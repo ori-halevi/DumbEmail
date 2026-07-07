@@ -1760,9 +1760,10 @@ const RECONCILE_TIMEOUT_MS = 25_000;
  * embedded images 404. Gmail auto-files Sent (we never APPEND → no APPENDUID to
  * capture) but preserves our Message-ID, so a HEADER search of Sent/All-Mail finds it.
  *
- * Runs on EVERY thread open (NOT folded into openThread, which only runs when bodies
- * are missing / a read is committed — a re-opened sent message has neither, so the
- * reconcile would never fire). Best-effort + self-healing: a miss (Gmail hasn't filed
+ * Runs on every real display/read open — kept a SEPARATE call from openThread (which
+ * only fetches when bodies are missing / a read is committed — a re-opened sent message
+ * has neither, so folding it in would never fire the reconcile). Best-effort +
+ * self-healing: a miss (Gmail hasn't filed
  * it yet, or a provider that rewrote the Message-ID) leaves uid 0 and the next open
  * retries. Once adopted, the message is no longer pending, so the search stops.
  */
