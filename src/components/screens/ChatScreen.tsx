@@ -107,7 +107,7 @@ import { useHasFinePointer } from "@/components/util/useIsDesktop";
 import { useKeyboardViewport } from "@/components/util/useKeyboardViewport";
 import { avatarColor, contactMatchesQuery, displayNameFor, emailDomainSuggestions, groupMatchesQuery, normalizeSubject } from "@/lib/utils";
 import { formatTime, formatDaySeparator, intlLocale, sameDay } from "@/lib/client/format";
-import { dropThread, getMessages, pruneMessages, saveMessages } from "@/lib/client/snapshot";
+import { dropThread, getMessages, getThreads, pruneMessages, saveMessages } from "@/lib/client/snapshot";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { fontFamilyFor, activeSignatureBody, signatureToAppend, dirFor } from "@/lib/prefs/prefs";
 import { HtmlBody } from "@/components/email/HtmlBody";
@@ -362,6 +362,9 @@ export function ChatScreen({
   // ResizeObserver rather than a fixed value.
   const footerRef = useRef<HTMLDivElement>(null);
   const [footerHeight, setFooterHeight] = useState(0);
+  // Whether to show the "jump to latest" pill — true once the user has scrolled
+  // up far enough that the newest messages are off-screen.
+  const [showJumpDown, setShowJumpDown] = useState(false);
   useEffect(() => {
     const el = footerRef.current;
     if (!el) return;
@@ -1215,9 +1218,15 @@ export function ChatScreen({
     try {
       await api.deleteThread(threadId);
       dropThread(accountEmail, threadId);
-      // Back to the main chat list — for a 1:1 this may have been the contact's
-      // last topic (so the contact itself is gone), so /chats is always valid.
-      router.replace("/chats");
+      // Step back up the spine to the contact's topic list when other topics with
+      // them remain — that's where the user expects to land, not two levels up at
+      // the inbox. dropThread already pruned this topic from the cached list, so
+      // its remaining count is the live signal. A group has no topic list of its
+      // own (its parent IS the inbox), and a 1:1 whose last topic this was leaves
+      // the contact gone — both fall back to /chats. (If the list isn't cached we
+      // can't tell, so we keep the safe inbox fallback.)
+      const remaining = isGroup ? 0 : (getThreads(accountEmail, contactId)?.threads.length ?? 0);
+      router.replace(remaining > 0 ? parentHref : "/chats");
     } catch (e) {
       setDeletingThread(false);
       setConfirmDeleteThread(false);
@@ -2422,6 +2431,10 @@ export function ChatScreen({
             atBottomRef.current = true;
           }
           lastScrollTopRef.current = st;
+          // Reveal the "jump to latest" pill once the foot is well out of view
+          // (a generous margin so it doesn't flicker near the bottom).
+          const farUp = el.scrollHeight - st - el.clientHeight > 400;
+          setShowJumpDown((prev) => (prev === farUp ? prev : farUp));
         }}
         className="scroll-area flex flex-1 flex-col overflow-y-auto px-3 py-3"
         // Reserve room for the floating composer so the last bubble settles just
@@ -2637,6 +2650,35 @@ export function ChatScreen({
           </div>
         )}
       </div>
+
+      {/* Jump-to-latest — a gentle round button that floats just above the
+          composer once the user has scrolled up into history, snapping the view
+          back down to the newest messages. Hidden while parked near the foot. */}
+      {showJumpDown && (
+        <button
+          onClick={() => {
+            // An explicit tap overrides any pending search-jump suppression and
+            // re-pins the foot so later growth keeps following the bottom.
+            suppressAutoScrollRef.current = false;
+            atBottomRef.current = true;
+            bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+            setShowJumpDown(false);
+          }}
+          aria-label={t("chat.jumpToLatest")}
+          title={t("chat.jumpToLatest")}
+          className="bubble-enter absolute z-20 flex h-10 w-10 items-center justify-center rounded-full shadow-lg active:scale-95"
+          style={{
+            bottom: footerHeight + 12,
+            insetInlineEnd: "0.75rem",
+            background: "var(--bubble-in)",
+            color: "var(--fg)",
+            border: "1px solid var(--border)",
+            boxShadow: "0 3px 12px rgba(0,0,0,0.25)",
+          }}
+        >
+          <ChevronDown className="h-5 w-5" style={{ color: "var(--accent)" }} />
+        </button>
+      )}
 
       {/* Floating footer — composer + its panels sit ABOVE the message canvas
           (absolute), not below it, so bubbles slide behind the translucent glass
@@ -3865,6 +3907,73 @@ function AttachmentChip({ att, messageId }: { att: AttachmentDTO; messageId: str
         style={{ color: "var(--muted)" }}
       />
     </a>
+  );
+}
+
+// "Download all" — shown above a message that carries more than one file, so the
+// user can grab the whole batch in one tap instead of every chip. Each part is
+// pulled exactly the way a single chip would (just-sent local cache → lazy relay
+// fetch from IMAP → plain href) and saved in turn, spaced slightly apart so the
+// browser starts each download cleanly (it may ask once to allow several files).
+function DownloadAllButton({
+  attachments,
+  messageId,
+}: {
+  attachments: AttachmentDTO[];
+  messageId: string;
+}) {
+  const t = useT();
+  const [busy, setBusy] = useState(false);
+  const downloadAll = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      for (const att of attachments) {
+        const cached = getSentAttachment(messageId, att.index);
+        let url: string | null = null;
+        let revoke = false;
+        if (cached) {
+          url = cached;
+        } else if (att.imapUid != null && att.mailbox) {
+          const f = await fetchAttachmentBlob(att.mailbox, att.imapUid, att.index);
+          if (f) {
+            url = f.url;
+            revoke = true;
+          }
+        } else {
+          url = att.url;
+        }
+        if (!url) continue;
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = att.filename ?? "attachment";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        if (revoke) {
+          const done = url;
+          setTimeout(() => URL.revokeObjectURL(done), 10_000);
+        }
+        // Let the browser register each download before firing the next.
+        await new Promise((r) => setTimeout(r, 350));
+      }
+    } catch {
+      /* a failed batch just leaves the button tappable to retry */
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <button
+      onClick={downloadAll}
+      disabled={busy}
+      className="flex items-center justify-center gap-2 rounded-lg px-2 py-1.5 text-[0.75rem] font-semibold active:opacity-80"
+      style={{ background: "rgba(0,0,0,0.06)", color: "var(--accent)" }}
+      dir="rtl"
+    >
+      <Download className={`h-4 w-4 shrink-0 ${busy ? "animate-pulse" : ""}`} />
+      {busy ? t("chat.downloadingAll") : t("chat.downloadAll")}
+    </button>
   );
 }
 
@@ -5435,6 +5544,12 @@ function Bubble({
             const grid = images.length > 1;
             return (
               <div className="mt-1 flex flex-col gap-1">
+                {message.attachments.length > 1 && (
+                  <DownloadAllButton
+                    attachments={message.attachments}
+                    messageId={message.id}
+                  />
+                )}
                 {images.length > 0 && (
                   <div className={grid ? "flex flex-wrap gap-1" : ""}>
                     {images.map((a) => (

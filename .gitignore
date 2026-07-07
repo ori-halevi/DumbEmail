@@ -26,3 +26,6 @@ next-env.d.ts
 *.pem
 npm-debug.log*
 *.tsbuildinfo
+
+# local secrets / emergency recovery notes — NEVER commit
+/.secrets/

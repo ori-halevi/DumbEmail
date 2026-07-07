@@ -4,7 +4,7 @@ import { useCallbackRef } from "@/components/util/useCallbackRef";
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { RefreshCw, Search, Loader2, Mail, MailOpen, History, AlertCircle, MessageSquare, MessagesSquare, MessageSquarePlus, Megaphone, Bot, MoreVertical, Pin, Bell, BellOff, Archive, ArchiveRestore, Clock, X, Check, MailX, Bookmark, Star, Users, Pencil, UserPlus, Send, ChevronRight, Trash2, FolderClosed } from "lucide-react";
+import { RefreshCw, Search, Loader2, Mail, MailOpen, History, AlertCircle, MessageSquare, MessagesSquare, MessageSquarePlus, Megaphone, Bot, MoreVertical, Pin, Bell, BellOff, Archive, ArchiveRestore, Clock, X, Check, MailX, Bookmark, Star, Users, Pencil, UserPlus, Send, ChevronRight, ArrowUp, Trash2, FolderClosed } from "lucide-react";
 import { api } from "@/lib/client/api";
 import type { ContactDTO, FolderMessageBodyDTO, FolderMessageDTO, GroupThreadDTO, SearchResultDTO } from "@/lib/api/dto";
 import { Avatar } from "@/components/Avatar";
@@ -254,6 +254,8 @@ export function ContactsScreen({
   const [bootError, setBootError] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
+  // Show the "back to top" button once the list is scrolled well down.
+  const [showScrollTop, setShowScrollTop] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [statusError, setStatusError] = useState(false);
   // Client circuit-breaker health: open after repeated sync failures (incl. silent
@@ -816,6 +818,45 @@ export function ContactsScreen({
     enabled: !booting && !search.trim(),
     overpull: { max: 64, threshold: 44, onFire: () => firePullSync() },
   });
+  // Remember each tab's scroll position so returning from a chat — or hopping
+  // back to a tab — lands where you left off instead of snapping to the top
+  // (Next's App Router only restores the *window*, not this inner panel). Also
+  // drives the "back to top" button once the list is scrolled well down. Keyed
+  // per tab in sessionStorage (survives Back/forward within the tab).
+  useEffect(() => {
+    const el = listRef.current;
+    if (!el || booting) return;
+    const storeKey = `scroll:chats:${tab}`;
+    try {
+      const saved = sessionStorage.getItem(storeKey);
+      const top = saved != null ? Number(saved) || 0 : 0;
+      requestAnimationFrame(() => {
+        if (listRef.current) listRef.current.scrollTop = top;
+      });
+      setShowScrollTop(top > 600);
+    } catch {
+      /* storage unavailable — position just won't persist */
+    }
+    let frame = 0;
+    const onScroll = () => {
+      const v = el.scrollTop > 600;
+      setShowScrollTop((prev) => (prev === v ? prev : v));
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        try {
+          sessionStorage.setItem(storeKey, String(el.scrollTop));
+        } catch {
+          /* ignore */
+        }
+      });
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      cancelAnimationFrame(frame);
+      el.removeEventListener("scroll", onScroll);
+    };
+  }, [tab, booting]);
+
   // Re-collapse when switching tabs (a revealed drawer shouldn't bleed across
   // tabs). Opening a folder overlay deliberately does NOT collapse it — returning
   // back leaves the drawer exactly as we left it: open.
@@ -1949,6 +1990,29 @@ export function ContactsScreen({
           onRestoreGroup={(threadId) => applyGroupState(threadId, { archived: false })}
           onClose={() => setShowArchived(false)}
         />
+      )}
+
+      {/* Back to top — a small button that appears once the list is scrolled well
+          down, snapping it back to the top in one tap. Sits opposite the compose
+          FAB so they never overlap; hidden while multi-selecting. */}
+      {!selectMode && showScrollTop && (
+        <button
+          onClick={() =>
+            listRef.current?.scrollTo({ top: 0, behavior: "smooth" })
+          }
+          className="bubble-enter absolute bottom-5 z-30 flex h-11 w-11 items-center justify-center rounded-full shadow-lg active:scale-95"
+          style={{
+            insetInlineStart: 20,
+            background: "var(--bubble-in)",
+            color: "var(--fg)",
+            border: "1px solid var(--border)",
+            boxShadow: "0 3px 12px rgba(0,0,0,0.25)",
+          }}
+          aria-label={t("chats.scrollToTop")}
+          title={t("chats.scrollToTop")}
+        >
+          <ArrowUp className="h-5 w-5" style={{ color: "var(--accent)" }} />
+        </button>
       )}
 
       {/* New conversation — compose FAB, its chat/group menu, and the overlay.
