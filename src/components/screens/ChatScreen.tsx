@@ -2871,6 +2871,7 @@ export function ChatScreen({
                   {excluded.length > 0 && (
                     <ExcludedRecipientsChip
                       out={m.direction === "out"}
+                      inGroup={isGroup}
                       message={m}
                       excluded={excluded}
                       received={received}
@@ -2999,104 +3000,6 @@ export function ChatScreen({
           hiddenFrom={hiddenAudience.amHidden ? hiddenAudience.hiddenFrom : undefined}
           onExpose={commitRecipient}
         />
-      )}
-
-      {/* Reply preview */}
-      {replyTo && (
-        <div
-          className="relative mx-3 mt-2 flex items-start gap-2 rounded-t-lg border-s-4 px-3 py-1.5"
-          style={{ background: "var(--chat-header)", borderColor: "var(--accent)" }}
-        >
-          <CornerUpLeft className="mt-0.5 h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
-          <div className="min-w-0 flex-1">
-            <div className="text-xs font-semibold" style={{ color: "var(--accent)" }}>
-              {replyTo.direction === "out" ? (
-                t("chat.you")
-              ) : (
-                <ContactTooltip email={replyTo.fromEmail} name={replyTo.fromName}>
-                  {replyTo.fromName || replyTo.fromEmail}
-                </ContactTooltip>
-              )}
-            </div>
-            <div className="truncate text-xs" style={{ color: "var(--muted)" }} dir="auto">
-              {replyTo.snippet || replyTo.bodyText?.slice(0, 80) || replyTo.subject}
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => setReplyMenu((v) => !v)}
-            aria-haspopup="menu"
-            aria-expanded={replyMenu}
-            aria-label={t("chat.replyOptions")}
-          >
-            <Sliders className="h-4 w-4" style={{ color: "var(--muted)" }} />
-          </button>
-          <button onClick={() => setReplyTo(null)} aria-label={t("chat.cancelReply")}>
-            <X className="h-4 w-4" style={{ color: "var(--muted)" }} />
-          </button>
-
-          {replyMenu && (
-            <>
-              <button
-                type="button"
-                aria-hidden
-                tabIndex={-1}
-                className="fixed inset-0 z-20 cursor-default"
-                onClick={() => setReplyMenu(false)}
-              />
-              <div
-                role="menu"
-                className="absolute bottom-full end-2 z-30 mb-2 w-64 overflow-hidden rounded-xl py-1 shadow-lg"
-                style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
-              >
-                {/* Reply in another chat — email can't carry a real cross-thread
-                    reply, so this forwards the message into the chosen chat where
-                    your reply becomes the note above it (see the forward flow). */}
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    const src = replyTo;
-                    setReplyMenu(false);
-                    setReplyTo(null);
-                    enterSelect(src.id);
-                    setForwardAsReply(true);
-                    setForwardOpen(true);
-                  }}
-                  className="flex w-full items-start gap-2.5 px-3 py-2 text-start"
-                  style={{ color: "var(--fg)" }}
-                >
-                  <CornerUpRight
-                    className="mt-0.5 h-4 w-4 shrink-0"
-                    style={{ color: "var(--accent)" }}
-                  />
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-xs font-medium">{t("chat.replyElsewhere")}</span>
-                    <span className="block text-[0.6875rem]" style={{ color: "var(--muted)" }}>
-                      {t("chat.replyElsewhereHint")}
-                    </span>
-                  </span>
-                </button>
-
-                <div className="my-1 h-px" style={{ background: "var(--border)" }} />
-
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setReplyMenu(false);
-                    setReplyTo(null);
-                  }}
-                  className="flex w-full items-center gap-2.5 px-3 py-2 text-start"
-                  style={{ color: "#dc2626" }}
-                >
-                  <X className="h-4 w-4 shrink-0" />
-                  <span className="text-xs font-medium">{t("chat.cancelReply")}</span>
-                </button>
-              </div>
-            </>
-          )}
-        </div>
       )}
 
       {/* Forward preview — a forward staged from another chat. Type an optional
@@ -3329,8 +3232,11 @@ export function ChatScreen({
           stack of cards would crush the composer (which already carries the reply
           card, audience + add-to-chat chips). So the conversation's OTHER unsent
           drafts collapse into a SINGLE bounded line: "N טיוטות בשיחה →". Tapping opens
-          the per-conversation drafts list (edit / delete). The composer stays clean. */}
-      {!isDraft && shelfDrafts.length > 0 && (
+          the per-conversation drafts list (edit / delete). The composer stays clean.
+          It's a PASSIVE reminder only: hidden the moment you're actively composing —
+          replying, staging a forward, or once you've typed anything — so it never
+          competes with the reply card or your in-progress message. */}
+      {!isDraft && shelfDrafts.length > 0 && !replyTo && !fwd && composerEmpty && (
         <button
           type="button"
           onClick={() => setThreadDraftsOpen(true)}
@@ -3345,6 +3251,108 @@ export function ChatScreen({
           </span>
           <ChevronLeft className="h-4 w-4 shrink-0 rtl:rotate-180" style={{ color: "var(--muted)" }} />
         </button>
+      )}
+
+      {/* Reply preview — sits DIRECTLY above the composer (below attachments /
+          audience / identity), flush against the input via `rounded-t-lg`. What
+          you're replying to is the immediate context of the text you're typing, so
+          it stays glued to the box: the instant you press Send this quote becomes the
+          message's In-Reply-To parent. Telegram-style. */}
+      {replyTo && (
+        <div
+          className="relative mx-3 mt-2 flex items-start gap-2 rounded-t-lg border-s-4 px-3 py-1.5"
+          style={{ background: "var(--chat-header)", borderColor: "var(--accent)" }}
+        >
+          <CornerUpLeft className="mt-0.5 h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
+          <div className="min-w-0 flex-1">
+            <div className="text-xs font-semibold" style={{ color: "var(--accent)" }}>
+              {replyTo.direction === "out" ? (
+                t("chat.you")
+              ) : (
+                <ContactTooltip email={replyTo.fromEmail} name={replyTo.fromName}>
+                  {replyTo.fromName || replyTo.fromEmail}
+                </ContactTooltip>
+              )}
+            </div>
+            <div className="truncate text-xs" style={{ color: "var(--muted)" }} dir="auto">
+              {replyTo.snippet || replyTo.bodyText?.slice(0, 80) || replyTo.subject}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setReplyMenu((v) => !v)}
+            aria-haspopup="menu"
+            aria-expanded={replyMenu}
+            aria-label={t("chat.replyOptions")}
+          >
+            <Sliders className="h-4 w-4" style={{ color: "var(--muted)" }} />
+          </button>
+          <button onClick={() => setReplyTo(null)} aria-label={t("chat.cancelReply")}>
+            <X className="h-4 w-4" style={{ color: "var(--muted)" }} />
+          </button>
+
+          {replyMenu && (
+            <>
+              <button
+                type="button"
+                aria-hidden
+                tabIndex={-1}
+                className="fixed inset-0 z-20 cursor-default"
+                onClick={() => setReplyMenu(false)}
+              />
+              <div
+                role="menu"
+                className="absolute bottom-full end-2 z-30 mb-2 w-64 overflow-hidden rounded-xl py-1 shadow-lg"
+                style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
+              >
+                {/* Reply in another chat — email can't carry a real cross-thread
+                    reply, so this forwards the message into the chosen chat where
+                    your reply becomes the note above it (see the forward flow). */}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const src = replyTo;
+                    setReplyMenu(false);
+                    setReplyTo(null);
+                    enterSelect(src.id);
+                    setForwardAsReply(true);
+                    setForwardOpen(true);
+                  }}
+                  className="flex w-full items-start gap-2.5 px-3 py-2 text-start"
+                  style={{ color: "var(--fg)" }}
+                >
+                  <CornerUpRight
+                    className="mt-0.5 h-4 w-4 shrink-0"
+                    style={{ color: "var(--accent)" }}
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-xs font-medium">{t("chat.replyElsewhere")}</span>
+                    <span className="block text-[0.6875rem]" style={{ color: "var(--muted)" }}>
+                      {t("chat.replyElsewhereHint")}
+                    </span>
+                  </span>
+                </button>
+
+                <div className="my-1 h-px" style={{ background: "var(--border)" }} />
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setReplyMenu(false);
+                    setReplyTo(null);
+                  }}
+                  className="flex w-full items-center gap-2.5 px-3 py-2 text-start"
+                  style={{ color: "#dc2626" }}
+                >
+                  <X className="h-4 w-4 shrink-0" />
+                  <span className="text-xs font-medium">{t("chat.cancelReply")}</span>
+                </button>
+              </div>
+            </>
+          )}
+        </div>
       )}
 
       {/* Composer */}
@@ -4895,12 +4903,17 @@ function HiddenInThreadCard({
 // this one message simply went to a subset of the cast.
 function ExcludedRecipientsChip({
   out,
+  inGroup,
   message,
   excluded,
   received,
   nameOf,
 }: {
   out: boolean;
+  // In a group, an incoming bubble is inset by its sender-avatar column; the
+  // chip lives in a separate row below and must match that inset, or it drifts
+  // out under the avatar instead of sitting under the bubble it annotates.
+  inGroup?: boolean;
   message: MessageDTO;
   excluded: string[];
   received: string[];
@@ -4913,7 +4926,16 @@ function ExcludedRecipientsChip({
       ? t("chat.notSentToOne", { name: firstName(nameOf(excluded[0])) })
       : t("chat.notSentToMany", { count: excluded.length });
   return (
-    <div className={`mt-0.5 flex ${out ? "justify-end" : "justify-start"}`} dir="rtl">
+    <div
+      className={`mt-0.5 flex ${out ? "justify-end" : "justify-start"}`}
+      dir="rtl"
+      // Match the bubble's leading avatar column (MSG_AVATAR_SIZE + gap-1.5)
+      // so the chip aligns under the bubble, not under the avatar. Incoming
+      // group bubbles only — outgoing and 1:1s carry no avatar.
+      style={
+        inGroup && !out ? { paddingInlineStart: MSG_AVATAR_SIZE + 6 } : undefined
+      }
+    >
       <button
         onClick={() => setOpen(true)}
         dir="auto"

@@ -328,7 +328,13 @@ function mirrorSentMessage(
 
 /** Quote the parent message into an outgoing reply, so a looped-in person who
  *  wasn't on the thread gets the context. Quoted from text (safe, not raw HTML).
- *  The "כתב/ה:" attribution + blockquote let our own display collapse it later. */
+ *  The "כתב/ה:" attribution + blockquote let our own display collapse it later —
+ *  BUT both must live inside a single `gmail_quote` wrapper (exactly how Gmail
+ *  frames a quote). splitQuotedHtml cuts at the FIRST quote marker; without the
+ *  wrapper it cuts at the <blockquote> and leaves the attribution line ("בתאריך …
+ *  כתב/ה:") stranded in the visible bubble — the sender then sees raw email cruft
+ *  above their own text. The wrapper is matched before the attribution, so the
+ *  whole history block collapses cleanly for everyone. */
 function buildHistoryQuote(parent: MessageRow): { text: string; html: string } {
   const who = parent.from_name?.trim() || parent.from_email || "";
   // Match the Hebrew attribution text — the server's default locale would emit a
@@ -344,7 +350,7 @@ function buildHistoryQuote(parent: MessageRow): { text: string; html: string } {
     : "";
   return {
     text: `\n\n${attribution}\n${quotedText}`,
-    html: `<br><br>${textToHtml(attribution)}<blockquote style="margin:0;border-right:2px solid #ccc;padding-right:1ex;color:#555">${textToHtml(body)}</blockquote>`,
+    html: `<br><br><div class="gmail_quote">${textToHtml(attribution)}<blockquote style="margin:0;border-right:2px solid #ccc;padding-right:1ex;color:#555">${textToHtml(body)}</blockquote></div>`,
   };
 }
 
