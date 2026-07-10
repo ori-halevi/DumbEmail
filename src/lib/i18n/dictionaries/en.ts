@@ -713,8 +713,6 @@ export const en = {
   "chat.threadDrafts.hint": "{count} drafts in this chat",
   "chat.threadDrafts.hintOne": "One draft in this chat",
   "chat.threadDrafts.title": "Drafts in this chat",
-  "drafts.pinnedTitle": "Drafts",
-  "drafts.pinnedSubtitle": "Unsent messages",
   "drafts.spaceTitle": "Drafts",
   "drafts.empty": "No drafts",
   "drafts.reply": "Reply draft",

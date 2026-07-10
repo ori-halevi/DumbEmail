@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Settings, ShieldCheck, Star, LogOut, Plus, Globe, Check } from "lucide-react";
+import { Settings, ShieldCheck, LogOut, Plus, Globe, Check } from "lucide-react";
 import { Avatar } from "@/components/Avatar";
 import { AccountRow } from "@/components/AccountRow";
 import { BottomSheet, SheetRow } from "@/components/ui/BottomSheet";
@@ -32,13 +32,11 @@ export function ProfileSheet({
   displayName,
   isAdmin,
   onClose,
-  onOpenStarred,
 }: {
   email: string;
   displayName: string | null;
   isAdmin: boolean;
   onClose: () => void;
-  onOpenStarred: () => void;
 }) {
   const router = useRouter();
   const { t, prefs, setLang } = usePrefs();
@@ -215,16 +213,6 @@ export function ProfileSheet({
             />
           </li>
         )}
-        <li>
-          <SheetRow
-            icon={<Star className="h-5 w-5" />}
-            label={t("profile.starredMessages")}
-            onClick={() => {
-              onClose();
-              onOpenStarred();
-            }}
-          />
-        </li>
       </ul>
 
       <div style={{ borderTop: "1px solid var(--border)" }} />

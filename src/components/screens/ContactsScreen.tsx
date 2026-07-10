@@ -1610,6 +1610,8 @@ export function ContactsScreen({
                 >
                   <FolderDrawer
                     archivedCount={archivedCount}
+                    draftsCount={draftsSpace.length}
+                    onDrafts={() => setDraftsSheetOpen(true)}
                     onArchive={() => setShowArchived(true)}
                     onStarred={() => setShowStarred(true)}
                     onSpam={() => setShowSpam(true)}
@@ -1656,36 +1658,6 @@ export function ContactsScreen({
                   </div>
                   <div className="truncate text-[0.8125rem]" style={{ color: "var(--muted)" }} dir="auto">
                     {selfContact?.lastSnippet || t("savedMessages.subtitle")}
-                  </div>
-                </div>
-              </button>
-            )}
-
-            {/* Drafts — every unsent draft in the real mailbox. Pinned here only when
-                there are any (drafts are transient); opens the dedicated Drafts space. */}
-            {!search.trim() && (tab === "all" || tab === "person") && draftsSpace.length > 0 && (
-              <button
-                onClick={() => setDraftsSheetOpen(true)}
-                className="flex w-full items-center gap-3 px-3 text-start active:bg-black/5"
-                style={{ background: "var(--chat-panel)", borderBottom: "1px solid var(--border)" }}
-              >
-                <div
-                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full"
-                  style={{ background: "var(--accent)", color: "#fff" }}
-                >
-                  <Pencil className="h-5 w-5" />
-                </div>
-                <div className="min-w-0 flex-1 py-2.5 pe-3">
-                  <div className="flex items-baseline justify-between gap-2">
-                    <span className="min-w-0 truncate text-[0.9375rem] font-semibold" dir="auto">
-                      {t("drafts.pinnedTitle")}
-                    </span>
-                    <span className="shrink-0 text-[0.6875rem]" style={{ color: "var(--muted)" }}>
-                      {draftsSpace.length}
-                    </span>
-                  </div>
-                  <div className="truncate text-[0.8125rem]" style={{ color: "var(--muted)" }} dir="auto">
-                    {draftsSpace[0]?.preview || t("drafts.pinnedSubtitle")}
                   </div>
                 </div>
               </button>
@@ -2087,7 +2059,6 @@ export function ContactsScreen({
           displayName={displayName}
           isAdmin={isAdmin}
           onClose={() => setShowProfile(false)}
-          onOpenStarred={() => setShowStarred(true)}
         />
       )}
 
@@ -2264,17 +2235,22 @@ function ChatsSelectionBar({
 }
 
 // The folder drawer revealed by pulling down the top of the chat list — quick
-// access to the mail that lives OUTSIDE the Inbox: Archive (real server move),
-// Starred (flagged), Spam (Junk) and Trash (Deleted). A row of equal cells so it
-// reads as one "shortcuts bar", not another tab system.
+// access to the mail that lives OUTSIDE the Inbox: Drafts (unsent), Archive (real
+// server move), Starred (flagged), Spam (Junk) and Trash (Deleted). A row of equal
+// cells so it reads as one "shortcuts bar", not another tab system. Drafts lives
+// here (a count badge signals when there are any) rather than as a pinned row.
 function FolderDrawer({
   archivedCount,
+  draftsCount,
+  onDrafts,
   onArchive,
   onStarred,
   onSpam,
   onTrash,
 }: {
   archivedCount: number;
+  draftsCount: number;
+  onDrafts: () => void;
   onArchive: () => void;
   onStarred: () => void;
   onSpam: () => void;
@@ -2282,6 +2258,7 @@ function FolderDrawer({
 }) {
   const t = useT();
   const cells: { key: string; icon: React.ReactNode; label: string; count?: number; onClick: () => void }[] = [
+    { key: "drafts", icon: <Pencil className="h-5 w-5" />, label: t("drafts.spaceTitle"), count: draftsCount, onClick: onDrafts },
     { key: "archive", icon: <Archive className="h-5 w-5" />, label: t("archive.title"), count: archivedCount, onClick: onArchive },
     { key: "starred", icon: <Star className="h-5 w-5" />, label: t("folders.starred"), onClick: onStarred },
     { key: "spam", icon: <MailX className="h-5 w-5" />, label: t("folders.spam"), onClick: onSpam },

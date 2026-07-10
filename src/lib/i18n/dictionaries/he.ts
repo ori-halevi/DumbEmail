@@ -714,8 +714,6 @@ export const he: Messages = {
   "chat.threadDrafts.hint": "{count} טיוטות בשיחה",
   "chat.threadDrafts.hintOne": "טיוטה אחת בשיחה",
   "chat.threadDrafts.title": "טיוטות בשיחה",
-  "drafts.pinnedTitle": "טיוטות",
-  "drafts.pinnedSubtitle": "הודעות שטרם נשלחו",
   "drafts.spaceTitle": "טיוטות",
   "drafts.empty": "אין טיוטות",
   "drafts.reply": "טיוטת תגובה",

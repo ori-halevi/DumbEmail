@@ -498,14 +498,6 @@ export const api = {
     await suppressErrorToasts(() => deleteDraftLocal(threadId));
     return { ok: true as const };
   },
-  // Mirror the thread's local draft into the user's real IMAP Drafts mailbox so it
-  // exists in the actual account (visible in other clients, synced to other devices).
-  // Best-effort & silent — the instant OPFS draft is the source of truth regardless.
-  promoteDraft: async (threadId: string) => {
-    const { promoteDraftLocalFirst } = await import("./local-first");
-    await suppressErrorToasts(() => promoteDraftLocalFirst(threadId));
-    return { ok: true as const };
-  },
   // The thread's draft SHELF — this conversation's OTHER IMAP drafts (email allows
   // several per thread; the composer holds one). Silent: shelf is a quiet affordance.
   getShelfDrafts: async (threadId: string, force = false) => {
