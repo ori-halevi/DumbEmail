@@ -99,21 +99,38 @@ function toContactDTO(c: ContactListRowLocal): ContactDTO {
   };
 }
 
-/** Per-thread composer draft, stored locally (OPFS) in zero-state. */
-export async function getDraftLocal(threadId: string): Promise<{ html: string | null }> {
+/** Per-thread composer draft, stored locally (OPFS) in zero-state. `replyToMessageId`
+ *  is the LOCAL convenience copy of the reply target (see the migrations note) — it
+ *  keeps the "reply" reference across navigation without an IMAP round-trip per edit. */
+export async function getDraftLocal(
+  threadId: string,
+): Promise<{ html: string | null; replyToMessageId: string | null }> {
   const accountId = await currentAccountId();
-  if (!accountId) return { html: null };
-  const rows = await clientAll<{ html: string }>(
-    `SELECT html FROM drafts WHERE account_id = ? AND thread_id = ?`,
+  if (!accountId) return { html: null, replyToMessageId: null };
+  const rows = await clientAll<{ html: string; reply_to_message_id: string | null }>(
+    `SELECT html, reply_to_message_id FROM drafts WHERE account_id = ? AND thread_id = ?`,
     [accountId, threadId],
   );
-  return { html: rows[0]?.html ?? null };
+  return { html: rows[0]?.html ?? null, replyToMessageId: rows[0]?.reply_to_message_id ?? null };
 }
-export async function saveDraftLocal(threadId: string, html: string): Promise<void> {
+export async function saveDraftLocal(
+  threadId: string,
+  html: string,
+  replyToMessageId: string | null = null,
+): Promise<void> {
   const accountId = await currentAccountId();
   if (!accountId) return;
+  // reply_to_message_id is set every autosave (NULL clears it) so it always tracks the
+  // composer's current reply target; the upsert touches only these columns (ON CONFLICT
+  // DO UPDATE excluded), leaving any mailbox/imap_uid coordinates intact.
   await clientUpsert("drafts", [
-    { account_id: accountId, thread_id: threadId, html, updated_at: Date.now() },
+    {
+      account_id: accountId,
+      thread_id: threadId,
+      html,
+      updated_at: Date.now(),
+      reply_to_message_id: replyToMessageId,
+    },
   ]);
 }
 export async function deleteDraftLocal(threadId: string): Promise<void> {
@@ -145,7 +162,10 @@ export async function deleteDraftLocal(threadId: string): Promise<void> {
  *  untouched. Records where the draft landed so the next mirror REPLACES it (one draft
  *  per conversation) and a later send can delete it. No-op for an empty draft / no
  *  account / a draft chat with no real thread yet. */
-export async function promoteDraftLocalFirst(threadId: string): Promise<void> {
+export async function promoteDraftLocalFirst(
+  threadId: string,
+  replyToMessageId: string | null = null,
+): Promise<void> {
   const accountId = await currentAccountId();
   if (!accountId) return;
   const rows = await clientAll<{ html: string; mailbox: string | null; imap_uid: number | null }>(
@@ -170,6 +190,7 @@ export async function promoteDraftLocalFirst(threadId: string): Promise<void> {
       contactId,
       body: stripDraftHtml(d.html),
       bodyHtml: d.html,
+      replyToMessageId,
       prev,
       contact: contact ?? null,
       thread,
@@ -182,6 +203,73 @@ export async function promoteDraftLocalFirst(threadId: string): Promise<void> {
     await clientUpsert("drafts", [
       { account_id: accountId, thread_id: threadId, mailbox: resp.mailbox, imap_uid: resp.uid },
     ]);
+  }
+}
+
+/** Explicit "save as draft" — the deliberate, user-initiated mirror of the composer
+ *  into the REAL IMAP Drafts mailbox (this REPLACES the old auto-on-hide mirror; casual
+ *  in-progress typing now stays purely local until the user saves). Appends a NEW saved
+ *  draft, or REPLACES the one the composer was editing (its prev coords ride on the local
+ *  `drafts` row — set when the composer was loaded from a card), so editing a draft
+ *  doesn't spawn a duplicate. Then drops the LOCAL composer row while KEEPING the IMAP
+ *  copy, so the composer clears and the saved draft re-surfaces as a card via the Drafts
+ *  snapshot. NOT best-effort: a failed mirror THROWS so the caller keeps the composer
+ *  text rather than losing it. */
+export async function saveAsDraftLocalFirst(
+  threadId: string,
+  html: string,
+  // The message this draft replies to (In-Reply-To). Persisted in the IMAP draft's
+  // header — the fidelity-correct store, recoverable by any client (see adopt). Null
+  // = not replying to a specific message; saveDraft then threads it to the last one.
+  replyToMessageId: string | null = null,
+): Promise<void> {
+  const accountId = await currentAccountId();
+  if (!accountId) throw new Error("no active account");
+  if (!stripDraftHtml(html)) return; // empty — nothing to save
+  const thread = await getThreadRowLocal(accountId, threadId);
+  if (!thread) throw new Error("thread not found");
+  // Persist to the composer row first, so the mirror reads the latest text + any prev
+  // IMAP coords (present when the composer was loaded from a card — then this REPLACES
+  // that draft instead of spawning a duplicate).
+  await clientUpsert("drafts", [
+    { account_id: accountId, thread_id: threadId, html, updated_at: Date.now() },
+  ]);
+  const rows = await clientAll<{ mailbox: string | null; imap_uid: number | null }>(
+    `SELECT mailbox, imap_uid FROM drafts WHERE account_id = ? AND thread_id = ?`,
+    [accountId, threadId],
+  );
+  const d = rows[0];
+  const contactId = thread.contact_id;
+  const contact = await getContactLocal(accountId, contactId);
+  const messages = await getMessagesForThreadLocal(accountId, threadId);
+  const threadState = await getThreadStateLocal(accountId, threadId);
+  const prev = d?.mailbox && d.imap_uid ? { mailbox: d.mailbox, uid: d.imap_uid } : null;
+  const resp = await relayPost<{ ok: true; uid: number | null; mailbox: string | null }>(
+    "/api/sync/relay-draft",
+    {
+      kind: "save",
+      threadId,
+      contactId,
+      body: stripDraftHtml(html),
+      bodyHtml: html,
+      replyToMessageId,
+      prev,
+      contact: contact ?? null,
+      thread,
+      threadState: threadState ?? null,
+      messages,
+    },
+  );
+  if (!resp?.ok) throw new Error("draft mirror failed");
+  // Clear the composer row — but KEEP the IMAP copy just written (it's now a card).
+  await clientExec(`DELETE FROM drafts WHERE account_id = ? AND thread_id = ?`, [accountId, threadId]);
+  // A replace changed the prev draft's uid; drop its stale snapshot entry so a
+  // throttled re-list doesn't show a ghost (the caller force-refreshes to repopulate).
+  if (prev && draftsSnapshot) {
+    draftsSnapshot = {
+      at: draftsSnapshot.at,
+      drafts: draftsSnapshot.drafts.filter((x) => !(x.mailbox === prev.mailbox && x.uid === prev.uid)),
+    };
   }
 }
 
@@ -238,6 +326,11 @@ interface ImapDraftSummaryDTO {
 let lastDraftIngestAt = 0;
 const DRAFT_INGEST_MIN_INTERVAL_MS = 10 * 60_000;
 
+// The last relay-draft "list" snapshot, shared between the ingest and the draft
+// SHELF (below) — so opening a chat reads from here instead of costing its own
+// IMAP round-trip. Refreshed whenever ingestImapDraftsLocalFirst actually runs.
+let draftsSnapshot: { drafts: ImapDraftSummaryDTO[]; at: number } | null = null;
+
 /**
  * Pull the OTHER direction of drafts: read the real IMAP Drafts mailbox (read-only)
  * and (1) surface drafts authored in another client into the matching DumbEmail chat,
@@ -257,6 +350,7 @@ export async function ingestImapDraftsLocalFirst(force = false): Promise<void> {
   }>("/api/sync/relay-draft", { kind: "list" });
   if (!resp?.ok) return;
   const imapDrafts = resp.drafts ?? [];
+  draftsSnapshot = { drafts: imapDrafts, at: Date.now() };
 
   // (1) Reconcile — only when we saw the WHOLE folder, so a draft beyond the fetch
   //     cap is never mistaken for "deleted". A local draft with IMAP coordinates no
@@ -283,30 +377,223 @@ export async function ingestImapDraftsLocalFirst(force = false): Promise<void> {
     }
   }
 
-  // (2) Ingest — match each IMAP draft to a thread and add it ONLY when that thread
-  //     has no local draft yet (never clobber what the user is actively typing here).
-  for (const d of imapDrafts) {
+  // (2) NO auto-adopt into the composer. In the multi-draft model EVERY draft — a
+  //     reply-draft OR one authored in another client (Gmail) — surfaces as a CARD via
+  //     getShelfDraftsLocalFirst (which reads the snapshot directly), and the whole
+  //     mailbox's drafts show in the Drafts space. The old adopt step pulled a draft
+  //     into the SINGLE composer `drafts` row, which — right after "save as draft"
+  //     (that row is momentarily empty) — re-absorbed the just-saved draft, so its card
+  //     vanished and a thread could never hold more than one draft. The composer's
+  //     `drafts` row is now ONLY the user's own in-progress typing (autosave) or a card
+  //     they tapped to edit — the ingest never injects into it.
+}
+
+// ── Draft SHELF: email allows SEVERAL drafts in one conversation ─────────────
+// The composer is a single slot (Telegram-native), so the extra IMAP drafts of a
+// thread surface as a chip above it; picking one swaps it into the composer while
+// the current draft survives in the real mailbox.
+
+/** One shelf entry — an IMAP draft of this thread OTHER than the composer's own. */
+export interface ShelfDraftDTO {
+  uid: number;
+  mailbox: string;
+  html: string; // composer-ready (relay-sanitized; text-only drafts converted)
+  preview: string;
+  date: number;
+  // The message this draft replies to (In-Reply-To, falling back to the last
+  // References entry) — the reply target, straight from the draft's own headers, so
+  // adopting it back restores the "reply" reference. Null for a non-reply draft.
+  replyToMessageId: string | null;
+}
+
+/** Every IMAP draft that belongs to this thread EXCEPT the one the composer holds
+ *  (matched by the local row's recorded mailbox+uid). Reads the throttled Drafts
+ *  snapshot — no extra IMAP round-trip per chat open; `force` refetches now
+ *  (user-initiated, right after a swap, so the list shows fresh coordinates). */
+export async function getShelfDraftsLocalFirst(
+  threadId: string,
+  force = false,
+): Promise<ShelfDraftDTO[]> {
+  const accountId = await currentAccountId();
+  if (!accountId) return [];
+  // A failed refresh (offline / relay error) still serves the last snapshot.
+  await ingestImapDraftsLocalFirst(force).catch(() => {});
+  const snapshot = draftsSnapshot;
+  if (!snapshot?.drafts.length) return [];
+  const rows = await clientAll<{ mailbox: string | null; imap_uid: number | null }>(
+    `SELECT mailbox, imap_uid FROM drafts WHERE account_id = ? AND thread_id = ?`,
+    [accountId, threadId],
+  );
+  const active = rows[0];
+  const out: ShelfDraftDTO[] = [];
+  for (const d of snapshot.drafts) {
+    if (active && active.mailbox === d.mailbox && active.imap_uid === d.uid) continue;
     const ids = [...d.references, ...(d.inReplyTo ? [d.inReplyTo] : [])];
-    const threadId = await matchThreadByMessageIds(accountId, ids);
-    if (!threadId) continue; // no matching thread (e.g. a new-conversation draft)
-    const existing = await clientAll<{ thread_id: string }>(
-      `SELECT thread_id FROM drafts WHERE account_id = ? AND thread_id = ?`,
-      [accountId, threadId],
-    );
-    if (existing.length) continue; // keep the local draft as-is
+    if (!ids.length) continue;
+    if ((await matchThreadByMessageIds(accountId, ids)) !== threadId) continue;
     const html = d.html?.trim() || (d.text ? draftTextToHtml(d.text) : "");
     if (!html.trim()) continue;
-    await clientUpsert("drafts", [
-      {
-        account_id: accountId,
-        thread_id: threadId,
-        html,
-        updated_at: d.date,
-        mailbox: d.mailbox,
-        imap_uid: d.uid,
-      },
-    ]);
+    out.push({
+      uid: d.uid,
+      mailbox: d.mailbox,
+      html,
+      preview: draftPreviewText(html) ?? "",
+      date: d.date,
+      // In-Reply-To is the immediate parent; some clients set only References, so
+      // fall back to its last entry (the nearest ancestor).
+      replyToMessageId: d.inReplyTo ?? d.references[d.references.length - 1] ?? null,
+    });
   }
+  out.sort((a, b) => (b.date ?? 0) - (a.date ?? 0));
+  return out;
+}
+
+// ── Drafts SPACE: every draft in the real mailbox, chat-native ───────────────
+// The dedicated "טיוטות" surface lists ALL of the account's IMAP drafts — both
+// reply-drafts (which belong to an existing conversation) AND new-conversation
+// drafts (the ones that would BE the first message of a chat that doesn't exist
+// yet). It reads the same throttled Drafts snapshot the shelf uses, so it costs
+// no extra IMAP round-trip.
+
+/** One entry in the Drafts space. A `threadId`+`contactId` present ⇒ a reply-draft
+ *  of an existing conversation (tap → open that chat, where its card lives). Absent ⇒
+ *  a NEW-conversation draft (tap → compose to `to`, prefilled). */
+export interface DraftsSpaceEntry {
+  uid: number;
+  mailbox: string;
+  subject: string | null;
+  preview: string;
+  bodyText: string; // full plain text, for prefilling a new-conversation composer
+  date: number;
+  to: { address: string; name: string | null }[];
+  threadId: string | null;
+  contactId: string | null;
+}
+
+/** Every draft in the real IMAP Drafts mailbox, tagged reply-vs-new, newest first.
+ *  `force` refetches the snapshot now (else served from the throttled cache). */
+export async function getDraftsSpaceLocalFirst(force = false): Promise<DraftsSpaceEntry[]> {
+  const accountId = await currentAccountId();
+  if (!accountId) return [];
+  await ingestImapDraftsLocalFirst(force).catch(() => {});
+  const snapshot = draftsSnapshot;
+  if (!snapshot?.drafts.length) return [];
+  const out: DraftsSpaceEntry[] = [];
+  for (const d of snapshot.drafts) {
+    const ids = [...d.references, ...(d.inReplyTo ? [d.inReplyTo] : [])];
+    const threadId = ids.length ? await matchThreadByMessageIds(accountId, ids) : null;
+    let contactId: string | null = null;
+    if (threadId) {
+      const rows = await clientAll<{ contact_id: string }>(
+        `SELECT contact_id FROM threads WHERE account_id = ? AND id = ? LIMIT 1`,
+        [accountId, threadId],
+      );
+      contactId = rows[0]?.contact_id ?? null;
+    }
+    const html = d.html?.trim() || (d.text ? draftTextToHtml(d.text) : "");
+    const bodyText = stripDraftHtml(html);
+    // Skip a truly empty draft (no text and no recipients) — nothing to show or act on.
+    if (!bodyText && !d.to.length && !d.subject) continue;
+    out.push({
+      uid: d.uid,
+      mailbox: d.mailbox,
+      subject: d.subject,
+      preview: draftPreviewText(html) ?? "",
+      bodyText,
+      date: d.date,
+      to: d.to,
+      // Only a reply-draft with BOTH coordinates navigates; otherwise it's composed
+      // as a new conversation (a matched thread we can't resolve an owner for is rare).
+      threadId: threadId && contactId ? threadId : null,
+      contactId: threadId && contactId ? contactId : null,
+    });
+  }
+  out.sort((a, b) => (b.date ?? 0) - (a.date ?? 0));
+  return out;
+}
+
+/** Save a NEW-conversation draft (no thread yet) into the real IMAP Drafts mailbox —
+ *  the draft that would BE the first message. `prev` REPLACES an existing one (editing
+ *  a new-conversation draft from the Drafts space). Throws on failure so the composer
+ *  keeps the text. Invalidates the throttle so the next space read reflects it. */
+export async function saveNewDraftLocalFirst(input: {
+  to: { address: string; name: string | null }[];
+  subject: string;
+  body: string;
+  bodyHtml?: string | null;
+  prev?: { mailbox: string; uid: number } | null;
+}): Promise<void> {
+  const accountId = await currentAccountId();
+  if (!accountId) throw new Error("no active account");
+  const resp = await relayPost<{ ok: true; uid: number | null; mailbox: string | null }>(
+    "/api/sync/relay-draft",
+    {
+      kind: "saveNew",
+      to: input.to,
+      subject: input.subject,
+      body: input.body,
+      bodyHtml: input.bodyHtml ?? null,
+      prev: input.prev ?? null,
+    },
+  );
+  if (!resp?.ok) throw new Error("draft save failed");
+  // Force the next Drafts read to re-fetch (so the new/updated draft shows), and drop
+  // the replaced draft's stale snapshot entry immediately.
+  lastDraftIngestAt = 0;
+  if (input.prev && draftsSnapshot) {
+    const prev = input.prev;
+    draftsSnapshot = {
+      at: draftsSnapshot.at,
+      drafts: draftsSnapshot.drafts.filter((x) => !(x.mailbox === prev.mailbox && x.uid === prev.uid)),
+    };
+  }
+}
+
+/** Discard a shelf draft — one of this thread's OTHER IMAP drafts (never the one
+ *  in the composer, which deleteDraftLocal handles). It isn't in the local `drafts`
+ *  table, so this just removes the real-mailbox copy by its coordinates and prunes
+ *  the shared snapshot so a throttled re-list can't resurrect it. */
+export async function discardShelfDraftLocalFirst(
+  mailbox: string,
+  uid: number,
+): Promise<void> {
+  await relayPost("/api/sync/relay-draft", { kind: "delete", mailbox, uid });
+  if (draftsSnapshot) {
+    draftsSnapshot = {
+      at: draftsSnapshot.at,
+      drafts: draftsSnapshot.drafts.filter((d) => !(d.mailbox === mailbox && d.uid === uid)),
+    };
+  }
+}
+
+/** Swap a shelf draft into the composer slot. The CURRENT draft (if any) is
+ *  mirrored to IMAP first — so it survives as a shelf draft — and only then the
+ *  local row is re-pointed at the picked one. NOT quiet: a failed mirror throws
+ *  and aborts the swap, otherwise the current text's only fresh copy would be
+ *  overwritten below. */
+export async function adoptShelfDraftLocalFirst(
+  threadId: string,
+  draft: { uid: number; mailbox: string; html: string; replyToMessageId?: string | null },
+  // The reply target of the draft CURRENTLY in the composer — parked with its own
+  // In-Reply-To so swapping drafts doesn't misfile the one being set aside.
+  currentReplyToMessageId: string | null = null,
+): Promise<void> {
+  const accountId = await currentAccountId();
+  if (!accountId) return;
+  await promoteDraftLocalFirst(threadId, currentReplyToMessageId); // no-op when composer empty
+  await clientUpsert("drafts", [
+    {
+      account_id: accountId,
+      thread_id: threadId,
+      html: draft.html,
+      updated_at: Date.now(),
+      mailbox: draft.mailbox,
+      imap_uid: draft.uid,
+      // Keep the local reply target in sync with the draft now in the composer, so a
+      // navigate-away-without-typing right after adopting still restores its reply card.
+      reply_to_message_id: draft.replyToMessageId ?? null,
+    },
+  ]);
 }
 
 function parseAddrs(json: unknown): AddressDTO[] {

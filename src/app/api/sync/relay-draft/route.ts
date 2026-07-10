@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { requireActiveAccount } from "@/lib/auth/session";
 import { createMemoryDb, runWithDb } from "@/lib/db";
-import { saveDraft, discardImapDraft } from "@/lib/smtp/send";
+import { saveDraft, saveNewDraft, discardImapDraft } from "@/lib/smtp/send";
 import { listImapDrafts } from "@/lib/imap/client";
 import { sanitizeEmailHtml } from "@/lib/mail/html";
 import { hydrateAccountRow, insertRow, type Row } from "@/lib/imap/relay-hydrate";
@@ -34,7 +34,7 @@ export const POST = withRoute(async (req: NextRequest) => {
   const account = requireAccount(await requireActiveAccount());
 
   type DraftBody = {
-    kind?: "save" | "delete" | "list";
+    kind?: "save" | "saveNew" | "delete" | "list";
     threadId?: string;
     contactId?: string;
     body?: string;
@@ -42,6 +42,9 @@ export const POST = withRoute(async (req: NextRequest) => {
     replyToMessageId?: string | null;
     replyAll?: boolean;
     toOverride?: { address: string; name: string | null }[];
+    // saveNew (thread-less new-conversation draft): the recipients + subject.
+    to?: { address: string; name: string | null }[];
+    subject?: string;
     fromAddress?: string;
     prev?: { mailbox: string; uid: number } | null;
     // delete:
@@ -85,6 +88,30 @@ export const POST = withRoute(async (req: NextRequest) => {
         date: d.date,
       })),
     });
+  }
+
+  if (body.kind === "saveNew") {
+    // A NEW-conversation draft — no thread context to hydrate, so this runs straight
+    // against IMAP (build MIME + optional replace-prev + APPEND \Draft). Returns where
+    // it landed so the client can replace/delete it later.
+    if (!body.to?.length) throw new AppError("VALIDATION", { message: "to required" });
+    if ((body.body && body.body.length > MAX_BODY) || (body.bodyHtml && body.bodyHtml.length > MAX_BODY_HTML)) {
+      throw new AppError("PAYLOAD_TOO_LARGE", { message: "הטיוטה ארוכה מדי." });
+    }
+    try {
+      const res = await saveNewDraft(acct, {
+        to: body.to,
+        subject: body.subject ?? "",
+        body: body.body ?? "",
+        bodyHtml: body.bodyHtml ?? null,
+        fromAddress: body.fromAddress,
+        prev: body.prev ?? null,
+      });
+      return NextResponse.json({ ok: true, uid: res.uid, mailbox: res.mailbox });
+    } catch (err) {
+      if (AppError.is(err)) throw err;
+      throw new AppError("UPSTREAM_IMAP", { cause: err });
+    }
   }
 
   if (body.kind === "delete") {

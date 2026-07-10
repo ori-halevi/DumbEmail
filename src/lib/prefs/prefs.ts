@@ -63,7 +63,11 @@ export interface Prefs {
   syncIntervalSec: SyncInterval;
   /** Play the envelope-rain flourish over the list when a sync brings in mail. */
   syncBurst: boolean;
-  /** Enter sends the message (off → Enter is a newline, button sends). */
+  /** Enter sends the message — on desktop (mouse/trackpad) composers ONLY; on
+   *  touch, Enter is always a newline and the button sends, regardless of this
+   *  pref (off → Enter is a newline on desktop too). Any new composer must
+   *  route through handleComposerSendKey (components/util/composerSendKeys),
+   *  which owns this policy — never honor the raw pref on soft keyboards. */
   enterToSend: boolean;
   /** Auto-load remote images in received mail. Off (default) holds them back so
    *  tracking pixels can't phone home until you reveal them. */

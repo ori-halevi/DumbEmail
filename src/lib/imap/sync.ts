@@ -220,6 +220,14 @@ function ingestEnvelope(
   const env = msg.envelope;
   if (!env) return;
 
+  // A draft is a message that hasn't happened yet — it must never become a chat
+  // bubble (it would read as SENT, direction "out", filed into the right thread by
+  // its own In-Reply-To/References). Gmail's All-Mail — the only mailbox we sync
+  // there — CONTAINS the Drafts folder's messages, so without this guard every
+  // mirrored or Gmail-authored draft ingests as a sent message. Drafts reach the
+  // composer through their own channel (relay-draft kind:"list") instead.
+  if (msg.flags?.has("\\Draft") || msg.labels?.has("\\Draft")) return;
+
   const from = toAddrs(env.from)[0] ?? null;
   const to = toAddrs(env.to);
   const cc = toAddrs(env.cc);
@@ -539,6 +547,9 @@ async function reconcileMailbox(
   let maxSeenUid = 0;
   const updates: { uid: number; seen: boolean; flagged: boolean }[] = [];
   const inboxUpdates: { id: string; inInbox: boolean; threadId: string; contactId: string }[] = [];
+  // Cached rows whose server copy carries \Draft — ghosts ingested before the
+  // ingestEnvelope draft guard existed. Deleted below exactly like an expunge.
+  const draftGhosts: MessageRow[] = [];
   for await (const msg of client.fetch(
     `${low}:*`,
     gmail ? { uid: true, flags: true, labels: true } : { uid: true, flags: true },
@@ -547,6 +558,11 @@ async function reconcileMailbox(
     const flags = msg.flags ?? new Set<string>();
     seenUids.add(msg.uid);
     if (msg.uid > maxSeenUid) maxSeenUid = msg.uid;
+    if (flags.has("\\Draft") || msg.labels?.has("\\Draft")) {
+      const row = byUid.get(msg.uid);
+      if (row) draftGhosts.push(row);
+      continue;
+    }
     updates.push({ uid: msg.uid, seen: flags.has("\\Seen"), flagged: flags.has("\\Flagged") });
     if (gmail) {
       const inInbox = !!msg.labels?.has("\\Inbox");
@@ -577,6 +593,16 @@ async function reconcileMailbox(
       const exists = client.mailbox ? client.mailbox.exists : 0;
       if (all.length > 0 || exists === 0) {
         serverUids = new Set<number>(all);
+        // Drafts never ingest (see the ingestEnvelope guard), so treat every
+        // \Draft-flagged UID as absent — the sweep then prunes long-tail ghost
+        // rows that were ingested before the guard existed.
+        try {
+          for (const u of (await client.search({ draft: true }, { uid: true })) || []) {
+            serverUids.delete(u);
+          }
+        } catch {
+          // SEARCH DRAFT unsupported — the windowed flag prune still covers recents.
+        }
         lastDeepReconcile.set(ckey, Date.now()); // only after a trustworthy sweep
       }
     } catch {
@@ -601,6 +627,13 @@ async function reconcileMailbox(
       setMessageInbox(u.id, u.inInbox);
       touched.threads.add(u.threadId);
       touched.contacts.add(u.contactId);
+    }
+    // Purge draft ghosts: a cached row that is a DRAFT on the server was never a
+    // sent message — drop it so it stops rendering as an outgoing bubble.
+    for (const m of draftGhosts) {
+      deleteMessageById(m.id);
+      touched.threads.add(m.thread_id);
+      touched.contacts.add(m.contact_id);
     }
     if (serverUids) {
       // Authoritative: prune every cached server message no longer on the server.

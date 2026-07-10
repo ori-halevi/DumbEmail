@@ -488,9 +488,9 @@ export const api = {
     const { getDraftLocal } = await import("./local-first");
     return suppressErrorToasts(() => getDraftLocal(threadId));
   },
-  saveDraft: async (threadId: string, html: string) => {
+  saveDraft: async (threadId: string, html: string, replyToMessageId: string | null = null) => {
     const { saveDraftLocal } = await import("./local-first");
-    await suppressErrorToasts(() => saveDraftLocal(threadId, html));
+    await suppressErrorToasts(() => saveDraftLocal(threadId, html, replyToMessageId));
     return { ok: true as const };
   },
   deleteDraft: async (threadId: string) => {
@@ -504,6 +504,60 @@ export const api = {
   promoteDraft: async (threadId: string) => {
     const { promoteDraftLocalFirst } = await import("./local-first");
     await suppressErrorToasts(() => promoteDraftLocalFirst(threadId));
+    return { ok: true as const };
+  },
+  // The thread's draft SHELF — this conversation's OTHER IMAP drafts (email allows
+  // several per thread; the composer holds one). Silent: shelf is a quiet affordance.
+  getShelfDrafts: async (threadId: string, force = false) => {
+    const { getShelfDraftsLocalFirst } = await import("./local-first");
+    return suppressErrorToasts(() => getShelfDraftsLocalFirst(threadId, force));
+  },
+  // The whole Drafts SPACE — every draft in the real mailbox (reply + new-conversation),
+  // for the dedicated "טיוטות" surface. Silent (a quiet affordance).
+  getDraftsSpace: async (force = false) => {
+    const { getDraftsSpaceLocalFirst } = await import("./local-first");
+    return suppressErrorToasts(() => getDraftsSpaceLocalFirst(force));
+  },
+  // Save a NEW-conversation draft (no thread) to the real mailbox — the "draft that
+  // would be the first message". Errors PROPAGATE so the composer keeps the text.
+  saveNewDraft: async (input: {
+    to: { address: string; name: string | null }[];
+    subject: string;
+    body: string;
+    bodyHtml?: string | null;
+    prev?: { mailbox: string; uid: number } | null;
+  }) => {
+    const { saveNewDraftLocalFirst } = await import("./local-first");
+    await suppressErrorToasts(() => saveNewDraftLocalFirst(input));
+    return { ok: true as const };
+  },
+  // Swap a shelf draft into the composer slot (the current draft is mirrored to
+  // IMAP first, so it survives on the shelf). Errors propagate — the caller must
+  // know the swap didn't happen; toasts stay suppressed (it shows its own).
+  adoptShelfDraft: async (
+    threadId: string,
+    draft: { uid: number; mailbox: string; html: string; replyToMessageId?: string | null },
+    currentReplyToMessageId: string | null = null,
+  ) => {
+    const { adoptShelfDraftLocalFirst } = await import("./local-first");
+    await suppressErrorToasts(() =>
+      adoptShelfDraftLocalFirst(threadId, draft, currentReplyToMessageId),
+    );
+    return { ok: true as const };
+  },
+  // Discard a shelf draft (a thread's other IMAP draft) from the real mailbox.
+  // Errors propagate so the card can stay put + toast; toasts otherwise suppressed.
+  discardShelfDraft: async (mailbox: string, uid: number) => {
+    const { discardShelfDraftLocalFirst } = await import("./local-first");
+    await suppressErrorToasts(() => discardShelfDraftLocalFirst(mailbox, uid));
+    return { ok: true as const };
+  },
+  // Explicit "save as draft" (long-press Send): mirror the composer to the real IMAP
+  // Drafts mailbox and clear it. Errors PROPAGATE so the caller keeps the text on a
+  // failed mirror; toasts suppressed (the composer shows its own).
+  saveAsDraft: async (threadId: string, html: string, replyToMessageId: string | null = null) => {
+    const { saveAsDraftLocalFirst } = await import("./local-first");
+    await suppressErrorToasts(() => saveAsDraftLocalFirst(threadId, html, replyToMessageId));
     return { ok: true as const };
   },
 

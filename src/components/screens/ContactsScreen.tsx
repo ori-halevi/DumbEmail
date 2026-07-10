@@ -12,6 +12,9 @@ import { HtmlBody } from "@/components/email/HtmlBody";
 import { Header } from "@/components/Header";
 import { ProfileSheet } from "@/components/ProfileSheet";
 import { RenameSheet } from "@/components/RenameSheet";
+import { ComposeSheet } from "@/components/ComposeSheet";
+import { DraftsSheet } from "@/components/DraftsSheet";
+import type { DraftsSpaceEntry } from "@/lib/client/local-first";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { SyncBurst, type Burst } from "@/components/SyncBurst";
 import { ContactTooltip } from "@/components/ContactTooltip";
@@ -19,6 +22,7 @@ import { useOnEscape } from "@/components/util/useOnEscape";
 import { useLongPress } from "@/components/util/useLongPress";
 import { useBackClose } from "@/components/util/useBackClose";
 import { useKeyboardViewport } from "@/components/util/useKeyboardViewport";
+import { handleComposerSendKey } from "@/components/util/composerSendKeys";
 import { usePullToReveal } from "@/components/util/usePullToReveal";
 import { useHasFinePointer } from "@/components/util/useIsDesktop";
 import { ContextMenu, type ContextMenuItem } from "@/components/ui/ContextMenu";
@@ -121,6 +125,37 @@ export function ContactsScreen({
       router.push(`/chats/${contactId}`);
     } catch {
       setOpeningSaved(false);
+    }
+  }
+
+  // Drafts SPACE — every unsent draft in the real mailbox (reply + new-conversation),
+  // surfaced as a dedicated pinned row → overlay, so a draft that would BE a whole new
+  // conversation finally has a home in the chat list (never a fake "sent" bubble).
+  const [draftsSpace, setDraftsSpace] = useState<DraftsSpaceEntry[]>([]);
+  const [draftsSheetOpen, setDraftsSheetOpen] = useState(false);
+  const [draftCompose, setDraftCompose] = useState<DraftsSpaceEntry | null>(null);
+  const [confirmDeleteDraft, setConfirmDeleteDraft] = useState<DraftsSpaceEntry | null>(null);
+  const [deletingDraft, setDeletingDraft] = useState(false);
+  const reloadDrafts = (force = false) => {
+    void api
+      .getDraftsSpace(force)
+      .then(setDraftsSpace)
+      .catch(() => {});
+  };
+  useEffect(() => {
+    reloadDrafts();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accountEmail]);
+  async function deleteSpaceDraft(d: DraftsSpaceEntry) {
+    setDeletingDraft(true);
+    setDraftsSpace((prev) => prev.filter((x) => !(x.mailbox === d.mailbox && x.uid === d.uid)));
+    try {
+      await api.discardShelfDraft(d.mailbox, d.uid);
+      setConfirmDeleteDraft(null);
+    } catch {
+      reloadDrafts(true); // restore the row if the delete didn't take
+    } finally {
+      setDeletingDraft(false);
     }
   }
 
@@ -1626,6 +1661,36 @@ export function ContactsScreen({
               </button>
             )}
 
+            {/* Drafts — every unsent draft in the real mailbox. Pinned here only when
+                there are any (drafts are transient); opens the dedicated Drafts space. */}
+            {!search.trim() && (tab === "all" || tab === "person") && draftsSpace.length > 0 && (
+              <button
+                onClick={() => setDraftsSheetOpen(true)}
+                className="flex w-full items-center gap-3 px-3 text-start active:bg-black/5"
+                style={{ background: "var(--chat-panel)", borderBottom: "1px solid var(--border)" }}
+              >
+                <div
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full"
+                  style={{ background: "var(--accent)", color: "#fff" }}
+                >
+                  <Pencil className="h-5 w-5" />
+                </div>
+                <div className="min-w-0 flex-1 py-2.5 pe-3">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="min-w-0 truncate text-[0.9375rem] font-semibold" dir="auto">
+                      {t("drafts.pinnedTitle")}
+                    </span>
+                    <span className="shrink-0 text-[0.6875rem]" style={{ color: "var(--muted)" }}>
+                      {draftsSpace.length}
+                    </span>
+                  </div>
+                  <div className="truncate text-[0.8125rem]" style={{ color: "var(--muted)" }} dir="auto">
+                    {draftsSpace[0]?.preview || t("drafts.pinnedSubtitle")}
+                  </div>
+                </div>
+              </button>
+            )}
+
             {tab === "group"
               ? filteredGroups.length > 0 && (
                   <ul>
@@ -2096,6 +2161,44 @@ export function ContactsScreen({
             setCompose(null);
             setDirectSeed(null);
           }}
+        />
+      )}
+
+      {/* The Drafts space + composing a new-conversation draft picked from it. */}
+      {draftsSheetOpen && (
+        <DraftsSheet
+          drafts={draftsSpace}
+          onClose={() => setDraftsSheetOpen(false)}
+          onOpenReply={(contactId, threadId) => {
+            setDraftsSheetOpen(false);
+            router.push(`/chats/${contactId}/${threadId}`);
+          }}
+          onOpenNew={(d) => {
+            setDraftsSheetOpen(false);
+            setDraftCompose(d);
+          }}
+          onDelete={(d) => setConfirmDeleteDraft(d)}
+        />
+      )}
+      {confirmDeleteDraft && (
+        <ConfirmDialog
+          title={t("chat.shelf.deleteTitle")}
+          body={t("chat.shelf.deleteBody")}
+          confirmLabel={t("chat.delete")}
+          busy={deletingDraft}
+          onConfirm={() => void deleteSpaceDraft(confirmDeleteDraft)}
+          onCancel={() => setConfirmDeleteDraft(null)}
+        />
+      )}
+      {draftCompose && (
+        <ComposeSheet
+          to={draftCompose.to[0] ?? { address: "", name: null }}
+          initialSubject={draftCompose.subject ?? undefined}
+          initialBody={draftCompose.bodyText}
+          draftToDelete={{ mailbox: draftCompose.mailbox, uid: draftCompose.uid }}
+          recipientEditable
+          onSaved={() => reloadDrafts(true)}
+          onClose={() => setDraftCompose(null)}
         />
       )}
     </div>
@@ -3552,7 +3655,13 @@ function ComposeOverlay({
   // whole thing (and its background) upward — only the composer rides the keyboard.
   const directOverlayRef = useRef<HTMLDivElement>(null);
   const directView = mode === "direct" && recipients.length === 1;
-  useKeyboardViewport(directOverlayRef, directView);
+  // Live "soft keyboard is up" flag for the send-key policy below — same signal
+  // the chat composer keeps (see keyboardOpenRef there for why the DOM can't
+  // be trusted for this).
+  const keyboardOpenRef = useRef(false);
+  useKeyboardViewport(directOverlayRef, directView, (open) => {
+    keyboardOpenRef.current = open;
+  });
 
   // Back mirrors the header affordance: from the 1:1 chat view it steps back to
   // the recipient picker (like the view's ‹ arrow); otherwise it closes compose.
@@ -3759,17 +3868,15 @@ function ComposeOverlay({
             value={body}
             onChange={(e) => setBody(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                void submit();
-                return;
-              }
-              // Desktop (real pointer) always sends on Enter; touch honours the pref.
-              const enterSends = finePointer || prefs.enterToSend;
-              if (enterSends && e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                void submit();
-              }
+              // The shared send-key policy — identical to the chat composer's
+              // (Ctrl+Enter hatch, desktop-only Enter-to-send, IME-safe), so
+              // the two composers can't drift apart again.
+              handleComposerSendKey(e, {
+                finePointer,
+                enterToSend: prefs.enterToSend,
+                keyboardOpen: keyboardOpenRef.current,
+                send: () => void submit(),
+              });
             }}
             placeholder={t("chats.bodyPlaceholder")}
             dir="auto"

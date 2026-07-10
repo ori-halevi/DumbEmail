@@ -497,13 +497,27 @@ async function doClientSync(mode: "new" | "older" = "new"): Promise<SyncResult> 
   // Capture (BEFORE the upsert commits) the threads any incoming message is leaving,
   // so they're recomputed below and don't linger as empty ghost topics.
   const movedFromThreadIds = await sourceThreadsToRecompute(resp.delta.messages);
+  // Same for the threads the expunged messages are deleted FROM — captured before
+  // the delete commits (afterwards the rows are gone). Without this their
+  // count/snippet/last_message_at keep describing a message that no longer exists.
+  const deletedFromThreadIds = resp.deletes.length
+    ? (
+        await clientAll<{ thread_id: string | null }>(
+          `SELECT DISTINCT thread_id FROM messages WHERE id IN (${resp.deletes.map(() => "?").join(", ")})`,
+          resp.deletes,
+        )
+      )
+        .map((r) => r.thread_id)
+        .filter((v): v is string => !!v)
+    : [];
 
   await clientBatch(steps);
 
   // Re-derive thread/contact aggregates (participants/is_group + counts) from the
   // now-persisted OPFS rows; the relay's values are computed over partial :memory:.
-  // Also recompute the threads any message was re-filed away from (movedFromThreadIds).
-  await recomputeAggregates(resp.delta, movedFromThreadIds);
+  // Also recompute the threads any message was re-filed away from (movedFromThreadIds)
+  // or deleted from (deletedFromThreadIds).
+  await recomputeAggregates(resp.delta, [...new Set([...movedFromThreadIds, ...deletedFromThreadIds])]);
 
   // Authoritative anchor for "which account is active": the relay is always
   // authenticated as the server session's active mailbox, so the account it just

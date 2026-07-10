@@ -2,7 +2,7 @@
 
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Loader2, Plus, X } from "lucide-react";
+import { Loader2, Pencil, Plus, X } from "lucide-react";
 import { api } from "@/lib/client/api";
 import { useOnEscape } from "@/components/util/useOnEscape";
 import { useBackClose } from "@/components/util/useBackClose";
@@ -22,16 +22,38 @@ const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 export function ComposeSheet({
   to,
   onClose,
+  initialSubject,
+  initialBody,
+  draftToDelete,
+  onSaved,
+  recipientEditable = false,
 }: {
   to: { address: string; name: string | null };
   onClose: () => void;
+  // Prefill — used when this composer is opened to edit an existing NEW-conversation
+  // draft (from the Drafts space), so the saved subject/body come back for editing.
+  initialSubject?: string;
+  initialBody?: string;
+  // Coordinates of the IMAP draft this compose came FROM: on SEND it's removed (the
+  // conversation now exists); on SAVE it's the `prev` we replace (one copy, no dupes).
+  draftToDelete?: { mailbox: string; uid: number } | null;
+  // Fired after "save as draft" succeeds, so a caller (the Drafts space) can refresh.
+  onSaved?: () => void;
+  // Show an editable "To" field. Set when composing from a draft — a draft may carry
+  // no (or a wrong) recipient, and a fixed prop would leave it unsendable/unsavable.
+  recipientEditable?: boolean;
 }) {
   const t = useT();
   const { prefs } = usePrefs();
   const router = useRouter();
-  const [subject, setSubject] = useState("");
-  const [body, setBody] = useState("");
+  const [toAddr, setToAddr] = useState(to.address ?? "");
+  const [subject, setSubject] = useState(initialSubject ?? "");
+  const [body, setBody] = useState(initialBody ?? "");
   const [sending, setSending] = useState(false);
+  const [savingDraft, setSavingDraft] = useState(false);
+  // The recipient actually used: the editable field when shown, else the fixed prop.
+  const recipient = (): { address: string; name: string | null } =>
+    recipientEditable ? { address: toAddr.trim(), name: to.name } : to;
   // Synchronous guard against a double-tap/double-Enter opening two conversations
   // (the `sending` state updates async, so it can be passed twice before re-render).
   const sendingRef = useRef(false);
@@ -49,7 +71,10 @@ export function ComposeSheet({
   // confirms first.
   function attemptClose() {
     if (sendingRef.current) return "keep"; // mid-send: ignore Back, stay open
-    if (subject.trim() || body.trim()) {
+    // Editing an EXISTING draft (draftToDelete): it's already safe in the mailbox, so
+    // closing just abandons unsaved edits — never a "discard" prompt (which would imply
+    // deleting the whole draft; it isn't). Only a fresh, unsaved compose confirms.
+    if (!draftToDelete && (subject.trim() || body.trim())) {
       setConfirmDiscard(true); // confirm discard first — that dialog stays over us
       return "keep";
     }
@@ -60,7 +85,8 @@ export function ComposeSheet({
 
   async function start() {
     if (!body.trim() || sendingRef.current) return;
-    if (!EMAIL_RE.test(to.address.trim())) {
+    const rcpt = recipient();
+    if (!EMAIL_RE.test(rcpt.address)) {
       setError(t("chats.errInvalidEmail"));
       return;
     }
@@ -71,16 +97,53 @@ export function ComposeSheet({
     const finalBody = sig ? `${body.trim()}\n\n${sig}` : body.trim();
     try {
       const res = await api.compose({
-        to: [{ address: to.address, name: to.name }],
+        to: [{ address: rcpt.address, name: rcpt.name }],
         subject: subject.trim(),
         body: finalBody,
         bodyHtml: styledBodyHtml(prefs, finalBody),
       });
+      // If this compose was editing a saved new-conversation draft, the message is
+      // now sent — remove that IMAP draft so it doesn't linger as an unsent copy.
+      if (draftToDelete) {
+        await api.discardShelfDraft(draftToDelete.mailbox, draftToDelete.uid).catch(() => {});
+      }
       router.push(`/chats/${res.contactId}/${res.threadId}`);
     } catch (e) {
       setError(e instanceof Error ? e.message : t("common.loadFailed"));
       setSending(false);
       sendingRef.current = false; // allow a retry after a failure
+    }
+  }
+
+  // Park the compose as a draft in the real mailbox WITHOUT sending — email keeps
+  // unsent drafts, and this is how you create a new-conversation one. Replaces the
+  // draft we're editing (draftToDelete → prev) so re-saving doesn't spawn duplicates.
+  async function saveAsDraft() {
+    if (sendingRef.current || savingDraft) return;
+    if (!subject.trim() && !body.trim()) {
+      onClose();
+      return;
+    }
+    const rcpt = recipient();
+    if (!EMAIL_RE.test(rcpt.address)) {
+      setError(t("chats.errInvalidEmail"));
+      return;
+    }
+    setSavingDraft(true);
+    setError(null);
+    try {
+      await api.saveNewDraft({
+        to: [{ address: rcpt.address, name: rcpt.name }],
+        subject: subject.trim(),
+        body: body.trim(),
+        bodyHtml: styledBodyHtml(prefs, body.trim()),
+        prev: draftToDelete ?? null,
+      });
+      onSaved?.();
+      onClose();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : t("common.loadFailed"));
+      setSavingDraft(false);
     }
   }
 
@@ -99,12 +162,26 @@ export function ComposeSheet({
       >
         <div className="mb-3 flex items-center justify-between">
           <span className="font-semibold" dir="auto">
-            {t("threads.newTopicTitle", { name })}
+            {recipientEditable
+              ? t("threads.newMessageTitle")
+              : t("threads.newTopicTitle", { name })}
           </span>
           <button onClick={attemptClose} aria-label={t("common.close")}>
             <X className="h-5 w-5" style={{ color: "var(--muted)" }} />
           </button>
         </div>
+
+        {recipientEditable && (
+          <input
+            value={toAddr}
+            onChange={(e) => setToAddr(e.target.value)}
+            placeholder={t("threads.toPlaceholder")}
+            type="email"
+            dir="ltr"
+            className="mb-2 w-full rounded-lg px-3 py-2 text-sm outline-none"
+            style={{ background: "var(--chat-bg)", border: "1px solid var(--border)" }}
+          />
+        )}
 
         <input
           value={subject}
@@ -131,7 +208,18 @@ export function ComposeSheet({
           </p>
         )}
 
-        <div className="mt-3 flex justify-end gap-2">
+        <div className="mt-3 flex items-center justify-end gap-2">
+          {/* Save as draft — park it unsent in the real mailbox (a new-conversation
+              draft). Available whenever there's something worth keeping. */}
+          <button
+            onClick={saveAsDraft}
+            disabled={(!subject.trim() && !body.trim()) || sending || savingDraft}
+            className="me-auto flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium disabled:opacity-50"
+            style={{ color: "var(--accent)" }}
+          >
+            {savingDraft ? <Loader2 className="h-4 w-4 animate-spin" /> : <Pencil className="h-4 w-4" />}
+            {t("chat.shelf.saveAsDraft")}
+          </button>
           <button
             onClick={attemptClose}
             className="rounded-lg px-4 py-2 text-sm font-medium"
@@ -141,7 +229,7 @@ export function ComposeSheet({
           </button>
           <button
             onClick={start}
-            disabled={!body.trim() || sending}
+            disabled={!body.trim() || sending || savingDraft}
             className="flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
             style={{ background: "var(--accent)" }}
           >

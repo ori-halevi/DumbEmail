@@ -8,6 +8,8 @@ import type { ContactDTO } from "@/lib/api/dto";
 import { takePendingShare } from "@/lib/client/share-inbox";
 import { Avatar } from "@/components/Avatar";
 import { usePrefs, useT } from "@/components/prefs/PrefsProvider";
+import { useHasFinePointer } from "@/components/util/useIsDesktop";
+import { handleComposerSendKey } from "@/components/util/composerSendKeys";
 import { contactMatchesQuery, displayNameFor } from "@/lib/utils";
 import { signatureToAppend, styledBodyHtml } from "@/lib/prefs/prefs";
 
@@ -24,6 +26,7 @@ type Recipient = { address: string; name: string | null };
 export function ShareScreen({ accountEmail }: { accountEmail: string }) {
   const t = useT();
   const { prefs } = usePrefs();
+  const finePointer = useHasFinePointer();
   const router = useRouter();
 
   const [loading, setLoading] = useState(true);
@@ -235,6 +238,16 @@ export function ShareScreen({ accountEmail }: { accountEmail: string }) {
             <textarea
               value={body}
               onChange={(e) => setBody(e.target.value)}
+              // The shared send-key policy — same contract as the chat and
+              // new-conversation composers (Ctrl+Enter hatch, desktop-only
+              // Enter-to-send, IME-safe), so a keyboard user can send here too.
+              onKeyDown={(e) => {
+                handleComposerSendKey(e, {
+                  finePointer,
+                  enterToSend: prefs.enterToSend,
+                  send: () => void doSend(),
+                });
+              }}
               placeholder={t("share.captionPlaceholder")}
               dir="auto"
               rows={4}

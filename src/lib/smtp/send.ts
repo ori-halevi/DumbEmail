@@ -721,6 +721,57 @@ export async function saveDraft(
   );
 }
 
+export interface NewDraftInput {
+  to: { address: string; name: string | null }[];
+  subject: string;
+  body: string; // plain-text projection
+  bodyHtml?: string | null; // composed rich text, if any
+  fromAddress?: string;
+  // Coordinates of the draft we're editing — REPLACED (delete-then-append) so the
+  // Drafts folder keeps one copy, not a duplicate on every re-save. Null = a new one.
+  prev?: { mailbox: string; uid: number } | null;
+}
+
+/** Save a NEW-conversation draft (no thread yet) into the real IMAP Drafts mailbox —
+ *  the "draft that would BE the first message" of a conversation that doesn't exist
+ *  yet. The thread-less mirror of saveDraft: no In-Reply-To/References, just To /
+ *  Subject / body. Used by the compose sheet's "save as draft" and the Drafts space. */
+export async function saveNewDraft(
+  account: AccountRow,
+  input: NewDraftInput,
+): Promise<{ uid: number | null; mailbox: string | null }> {
+  const to: Recipient[] = [];
+  const seen = new Set<string>();
+  for (const r of input.to) {
+    const a = normalizeEmail(r.address);
+    if (!a || seen.has(a)) continue;
+    seen.add(a);
+    to.push({ address: a, name: r.name?.trim() || null });
+  }
+  const domain = account.email.split("@")[1] || "dumbemail.local";
+  const messageId = `<${crypto.randomUUID()}@${domain}>`;
+  const bodyHtml =
+    input.bodyHtml && input.bodyHtml.trim()
+      ? `<div dir="auto">${sanitizeEmailHtml(input.bodyHtml)}</div>`
+      : textToHtml(input.body);
+  const fromAddr = resolveFrom(account, input.fromAddress);
+  const asField = (r: Recipient) => (r.name ? { name: r.name, address: r.address } : r.address);
+  const now = Date.now();
+  const mail: Mail.Options = {
+    from: account.display_name ? { name: account.display_name, address: fromAddr } : fromAddr,
+    to: to.length ? to.map(asField) : undefined,
+    subject: input.subject.trim() || undefined,
+    text: input.body,
+    html: bodyHtml,
+    messageId,
+    date: new Date(now),
+  };
+  const raw = await buildRaw(mail);
+  return withAccountLock(account.id, () =>
+    saveImapDraft(account, raw, new Date(now), input.prev ?? null),
+  );
+}
+
 /** Remove a previously-mirrored draft from IMAP (on send or discard). Best-effort:
  *  a failure just leaves a stray draft in the real folder, never blocks the action. */
 export async function discardImapDraft(

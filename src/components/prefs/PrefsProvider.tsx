@@ -65,6 +65,24 @@ export function PrefsProvider({
   // otherwise the save is lost and the next load's getSettings() clobbers the
   // cookie's newer value with the stale DB row.
   const pendingSave = useRef<Prefs | null>(null);
+  // Mirror pref changes to other open tabs live (the channel skips the sender,
+  // so there's no echo). The DB pull above only runs on mount, so without this
+  // a second tab keeps acting on stale prefs until reload — user-visible now
+  // that behaviors like Enter-to-send follow the pref on desktop.
+  const crossTab = useRef<BroadcastChannel | null>(null);
+  useEffect(() => {
+    if (typeof BroadcastChannel === "undefined") return;
+    const ch = new BroadcastChannel("de-prefs");
+    crossTab.current = ch;
+    ch.onmessage = (ev) => {
+      const incoming = sanitizePrefs(ev.data);
+      if (Object.keys(incoming).length) setPrefs((p) => ({ ...p, ...incoming }));
+    };
+    return () => {
+      crossTab.current = null;
+      ch.close();
+    };
+  }, []);
 
   // Before mount we MUST render the server-resolved locale so hydration matches;
   // after mount we can resolve "system" against the real browser languages.
@@ -181,12 +199,19 @@ export function PrefsProvider({
   }, [flushSave]);
 
   const update = useCallback(
-    (patch: Partial<Prefs>) =>
+    (patch: Partial<Prefs>) => {
       setPrefs((p) => {
         const next = { ...p, ...patch };
         persist(next);
         return next;
-      }),
+      });
+      // Receivers sanitize + merge; only the originating tab persists to the DB.
+      try {
+        crossTab.current?.postMessage(patch);
+      } catch {
+        /* non-cloneable/closed channel — other tabs catch up on next load */
+      }
+    },
     [persist],
   );
 

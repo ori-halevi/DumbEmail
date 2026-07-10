@@ -62,4 +62,12 @@ export const ADDITIVE_COLUMNS: AdditiveColumn[] = [
   // thread) and remove it once the message is sent. NULL until first mirrored.
   { table: "drafts", column: "imap_uid", decl: "INTEGER" },
   { table: "drafts", column: "mailbox", decl: "TEXT" },
+  // The message the composer's in-progress draft is replying to (In-Reply-To), so the
+  // "reply" reference survives navigating away / reload. This is a LOCAL convenience
+  // shortcut: it lives only in OPFS, NOT in the real mailbox. The fidelity-correct home
+  // is the IMAP draft's own In-Reply-To header (see saveAsDraft/adoptShelfDraft) — but
+  // mirroring every keystroke to the real Drafts folder would cost an IMAP round-trip
+  // per edit and clutter the mailbox with half-typed text, so casual in-progress typing
+  // keeps its reply target here until the user deliberately saves it as a real draft.
+  { table: "drafts", column: "reply_to_message_id", decl: "TEXT" },
 ];

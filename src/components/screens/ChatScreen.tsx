@@ -105,8 +105,10 @@ import { useBackClose, useScreenBack } from "@/components/util/useBackClose";
 import { useFloating } from "@/components/util/useFloating";
 import { useHasFinePointer } from "@/components/util/useIsDesktop";
 import { useKeyboardViewport } from "@/components/util/useKeyboardViewport";
+import { handleComposerSendKey } from "@/components/util/composerSendKeys";
 import { avatarColor, contactMatchesQuery, displayNameFor, emailDomainSuggestions, groupMatchesQuery, normalizeSubject } from "@/lib/utils";
-import { formatTime, formatDaySeparator, intlLocale, sameDay } from "@/lib/client/format";
+import { formatTime, formatDaySeparator, formatListStamp, intlLocale, sameDay } from "@/lib/client/format";
+import type { ShelfDraftDTO } from "@/lib/client/local-first";
 import { dropThread, getMessages, getThreads, pruneMessages, saveMessages } from "@/lib/client/snapshot";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { fontFamilyFor, activeSignatureBody, signatureToAppend, dirFor } from "@/lib/prefs/prefs";
@@ -226,6 +228,12 @@ export function ChatScreen({
   const [fetchingBodies, setFetchingBodies] = useState(false);
   const [bodiesError, setBodiesError] = useState(false);
   const [replyTo, setReplyTo] = useState<MessageDTO | null>(null);
+  // Always-current view of `messages`, so a Message-ID lookup (restoring a draft's
+  // reply card) reads the latest list even from an async callback captured earlier.
+  const messagesRef = useRef<MessageDTO[]>([]);
+  // A draft's stashed reply target (In-Reply-To) waiting to be resolved once this
+  // thread's messages have loaded — the draft restores faster than the message fetch.
+  const pendingReplyMidRef = useRef<string | null>(null);
   // A forward staged in another chat and landed here — shown as a chip above the
   // composer; the user optionally types a note, then send() routes to api.forward.
   const [fwd, setFwd] = useState<PendingForward | null>(null);
@@ -297,6 +305,20 @@ export function ChatScreen({
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Draft SHELF: this conversation's OTHER IMAP drafts (email allows several per
+  // thread; the composer holds exactly one). Shown as pending "draft" cards pinned
+  // above the composer — tap edits (loads into the composer), trash discards.
+  const [shelfDrafts, setShelfDrafts] = useState<ShelfDraftDTO[]>([]);
+  const [threadDraftsOpen, setThreadDraftsOpen] = useState(false);
+  const [confirmDeleteDraft, setConfirmDeleteDraft] = useState<ShelfDraftDTO | null>(null);
+  const [discardingDraft, setDiscardingDraft] = useState(false);
+  // Long-press Send → a small menu ("שלח" / "שמור כטיוטה"). Email lets you keep
+  // several drafts per conversation; "save as draft" parks the composer text as a
+  // draft (mirrored to the real mailbox) and clears the box for the next one.
+  const [sendMenuOpen, setSendMenuOpen] = useState(false);
+  const [savingDraft, setSavingDraft] = useState(false);
+  const sendHoldRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sendHeldRef = useRef(false);
   const [refreshing, setRefreshing] = useState(false);
   const [syncNote, setSyncNote] = useState<string | null>(null);
   const [showDetails, setShowDetails] = useState(false);
@@ -352,7 +374,6 @@ export function ChatScreen({
   }, []);
 
   const scrollRef = useRef<HTMLDivElement>(null);
-  const bottomRef = useRef<HTMLDivElement>(null);
   // The composer + its panels float over the message canvas (absolute, see the
   // footer wrapper below) so bubbles peek behind the translucent glass bar while
   // scrolling. We measure the footer's live height and reserve it as the scroll
@@ -415,10 +436,16 @@ export function ChatScreen({
   // Make an action button (send / send-now / undo) neutral toward the on-screen
   // keyboard. Only hold the editor's focus (preventing the tap from stealing it)
   // when the keyboard is actually up, so it stays up; when it's down, let the tap
-  // proceed so the still-focused composer can't re-pop the keyboard open.
-  const keepKeyboardNeutral = useCallback((e: React.MouseEvent) => {
-    if (keyboardOpenRef.current) e.preventDefault();
-  }, []);
+  // proceed so the still-focused composer can't re-pop the keyboard open. With a
+  // mouse there's no on-screen keyboard to manage — always keep the composer
+  // focused, so click-to-send doesn't strand the caret outside the box (the only
+  // send path for desktop users who turn the Enter-to-send pref off).
+  const keepKeyboardNeutral = useCallback(
+    (e: React.MouseEvent) => {
+      if (keyboardOpenRef.current || finePointer) e.preventDefault();
+    },
+    [finePointer],
+  );
 
   // This chat's parent in the spine — used by the header chevron (Header's
   // backHref) and as the cold-deep-link fallback. A 1:1 topic sits under the
@@ -448,7 +475,16 @@ export function ChatScreen({
     // While a search jump is pending, the open-time auto-scrolls would yank the
     // view to the latest message and bury the match — hold them until we've landed.
     if (suppressAutoScrollRef.current) return;
-    requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ behavior, block: "end" }));
+    // Scroll the container to its true maximum rather than aligning a bottom
+    // sentinel via scrollIntoView. The sentinel sits ABOVE the reserved
+    // footerHeight padding, so block:"end" stops footerHeight short of the real
+    // foot — leaving the newest bubble tucked behind the floating composer.
+    // Scrolling to scrollHeight consumes that reserved padding, so the last
+    // message settles flush just above the composer.
+    requestAnimationFrame(() => {
+      const el = scrollRef.current;
+      if (el) el.scrollTo({ top: el.scrollHeight, behavior });
+    });
   }
 
   // Keep the foot pinned while the thread grows under us. On open we scroll to
@@ -467,7 +503,8 @@ export function ChatScreen({
     if (!node || typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(() => {
       if (atBottomRef.current && !suppressAutoScrollRef.current) {
-        bottomRef.current?.scrollIntoView({ block: "end" });
+        const el = scrollRef.current;
+        if (el) el.scrollTop = el.scrollHeight;
       }
     });
     ro.observe(node);
@@ -933,6 +970,8 @@ export function ChatScreen({
     if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
     if (editorRef.current) editorRef.current.innerHTML = "";
     setComposerEmpty(true);
+    setReplyTo(null); // a freshly-opened thread starts without a reply reference
+    pendingReplyMidRef.current = null;
     // A draft chat ("create & enter") has no real thread for an OPFS draft — its note
     // lives in sessionStorage (like the pending-forward that created it). Restore it so
     // a typed note survives navigating away / reload until the conversation is created.
@@ -947,10 +986,18 @@ export function ChatScreen({
     api
       .getDraft(threadId)
       .then((r) => {
-        if (alive && r.html && editorRef.current) {
+        if (!alive) return;
+        if (r.html && editorRef.current) {
           editorRef.current.innerHTML = r.html;
           setComposerEmpty((editorRef.current.innerText ?? "").trim().length === 0);
         }
+        // Restore the draft's "reply" reference: resolve now if messages are already
+        // loaded, else stash it for the messages-loaded bridge below.
+        const mid = r.replyToMessageId;
+        if (!mid) return;
+        const found = findMessageByMid(mid);
+        if (found) setReplyTo(found);
+        else pendingReplyMidRef.current = mid;
       })
       .catch(() => {});
     return () => {
@@ -958,40 +1005,151 @@ export function ChatScreen({
     };
   }, [threadId]);
 
-  // Mirror the composer's unsent text into the user's REAL IMAP Drafts mailbox when
-  // the app is backgrounded or closed (tab hidden / phone locked / app switch) — so a
-  // half-written reply exists in the actual account: visible in Gmail/Apple Mail and
-  // ready to pick up on another device. We promote on hide (not on every keystroke)
-  // to keep IMAP connection volume low; the instant OPFS draft already covers in-app
-  // navigation. Best-effort: failures are swallowed and never block anything.
-  const promotedDraftRef = useRef<{ threadId: string; html: string } | null>(null);
+  // Keep the messages ref current + resolve a stashed draft reply target once this
+  // thread's messages arrive (one attempt against the loaded batch; missing → no card).
   useEffect(() => {
-    function flush() {
-      const el = editorRef.current;
-      if (!el || isDraft) return; // a "new" draft chat has no real thread to key on
-      const html = (el.innerText ?? "").trim() ? el.innerHTML : "";
-      if (!html) return; // nothing to mirror
-      // Skip a re-mirror when nothing changed since the last one for this thread —
-      // otherwise repeated hide/show would churn the real folder (delete + re-append).
-      const last = promotedDraftRef.current;
-      if (last && last.threadId === threadId && last.html === html) return;
-      promotedDraftRef.current = { threadId, html };
-      // Persist the latest text locally first, then mirror it to the real folder.
-      api
-        .saveDraft(threadId, html)
-        .then(() => api.promoteDraft(threadId))
-        .catch(() => {});
-    }
-    function onVisibility() {
-      if (document.visibilityState === "hidden") flush();
-    }
-    document.addEventListener("visibilitychange", onVisibility);
-    window.addEventListener("pagehide", flush);
+    messagesRef.current = messages;
+    const mid = pendingReplyMidRef.current;
+    if (!mid || messages.length === 0) return;
+    pendingReplyMidRef.current = null;
+    const found = findMessageByMid(mid);
+    if (found) setReplyTo(found);
+  }, [messages]);
+
+  // NOTE: mirroring the composer into the real IMAP Drafts mailbox is now an EXPLICIT
+  // action — long-press Send → "שמור כטיוטה" (saveAsDraft). The old auto-on-hide mirror
+  // was removed: it silently pushed casual half-typed text into the real Drafts folder,
+  // and on Gmail (All-Mail contains drafts) that copy synced back and rendered as a SENT
+  // bubble — the "ghost message" bug. In-progress typing now stays purely local (the
+  // OPFS `drafts` autosave below) until the user deliberately saves or sends it.
+
+  // Load the draft SHELF for this thread — reads the throttled Drafts snapshot,
+  // so this costs no IMAP round-trip of its own on every chat open.
+  useEffect(() => {
+    let alive = true;
+    setShelfDrafts([]);
+    setConfirmDeleteDraft(null);
+    if (isDraft) return; // a "new" draft chat has no real thread to match against
+    // Drafts from any source (reply-drafts, or ones authored in Gmail) show as CARDS —
+    // the ingest never fills the composer — so this just loads the card list.
+    api
+      .getShelfDrafts(threadId)
+      .then((list) => {
+        if (alive) setShelfDrafts(list);
+      })
+      .catch(() => {});
     return () => {
-      document.removeEventListener("visibilitychange", onVisibility);
-      window.removeEventListener("pagehide", flush);
+      alive = false;
     };
   }, [threadId, isDraft]);
+
+  // Swap a shelf draft into the composer. Order matters: flush the composer's
+  // latest keystrokes to the local row (the autosave is debounced), mirror that
+  // row to IMAP so the current draft survives on the shelf, and only then load
+  // the picked draft. A failure aborts before anything is overwritten.
+  async function adoptShelfDraft(d: ShelfDraftDTO) {
+    setThreadDraftsOpen(false);
+    // Captured BEFORE we swap: the reply target of the draft being parked, so its own
+    // In-Reply-To is preserved in the mailbox (not misfiled to the last message).
+    const parkedReplyId = replyTo?.messageId ?? null;
+    try {
+      const el = editorRef.current;
+      if (el && (el.innerText ?? "").trim())
+        await api.saveDraft(threadId, el.innerHTML, parkedReplyId);
+      await api.adoptShelfDraft(threadId, d, parkedReplyId);
+      if (editorRef.current) {
+        editorRef.current.innerHTML = d.html;
+        setComposerEmpty((editorRef.current.innerText ?? "").trim().length === 0);
+        editorRef.current.focus();
+      }
+      // Restore the adopted draft's "reply" reference from its own In-Reply-To header
+      // (the fidelity-correct store) — find the message it points at in this thread.
+      // Cleared when the draft isn't a reply, or its target isn't among loaded messages.
+      setReplyTo(findMessageByMid(d.replyToMessageId));
+      // Re-list with fresh coordinates — the swapped-out draft now lives at a new
+      // IMAP UID (the mirror replaces), so the stale snapshot entry must not linger.
+      const fresh = await api.getShelfDrafts(threadId, true);
+      setShelfDrafts(fresh);
+    } catch {
+      pushToast({ kind: "warning", message: t("chat.shelf.swapFailed") });
+    }
+  }
+
+  // Resolve a Message-ID (as carried in a draft's In-Reply-To) to the loaded message
+  // it names — normalized (strip <>, case) like the server's normMid. Reads the ref so
+  // it sees the latest messages even from an async draft-restore. Null when the id is
+  // absent or not among this thread's loaded messages (then no reply card is shown).
+  function findMessageByMid(mid: string | null): MessageDTO | null {
+    if (!mid) return null;
+    const norm = (s: string) => s.replace(/[<>]/g, "").trim().toLowerCase();
+    const target = norm(mid);
+    return messagesRef.current.find((m) => m.messageId && norm(m.messageId) === target) ?? null;
+  }
+
+  // Explicit "save as draft" (from the long-press Send menu). Mirror the composer to
+  // the real IMAP Drafts mailbox, then clear the box — the saved draft re-appears as a
+  // card above the composer. On a failed mirror the text is kept (saveAsDraft throws).
+  async function saveAsDraft() {
+    setSendMenuOpen(false);
+    const el = editorRef.current;
+    if (!el || !(el.innerText ?? "").trim() || savingDraft) return;
+    setSavingDraft(true);
+    if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
+    try {
+      // Carry the reply target (In-Reply-To) into the saved draft so it's preserved in
+      // the real mailbox and restored when the draft is reopened (see adoptShelfDraft).
+      await api.saveAsDraft(threadId, el.innerHTML, replyTo?.messageId ?? null);
+      el.innerHTML = "";
+      setComposerEmpty(true);
+      setReplyTo(null); // the reply-draft is parked; the fresh composer isn't a reply
+      const fresh = await api.getShelfDrafts(threadId, true);
+      setShelfDrafts(fresh);
+      toastSuccess(t("chat.shelf.saved"));
+    } catch {
+      pushToast({ kind: "warning", message: t("chat.shelf.saveFailed") });
+    } finally {
+      setSavingDraft(false);
+    }
+  }
+
+  // Long-press detection on the Send button: hold ~500ms → open the send menu (only
+  // when there's text to save). A normal tap still sends; the ref suppresses the
+  // click that follows a hold so a long-press never also fires a send.
+  function startSendHold() {
+    sendHeldRef.current = false;
+    if (sendHoldRef.current) clearTimeout(sendHoldRef.current);
+    sendHoldRef.current = setTimeout(() => {
+      sendHoldRef.current = null;
+      if (composerEmpty || fwd) return; // nothing to save (or a forward is staged)
+      sendHeldRef.current = true;
+      haptic();
+      setSendMenuOpen(true);
+    }, 500);
+  }
+  function endSendHold() {
+    if (sendHoldRef.current) {
+      clearTimeout(sendHoldRef.current);
+      sendHoldRef.current = null;
+    }
+  }
+
+  // Discard a shelf draft from the real mailbox. On success drop it from the local
+  // list (no refetch); a failure leaves the row and toasts. Close the per-thread
+  // drafts sheet once its last entry is gone (the hint that opens it also hides).
+  async function discardShelfDraft(d: ShelfDraftDTO) {
+    setDiscardingDraft(true);
+    try {
+      await api.discardShelfDraft(d.mailbox, d.uid);
+      const next = shelfDrafts.filter((x) => !(x.mailbox === d.mailbox && x.uid === d.uid));
+      setShelfDrafts(next);
+      setConfirmDeleteDraft(null);
+      if (next.length === 0) setThreadDraftsOpen(false);
+    } catch {
+      pushToast({ kind: "warning", message: t("chat.shelf.deleteFailed") });
+    } finally {
+      setDiscardingDraft(false);
+    }
+  }
 
   // Pick up a forward staged in another chat and routed here (one-shot, consumed
   // from the store). It surfaces as a chip above the composer until sent/cleared.
@@ -1415,6 +1573,28 @@ export function ChatScreen({
     return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   }
 
+  // Drop the empty block elements (<div><br></div> and friends) contentEditable
+  // piles up at the edges — on touch, Enter is always a newline, so a habitual
+  // return before tapping Send is routine. The text part is trimmed; without
+  // this the HTML part still ships those blanks and the recipient sees stray
+  // empty lines around the message.
+  function stripEdgeEmptyBlocks(html: string): string {
+    const root = document.createElement("div");
+    root.innerHTML = html;
+    const blankish = (s: string | null) => !(s ?? "").replace(/ /g, " ").trim();
+    const isEmptyEdge = (n: ChildNode): boolean => {
+      if (n.nodeType === Node.TEXT_NODE) return blankish(n.textContent);
+      if (!(n instanceof HTMLElement)) return false;
+      if (n.tagName === "BR") return true;
+      if (n.tagName === "DIV" || n.tagName === "P")
+        return !n.querySelector("img") && blankish(n.textContent);
+      return false;
+    };
+    while (root.firstChild && isEmptyEdge(root.firstChild)) root.firstChild.remove();
+    while (root.lastChild && isEmptyEdge(root.lastChild)) root.lastChild.remove();
+    return root.innerHTML;
+  }
+
   // Carry the default styling + signature into the HTML the recipient receives.
   function buildSendHtml(innerHtml: string, sig: string): string {
     let h = innerHtml;
@@ -1453,7 +1633,10 @@ export function ChatScreen({
       // message isn't silently lost — the user finds it waiting in the composer.
       void promise.catch(() => {
         const draftHtml = payload.bodyHtml ?? payload.body;
-        if (draftHtml) api.saveDraft(threadId, draftHtml).catch(() => {});
+        // Preserve the failed send's reply target too, so the recovered draft still
+        // points at the message it was answering.
+        if (draftHtml)
+          api.saveDraft(threadId, draftHtml, payload.replyToMessageId ?? null).catch(() => {});
       });
       return;
     }
@@ -1571,7 +1754,7 @@ export function ChatScreen({
     // mobile keeps the composer focused even after the keyboard is dismissed.)
     const keyboardWasOpen = keyboardOpenRef.current;
     const text = (el.innerText ?? "").replace(/ /g, " ").trim();
-    const html = el.innerHTML;
+    const html = stripEdgeEmptyBlocks(el.innerHTML);
     // A staged forward takes over the send: an empty note is valid (forward only).
     if (fwd) {
       await sendForward(text, html);
@@ -1626,8 +1809,11 @@ export function ChatScreen({
     el.innerHTML = "";
     // Stay neutral toward the on-screen keyboard: only put the caret back in the
     // (now-empty) box if the keyboard was already up, so a tap-to-send never POPS
-    // it open when it was closed — and never dismisses it when it was open.
-    if (keyboardWasOpen) el.focus();
+    // it open when it was closed — and never dismisses it when it was open. With
+    // a mouse there's no keyboard to worry about: always restore the caret so the
+    // user can type the next message straight away (covers sends fired from the
+    // long-press menu, where keepKeyboardNeutral can't hold the focus).
+    if (keyboardWasOpen || finePointer) el.focus();
     if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
     api.deleteDraft(threadId).catch(() => {});
     setComposerEmpty(true);
@@ -1700,7 +1886,9 @@ export function ChatScreen({
       // Warn (deduped, auto-dismiss) so the user can copy their text out; a later
       // keystroke reschedules and a success silently clears the worry.
       if ((el.innerText ?? "").trim())
-        api.saveDraft(threadId, el.innerHTML).catch(() =>
+        // Persist the reply target alongside the text so the "reply" reference survives
+        // navigate-away / reload (local convenience — see the drafts migration note).
+        api.saveDraft(threadId, el.innerHTML, replyTo?.messageId ?? null).catch(() =>
           pushToast({ kind: "warning", message: t("chat.draftSaveFailed") }),
         );
       else api.deleteDraft(threadId).catch(() => {});
@@ -2149,6 +2337,55 @@ export function ChatScreen({
             }}
           />
         </BottomSheet>
+      )}
+
+      {/* This conversation's OTHER unsent drafts — opened from the one-line hint above
+          the composer (kept OFF the composer so it never crowds). Tap one to load it
+          into the composer for editing; trash to discard it from the real mailbox. */}
+      {threadDraftsOpen && (
+        <BottomSheet onClose={() => setThreadDraftsOpen(false)} title={t("chat.threadDrafts.title")}>
+          {shelfDrafts.map((d) => (
+            <div key={`${d.mailbox}:${d.uid}`} className="flex items-stretch">
+              <div className="min-w-0 flex-1">
+                <SheetRow
+                  icon={<PenLine className="h-5 w-5" />}
+                  label={
+                    <span className="flex items-baseline justify-between gap-2">
+                      <span className="min-w-0 truncate" dir="auto">
+                        {d.preview || t("chats.draftLabel")}
+                      </span>
+                      <span className="shrink-0 text-[0.6875rem]" style={{ color: "var(--muted)" }}>
+                        {formatListStamp(d.date)}
+                      </span>
+                    </span>
+                  }
+                  onClick={() => void adoptShelfDraft(d)}
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteDraft(d)}
+                aria-label={t("chat.delete")}
+                className="flex w-12 shrink-0 items-center justify-center"
+                style={{ color: "var(--muted)" }}
+              >
+                <Trash2 className="h-4 w-4" />
+              </button>
+            </div>
+          ))}
+        </BottomSheet>
+      )}
+
+      {/* Discard a shelf draft — destroys unsent text from the real mailbox, so confirm. */}
+      {confirmDeleteDraft && (
+        <ConfirmDialog
+          title={t("chat.shelf.deleteTitle")}
+          body={t("chat.shelf.deleteBody")}
+          confirmLabel={t("chat.delete")}
+          busy={discardingDraft}
+          onConfirm={() => void discardShelfDraft(confirmDeleteDraft)}
+          onCancel={() => setConfirmDeleteDraft(null)}
+        />
       )}
 
       {showDetails &&
@@ -2653,7 +2890,6 @@ export function ChatScreen({
                 onStayHidden={stayHidden}
               />
             )}
-            <div ref={bottomRef} />
           </div>
         )}
       </div>
@@ -2668,7 +2904,8 @@ export function ChatScreen({
             // re-pins the foot so later growth keeps following the bottom.
             suppressAutoScrollRef.current = false;
             atBottomRef.current = true;
-            bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+            const el = scrollRef.current;
+            if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
             setShowJumpDown(false);
           }}
           aria-label={t("chat.jumpToLatest")}
@@ -3088,6 +3325,28 @@ export function ChatScreen({
         </div>
       )}
 
+      {/* Draft hint — email allows several drafts in one conversation, but a growing
+          stack of cards would crush the composer (which already carries the reply
+          card, audience + add-to-chat chips). So the conversation's OTHER unsent
+          drafts collapse into a SINGLE bounded line: "N טיוטות בשיחה →". Tapping opens
+          the per-conversation drafts list (edit / delete). The composer stays clean. */}
+      {!isDraft && shelfDrafts.length > 0 && (
+        <button
+          type="button"
+          onClick={() => setThreadDraftsOpen(true)}
+          className="mx-3 mt-2 flex items-center gap-2 rounded-lg px-3 py-1.5 text-[0.75rem]"
+          style={{ background: "var(--chat-panel)", border: "1px solid var(--border)", color: "var(--muted)" }}
+        >
+          <PenLine className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--accent)" }} />
+          <span className="min-w-0 flex-1 truncate text-start" dir="auto">
+            {shelfDrafts.length === 1
+              ? t("chat.threadDrafts.hintOne")
+              : t("chat.threadDrafts.hint", { count: shelfDrafts.length })}
+          </span>
+          <ChevronLeft className="h-4 w-4 shrink-0 rtl:rotate-180" style={{ color: "var(--muted)" }} />
+        </button>
+      )}
+
       {/* Composer */}
       <div className="relative flex items-end gap-2 px-2 py-2">
         {/* Graduated ("progressive") blur. CSS can't ramp blur radius across an
@@ -3223,7 +3482,16 @@ export function ChatScreen({
               dir={composerEmpty ? dirFor(locale) : "auto"}
               data-placeholder={t("chat.message")}
               onInput={(e) => {
-                setComposerEmpty((e.currentTarget.innerText ?? "").trim().length === 0);
+                const el = e.currentTarget;
+                setComposerEmpty((el.innerText ?? "").trim().length === 0);
+                // contentEditable leaves a stray <br> / empty node behind after you
+                // type-then-delete (or after a formatting command), so the div is no
+                // longer CSS-`:empty` and the placeholder won't come back. Once there's
+                // no text left at all, strip that leftover markup so it's truly empty
+                // again — and the caret stays put (programmatic innerHTML fires no input).
+                if ((el.textContent ?? "").length === 0 && el.childNodes.length > 0) {
+                  el.innerHTML = "";
+                }
                 scheduleDraftSave();
               }}
               onPaste={(e) => {
@@ -3236,26 +3504,17 @@ export function ChatScreen({
                 });
               }}
               onKeyDown={(e) => {
-                // Ctrl/Cmd+Enter always sends — a desktop escape hatch that works
-                // even when Enter is a newline (touch / the pref turned off).
-                if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  void send();
-                  return;
-                }
-                // Shift+Enter is always a newline. Enter-to-send is a KEYBOARD
-                // behaviour, so it needs a real pointer (mouse/trackpad ⇒ physical
-                // keyboard). On touch, Enter is ALWAYS a newline — the soft
-                // keyboard's return key must never fire off a message; the send
-                // button sends (matching WhatsApp/Telegram). The "Enter to send"
-                // pref then only tunes desktop (default on; turn off for
-                // newline-on-Enter there too). Skip while an IME is composing so
-                // Enter confirming a candidate doesn't send a half-typed message.
-                const enterSends = finePointer && prefs.enterToSend;
-                if (enterSends && e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  void send();
-                }
+                // The shared send-key policy (Ctrl+Enter hatch, desktop-only
+                // Enter-to-send, IME-safe) — see handleComposerSendKey for the
+                // full contract. keyboardOpen guards the mouse-plugged-into-a-
+                // phone case: the pointer query flips fine, but the return key
+                // of an on-screen keyboard must still never send.
+                handleComposerSendKey(e, {
+                  finePointer,
+                  enterToSend: prefs.enterToSend,
+                  keyboardOpen: keyboardOpenRef.current,
+                  send: () => void send(),
+                });
               }}
               className={`composer-input ${prefs.composerAdvanced ? "max-h-64 min-h-[4.5rem]" : "max-h-32"} min-w-0 flex-1 overflow-y-auto py-1.5 text-sm outline-none`}
               style={composerStyle()}
@@ -3290,23 +3549,80 @@ export function ChatScreen({
             </button>
           </div>
         </div>
-        <button
-          // Neutral toward the on-screen keyboard: hold the editor's focus only
-          // while the keyboard is up (so it stays up for the next message), and
-          // never pop it open when it's down — see keepKeyboardNeutral.
-          onMouseDown={keepKeyboardNeutral}
-          onClick={send}
-          disabled={(composerEmpty && files.length === 0 && !fwd) || forwarding}
-          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white disabled:opacity-50"
-          style={{ background: "var(--accent)" }}
-          aria-label={t("common.send")}
-        >
-          {forwarding ? (
-            <Loader2 className="h-5 w-5 animate-spin" />
-          ) : (
-            <Send className="h-5 w-5" />
+        <div className="relative shrink-0">
+          {/* Long-press menu: "שלח" / "שמור כטיוטה". Email keeps several drafts per
+              conversation, so a hold parks the composer text as a draft instead of
+              sending it. */}
+          {sendMenuOpen && (
+            <>
+              <button
+                type="button"
+                aria-hidden
+                tabIndex={-1}
+                className="fixed inset-0 z-20 cursor-default"
+                onClick={() => setSendMenuOpen(false)}
+              />
+              <div
+                role="menu"
+                className="absolute bottom-full end-0 z-30 mb-2 w-48 overflow-hidden rounded-xl py-1 shadow-lg"
+                style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setSendMenuOpen(false);
+                    void send();
+                  }}
+                  className="flex w-full items-center gap-2.5 px-3 py-2 text-start"
+                  style={{ color: "var(--fg)" }}
+                >
+                  <Send className="h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
+                  <span className="text-sm font-medium">{t("common.send")}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => void saveAsDraft()}
+                  className="flex w-full items-center gap-2.5 px-3 py-2 text-start"
+                  style={{ color: "var(--fg)" }}
+                >
+                  <PenLine className="h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
+                  <span className="text-sm font-medium">{t("chat.shelf.saveAsDraft")}</span>
+                </button>
+              </div>
+            </>
           )}
-        </button>
+          <button
+            // Neutral toward the on-screen keyboard: hold the editor's focus only
+            // while the keyboard is up (so it stays up for the next message), and
+            // never pop it open when it's down — see keepKeyboardNeutral.
+            onMouseDown={keepKeyboardNeutral}
+            onPointerDown={startSendHold}
+            onPointerUp={endSendHold}
+            onPointerLeave={endSendHold}
+            onPointerCancel={endSendHold}
+            // A tap sends; a completed long-press opened the menu and set this ref, so
+            // swallow the trailing click so the hold doesn't also fire a send.
+            onClick={() => {
+              if (sendHeldRef.current) {
+                sendHeldRef.current = false;
+                return;
+              }
+              void send();
+            }}
+            disabled={(composerEmpty && files.length === 0 && !fwd) || forwarding || savingDraft}
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white disabled:opacity-50"
+            style={{ background: "var(--accent)" }}
+            aria-label={t("common.send")}
+          >
+            {forwarding || savingDraft ? (
+              <Loader2 className="h-5 w-5 animate-spin" />
+            ) : (
+              <Send className="h-5 w-5" />
+            )}
+          </button>
+        </div>
       </div>
       </div>
     </div>
@@ -6482,7 +6798,10 @@ function AddRecipientSheet({
             value={q}
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter") {
+              // Skip while an IME is composing — Enter there confirms the
+              // candidate text, it must not pick a recipient off a half-typed
+              // query (a wrong pick here addresses a real outgoing email).
+              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 commitTyped();
               }
