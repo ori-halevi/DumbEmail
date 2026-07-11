@@ -1519,6 +1519,7 @@ function toLocalMessageDTO(m: Row): MessageDTO {
     quoted: null,
     quotedHtml: false,
     quotedPreview: null,
+    quoteChain: [],
     hasBody: !!(m.body_text || m.body_html),
     seen: num(m.seen) === 1,
     flagged: num(m.flagged) === 1,

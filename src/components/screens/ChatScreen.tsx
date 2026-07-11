@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import { useAccount } from "@/components/screens/AccountContext";
@@ -9,6 +9,7 @@ import {
   Send,
   X,
   Paperclip,
+  TextQuote,
   Image as ImageIcon,
   Camera,
   FolderOpen,
@@ -90,6 +91,7 @@ import type {
   LinkPreviewDTO,
   MessageDTO,
   QuotePreviewDTO,
+  QuoteMessageDTO,
   ThreadDTO,
   TrackingDTO,
 } from "@/lib/api/dto";
@@ -228,6 +230,15 @@ export function ChatScreen({
   const [fetchingBodies, setFetchingBodies] = useState(false);
   const [bodiesError, setBodiesError] = useState(false);
   const [replyTo, setReplyTo] = useState<MessageDTO | null>(null);
+  // Quote-on-every-reply is the default (real-email behavior); this is the per-chat
+  // opt-out. Sticky within the open conversation, reset to ON when you switch chats
+  // (the safe/faithful default) — see includeHistory + the composer toggle.
+  const [quoteOn, setQuoteOn] = useState(true);
+  // "Load older messages" (top of the chat): a fresh/staged sync may not have pulled
+  // the earliest history yet, so this fetches the previous window on demand. noOlder
+  // hides the button once the backfill reports there's nothing older left.
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [noOlder, setNoOlder] = useState(false);
   // Always-current view of `messages`, so a Message-ID lookup (restoring a draft's
   // reply card) reads the latest list even from an async callback captured earlier.
   const messagesRef = useRef<MessageDTO[]>([]);
@@ -374,6 +385,13 @@ export function ChatScreen({
   }, []);
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  // The topmost bubble + its viewport position, captured just before older messages
+  // prepend, so the view stays anchored on that exact bubble (applied in a layout
+  // effect). Element-anchored (not a scrollHeight delta) so it survives the button
+  // unmounting and rows landing above it. loadingOlderRef is a synchronous re-entry
+  // guard — the disabled state lags a render, so a fast double-tap would double-fire.
+  const olderAnchorRef = useRef<{ mid: string; top: number } | null>(null);
+  const loadingOlderRef = useRef(false);
   // The composer + its panels float over the message canvas (absolute, see the
   // footer wrapper below) so bubbles peek behind the translucent glass bar while
   // scrolling. We measure the footer's live height and reserve it as the scroll
@@ -486,6 +504,63 @@ export function ChatScreen({
       if (el) el.scrollTo({ top: el.scrollHeight, behavior });
     });
   }
+
+  // "Load older messages": run a backfill window, then re-read the thread. The rows
+  // prepend, so we capture the scroll geometry right before the state update and
+  // restore it in the layout effect below — the user stays on the bubble they were
+  // reading instead of being thrown to the top.
+  async function loadOlder() {
+    if (loadingOlderRef.current || noOlder) return;
+    loadingOlderRef.current = true;
+    const tid = threadId;
+    setLoadingOlder(true);
+    try {
+      const res = await api.syncOlder();
+      if (threadIdRef.current !== tid) return;
+      // Fetch WITH bodies (markRead stays false — don't confirm reads on backfill):
+      // the older bubbles must render at full height right away, or they'd paint as
+      // skeletons and the scroll anchor would be measured against the short skeletons.
+      const cached = await api.messages(tid, true, false);
+      if (threadIdRef.current !== tid) return;
+      const el = scrollRef.current;
+      if (el) {
+        // Anchor to the topmost rendered bubble's viewport position (the button carries
+        // no data-mid, so it's excluded — its unmount can't skew the anchor). Also drop
+        // the at-bottom flag so the foot-pin ResizeObserver doesn't yank us to the
+        // bottom while the older rows land (it fires on the growth before onScroll runs).
+        const firstBubble = el.querySelector<HTMLElement>("[data-mid]");
+        const mid = firstBubble?.getAttribute("data-mid") ?? null;
+        olderAnchorRef.current = mid
+          ? { mid, top: firstBubble!.getBoundingClientRect().top }
+          : null;
+        atBottomRef.current = false;
+      }
+      // mergeIn (not setMessages): a raw replace would wipe optimistic/failed sends that
+      // live only in React state (not the cache), orphaning their retry payloads.
+      mergeIn(cached.messages);
+      saveMessages(accountEmail, tid, cached.thread, cached.contact, cached.messages);
+      if (res.done) setNoOlder(true);
+    } catch {
+      // A backfill/read failure surfaces via the global error toast (the req layer);
+      // swallow here so the unawaited onClick handler never rejects unhandled.
+    } finally {
+      loadingOlderRef.current = false;
+      if (threadIdRef.current === tid) setLoadingOlder(false);
+    }
+  }
+
+  // Re-anchor the scroll after older rows prepend (see loadOlder): shift scrollTop by
+  // how far the anchored bubble moved, so it stays under the same point on screen —
+  // robust to the rows AND the "load older" button changing the height above it. Guarded
+  // by the ref, so it's inert on every other message update (sends, polls, reactions).
+  useLayoutEffect(() => {
+    const anchor = olderAnchorRef.current;
+    if (!anchor) return;
+    olderAnchorRef.current = null;
+    const el = scrollRef.current;
+    const target = el?.querySelector<HTMLElement>(`[data-mid="${CSS.escape(anchor.mid)}"]`);
+    if (el && target) el.scrollTop += target.getBoundingClientRect().top - anchor.top;
+  }, [messages]);
 
   // Keep the foot pinned while the thread grows under us. On open we scroll to
   // the latest bubble, but that happens over the *skeleton* — small placeholder
@@ -617,6 +692,7 @@ export function ChatScreen({
       quoted: null,
       quotedHtml: false,
       quotedPreview: null,
+      quoteChain: [],
       hasBody: true,
       seen: true,
       flagged: false,
@@ -971,6 +1047,13 @@ export function ChatScreen({
     if (editorRef.current) editorRef.current.innerHTML = "";
     setComposerEmpty(true);
     setReplyTo(null); // a freshly-opened thread starts without a reply reference
+    setQuoteOn(true); // quoting resets to the default ON when you switch conversations
+    setNoOlder(false); // re-offer "load older" in the freshly-opened conversation
+    // Clear a load-older that was still in flight when we left the previous thread —
+    // its finally is guarded on the (now-changed) tid, so without this the button would
+    // stay stuck "Loading…"/disabled in this and every subsequently opened thread.
+    loadingOlderRef.current = false;
+    setLoadingOlder(false);
     pendingReplyMidRef.current = null;
     // A draft chat ("create & enter") has no real thread for an OPFS draft — its note
     // lives in sessionStorage (like the pending-forward that created it). Restore it so
@@ -1288,7 +1371,9 @@ export function ChatScreen({
         body: emoji,
         bodyHtml: null,
         replyToMessageId: m.messageId,
-        includeHistory: true,
+        // Respect the per-chat quote toggle here too — a reaction sent while quoting
+        // is off must not smuggle the parent's content back into the thread.
+        includeHistory: quoteOn && !isSelf,
       });
       if (threadIdRef.current === tid) settleOptimistic(tempId, message);
     } catch {
@@ -1936,8 +2021,9 @@ export function ChatScreen({
     !!contact &&
     contact.email.trim().toLowerCase() === accountEmail.trim().toLowerCase();
 
-  // Recipient-editing state: who's new (looped in → attach history), who was
-  // dropped (whisper to a subset), and whether the next send overrides the cast.
+  // Recipient-editing state: who's new (looped in), who was dropped (whisper to a
+  // subset), and whether the next send overrides the cast. (A reply quotes the parent
+  // regardless now — see includeHistory — so "new" no longer gates the history.)
   const castAddrs = useMemo(
     () => new Set(participants.map((p) => (p.address ?? "").toLowerCase())),
     [participants],
@@ -1949,7 +2035,12 @@ export function ChatScreen({
         (r) => (r.address ?? "").toLowerCase() === (p.address ?? "").toLowerCase(),
       ),
   );
-  const includeHistory = recipientsDirty && addedNew;
+  // Quote-on-every-reply — the real-email default. An outgoing reply carries a quote
+  // of the message it answers, exactly like Gmail/Outlook (send.ts only quotes when
+  // there IS a parent, so a brand-new conversation stays clean; the display collapses
+  // the quote behind a card/toggle so the chat still reads cleanly). Saved Messages
+  // (talking to yourself) never quotes; the composer's quote toggle (quoteOn) opts out.
+  const includeHistory = quoteOn && !isSelf;
   const isWhisper = recipientsDirty && removedSome && !addedNew && recipients.length > 0;
 
   // Exposure read against the current recipient bar: of the people who can't see
@@ -2749,6 +2840,26 @@ export function ChatScreen({
           </div>
         ) : (
           <div ref={observeContent} className="mx-auto mt-auto flex w-full max-w-xl flex-col gap-1.5">
+            {/* Load older — the earliest history may not be synced yet (staged sync);
+                this pulls the previous window on demand. Sits at the very top, so it's
+                naturally reached by scrolling up. Hidden once the oldest loaded bubble is
+                a conversation-starter (no In-Reply-To ⇒ nothing older in THIS thread) or
+                the backfill is globally done. NB: api.syncOlder runs a MAILBOX-wide
+                backfill, not a thread-scoped fetch — a tap may pull another thread's
+                window and add nothing here, so the user may need to tap again. */}
+            {!noOlder && visibleMessages.length > 0 && !!visibleMessages[0]?.inReplyTo && (
+              <div className="flex justify-center py-1">
+                <button
+                  type="button"
+                  onClick={loadOlder}
+                  disabled={loadingOlder}
+                  className="rounded-full px-3 py-1 text-[0.6875rem] font-medium shadow-sm disabled:opacity-60"
+                  style={{ background: "var(--chat-panel)", color: "var(--accent)" }}
+                >
+                  {loadingOlder ? t("chat.loadingOlder") : t("chat.loadOlder")}
+                </button>
+              </div>
+            )}
             {visibleMessages.map((m, i) => {
               const prev = visibleMessages[i - 1];
               const showDay = !prev || !sameDay(prev.date, m.date);
@@ -2993,7 +3104,6 @@ export function ChatScreen({
           dirty={recipientsDirty}
           flash={recipientFlash}
           isWhisper={isWhisper}
-          includeHistory={includeHistory}
           onRemove={removeRecipient}
           onAdd={addRecipient}
           onReset={resetRecipients}
@@ -3555,6 +3665,37 @@ export function ChatScreen({
             >
               <Paperclip className="h-5 w-5" style={{ color: "var(--muted)" }} />
             </button>
+            {/* Quote toggle — a reply carries a quote of the message it answers by
+                default (real email). Tap to send the next messages WITHOUT the quote;
+                the threading headers still go, so the "reply" card survives (see the
+                In-Reply-To vs quote split). Quiet when on (the default); a clear accent
+                "ללא ציטוט" pill when off, so you never forget you turned it off. Only
+                shown where there's actually a parent to quote — not while composing a
+                forward (that goes via api.forward and ignores this). */}
+            {!isSelf && !fwd && messages.length > 0 && (
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setQuoteOn((q) => !q)}
+                className="mb-2 shrink-0"
+                aria-label={quoteOn ? t("chat.quoteOn") : t("chat.quoteOff")}
+                title={quoteOn ? t("chat.quoteOnHint") : t("chat.quoteOffHint")}
+              >
+                {quoteOn ? (
+                  <TextQuote className="h-5 w-5" style={{ color: "var(--muted)" }} />
+                ) : (
+                  <span
+                    className="flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[0.625rem] font-medium"
+                    style={{
+                      background: "color-mix(in srgb, var(--accent) 15%, transparent)",
+                      color: "var(--accent)",
+                    }}
+                  >
+                    <TextQuote className="h-3.5 w-3.5" /> {t("chat.quoteOffLabel")}
+                  </span>
+                )}
+              </button>
+            )}
           </div>
         </div>
         <div className="relative shrink-0">
@@ -3715,13 +3856,12 @@ function firstUrl(text: string | null): string | null {
 }
 
 // The editable recipient list for the next message: chips you can drop (whisper
-// to a subset), a + to loop someone in (with history), and private/history hints.
+// to a subset), a + to loop someone in, and a private (whisper) hint.
 function RecipientBar({
   recipients,
   dirty,
   flash,
   isWhisper,
-  includeHistory,
   onRemove,
   onAdd,
   onReset,
@@ -3734,7 +3874,6 @@ function RecipientBar({
   // each change pulses a red ring to pull the eye here.
   flash: number;
   isWhisper: boolean;
-  includeHistory: boolean;
   onRemove: (addr: string) => void;
   onAdd: () => void;
   onReset: () => void;
@@ -3852,15 +3991,6 @@ function RecipientBar({
           title={t("chat.privateHint")}
         >
           <Lock className="h-3 w-3" /> {t("chat.private")}
-        </span>
-      )}
-      {includeHistory && (
-        <span
-          className="text-[0.6875rem]"
-          style={{ color: "var(--muted)" }}
-          title={t("chat.historyHint")}
-        >
-          {t("chat.historyWillAttach")}
         </span>
       )}
       {dirty && (
@@ -5412,17 +5542,76 @@ function QuotedFull({ content, isHtml }: { content: string; isHtml: boolean }) {
   );
 }
 
-// The prominent "quoted source" card (above the body): who's quoted + a clean
-// gist, expanding to the full quote on tap. Same visual as the reply card — a
-// forward/quote is just "a reply whose source lives outside this conversation".
+// The "smart" full view of an accumulated (recursive) quote: the reply history split
+// into the individual messages it carries (newest first) — a readable, per-message
+// list instead of a wall of nested ">"s. Long chains collapse to the most recent few,
+// with "show earlier" for the deeper history. Each message shows its parsed sender and
+// (for forwards) subject.
+function QuoteChain({ messages }: { messages: QuoteMessageDTO[] }) {
+  const t = useT();
+  const [showAll, setShowAll] = useState(false);
+  const INITIAL = 2;
+  const shown = showAll ? messages : messages.slice(0, INITIAL);
+  const hidden = messages.length - shown.length;
+  return (
+    <div className="mt-1 flex flex-col gap-1.5">
+      {shown.map((m, i) => {
+        // The attribution's name extraction can leak date fragments ("2026 at 11:32 PM
+        // Ori Halevi") when the localized date carried its own commas. A parsed author
+        // with a digit in it is almost always that leak, so fall back to the generic
+        // label rather than show junk.
+        const author = m.author && !/\d/.test(m.author) ? m.author : null;
+        return (
+          <div key={i} className="border-s-2 ps-2" style={{ borderColor: "var(--accent)" }}>
+            {(author || m.subject) && (
+              <div
+                className="text-[0.6875rem] font-semibold"
+                style={{ color: "var(--accent)" }}
+                dir="auto"
+              >
+                {author || t("chat.quotedMessage")}
+                {m.subject && <span className="font-normal opacity-80"> · {m.subject}</span>}
+              </div>
+            )}
+            {m.text && (
+              <div
+                className="whitespace-pre-wrap break-words text-[0.8125rem] leading-relaxed opacity-80"
+                dir="auto"
+              >
+                {m.text}
+              </div>
+            )}
+          </div>
+        );
+      })}
+      {hidden > 0 && (
+        <button
+          type="button"
+          onClick={() => setShowAll(true)}
+          className="self-start text-[0.6875rem] underline"
+          style={{ color: "var(--muted)" }}
+        >
+          {t("chat.showEarlierInQuote", { count: hidden })}
+        </button>
+      )}
+    </div>
+  );
+}
+
+// The prominent "quoted source" card (above the body): who's quoted + a clean gist,
+// expanding on tap to the SMART chain view (the whole recursive history as a readable
+// list) — or the raw quoted block when we couldn't parse a chain. Same visual as the
+// reply card — a forward/quote is just "a reply whose source lives outside this chat".
 function QuotedCard({
   content,
   isHtml,
   preview,
+  chain,
 }: {
   content: string;
   isHtml: boolean;
   preview: QuotePreviewDTO;
+  chain?: QuoteMessageDTO[];
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
@@ -5453,19 +5642,37 @@ function QuotedCard({
         }
         onClick={() => setOpen((o) => !o)}
       />
-      {open && <QuotedFull content={content} isHtml={isHtml} />}
+      {open &&
+        (chain && chain.length > 0 ? (
+          <QuoteChain messages={chain} />
+        ) : (
+          <QuotedFull content={content} isHtml={isHtml} />
+        ))}
     </>
   );
 }
 
-// The quiet fallback (below the body): a Gmail-style "•••" for quoted content
-// not worth a prominent card — a bare signature, or the history of a message
-// already on screen (the bubble above, or the reply card).
-function QuietQuote({ content, isHtml }: { content: string; isHtml: boolean }) {
+// The quiet quote (above the body): a Gmail-style "•••" for quoted content not worth
+// a prominent card — the history of a message already on screen (the bubble above).
+// FULLY REVERSIBLE across three levels: the button toggles הצג ציטוט ⇄ הסתר ציטוט
+// (collapse everything); while open it shows the preview card, whose own chevron
+// toggles preview ⇄ full. Every step folds back — there's never a dead end. With no
+// previewable gist (a bare signature) the open state is just the full quote.
+function QuietQuote({
+  content,
+  isHtml,
+  preview,
+  chain,
+}: {
+  content: string;
+  isHtml: boolean;
+  preview: QuotePreviewDTO | null;
+  chain: QuoteMessageDTO[];
+}) {
   const t = useT();
   const [open, setOpen] = useState(false);
   return (
-    <div className="mt-0.5">
+    <div className="mb-1">
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
@@ -5475,7 +5682,14 @@ function QuietQuote({ content, isHtml }: { content: string; isHtml: boolean }) {
       >
         {open ? t("chat.hideQuote") : t("chat.showQuote")}
       </button>
-      {open && <QuotedFull content={content} isHtml={isHtml} />}
+      {open &&
+        (preview ? (
+          <QuotedCard content={content} isHtml={isHtml} preview={preview} chain={chain} />
+        ) : chain.length > 0 ? (
+          <QuoteChain messages={chain} />
+        ) : (
+          <QuotedFull content={content} isHtml={isHtml} />
+        ))}
     </div>
   );
 }
@@ -5860,6 +6074,22 @@ function Bubble({
             content={message.quoted}
             isHtml={message.quotedHtml}
             preview={message.quotedPreview}
+            chain={message.quoteChain}
+          />
+        )}
+
+        {/* The quiet quote (fold/unfold), ABOVE the body like the reply/quote cards.
+            Principle: never hide that the body carries a quote — kept even when the
+            quoted text is the bubble directly above — but suppressed when a reply card
+            (`parent`) already represents the same reference. Fully reversible: הצג ציטוט
+            ⇄ preview ⇄ full (the button collapses everything; the card toggles the
+            preview↔full inside it). */}
+        {message.quoted && !showQuoteCard && !parent && (
+          <QuietQuote
+            content={message.quoted}
+            isHtml={message.quotedHtml}
+            preview={message.quotedPreview}
+            chain={message.quoteChain}
           />
         )}
 
@@ -5881,10 +6111,6 @@ function Bubble({
           <div className="whitespace-pre-wrap break-words text-[1rem] leading-relaxed" dir="auto">
             {text}
           </div>
-        )}
-
-        {message.quoted && !showQuoteCard && (
-          <QuietQuote content={message.quoted} isHtml={message.quotedHtml} />
         )}
 
         {linkUrl && <LinkPreview url={linkUrl} />}
@@ -6159,7 +6385,10 @@ function Bubble({
               </span>
             </button>
           ) : (
-            <span className="flex items-center gap-1 text-[0.625rem]" style={{ color: "var(--muted)" }}>
+            <span
+              className="flex flex-wrap items-center gap-x-1 gap-y-0.5 text-[0.625rem]"
+              style={{ color: "var(--muted)" }}
+            >
               {formatTime(message.date)}
               {/* Read receipts (MDN): a settled outgoing message shows a single ✓
                   ("sent"); once the recipient's client confirms it, a blue ✓✓
@@ -6177,6 +6406,20 @@ function Bubble({
                     aria-label={t("chat.sent")}
                   />
                 ))}
+              {/* Partial delivery: a DSN bounced for SOME address (a typo / fabricated
+                  recipient with a dead domain), but the message still reached everyone
+                  else — so a ✓ stands and this amber caveat names who missed it, rather
+                  than the alarming red "not delivered" that's only for a full failure. */}
+              {out && message.bouncedRecipients && message.bouncedRecipients.length > 0 && (
+                <span
+                  className="flex items-center gap-0.5 font-medium"
+                  style={{ color: "#d97706" }}
+                  title={t("chat.notReachedTitle")}
+                >
+                  <AlertCircle className="h-3 w-3 shrink-0" />
+                  {t("chat.notReached", { addrs: message.bouncedRecipients.join(", ") })}
+                </span>
+              )}
             </span>
           )}
         </div>
@@ -6608,11 +6851,11 @@ function ForwardSheet({
 
 // "Add someone to this conversation" — the app-native picker that replaces the
 // old window.prompt: search your address book or type any address, tap to add.
-// Whoever you pick is folded into the cast for the next send (and, being new,
-// gets the conversation history looped in — see includeHistory above).
+// Whoever you pick is folded into the cast for the next send; replies quote the
+// parent by default, so a looped-in person gets the context (see includeHistory).
 // Review / manage a conversation's silent members — people auto-Bcc'd on every
-// message you send here. Honest framing: they receive only your messages (never
-// the others' replies), and a reply of theirs would expose them.
+// message you send here. Honest framing: they receive only your messages (which may
+// quote others' replies), and a reply of theirs would expose them.
 function SilentMembersSheet({
   members,
   onAdd,

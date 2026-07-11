@@ -9,8 +9,8 @@ import type {
 } from "../db/types";
 import { displayNameFor } from "../utils";
 import { htmlReferencesCid, htmlToText, sanitizeEmailHtml } from "../mail/html";
-import { previewQuote, splitQuotedHtml, splitQuotedText } from "../mail/quote";
-import type { QuotePreview } from "../mail/quote";
+import { parseQuoteChain, previewQuote, splitQuotedHtml, splitQuotedText } from "../mail/quote";
+import type { QuoteMessage, QuotePreview } from "../mail/quote";
 import { extractOtp, extractReceiptTotal, extractTracking, isVerified } from "../mail/inspect";
 import type { AccountStatsRow, AdminOverview } from "../db/queries";
 import { getUnreadCount } from "../db/queries";
@@ -203,6 +203,35 @@ function parseAddrs(json: string | null): AddressDTO[] {
   }
 }
 
+/**
+ * Resolve a bounced sent message into FULL vs PARTIAL failure. A DSN flips send_state
+ * to 'bounced', but in a group a single bad address (a typo, or a fabricated recipient
+ * whose domain has a Null MX) bounces while the message still reaches everyone real —
+ * so the alarming red "not delivered" is wrong. The failed address is stored at the
+ * head of bounce_reason ("addr: why", see parseBounceReason); compare it to the actual
+ * recipients (to+cc+bcc, which already exclude self on outgoing mail):
+ *   • FULL  — no per-recipient info (legacy bounce) OR every recipient failed → red flag.
+ *   • PARTIAL — some recipient(s) failed, the rest got it → an amber "didn't reach X".
+ * NOTE: bounce_reason carries only the most-recent DSN's address, so a message where
+ * SEVERAL recipients failed shows the one we last parsed and errs toward "partial"
+ * (the softer, usually-correct read for a real-plus-fake group).
+ */
+function bounceDelivery(m: MessageRow): { bounced: boolean; bouncedRecipients: string[] } {
+  if (m.direction !== "out" || m.send_state !== "bounced") {
+    return { bounced: false, bouncedRecipients: [] };
+  }
+  const failed = /^([^\s:@]+@[^\s:]+)\s*:/.exec(m.bounce_reason ?? "")?.[1]?.toLowerCase() ?? null;
+  const recipients = [
+    ...parseAddrs(m.to_json),
+    ...parseAddrs(m.cc_json),
+    ...parseAddrs(m.bcc_json),
+  ]
+    .map((a) => (a.address ?? "").trim().toLowerCase())
+    .filter(Boolean);
+  const fully = !failed || (recipients.length > 0 && recipients.every((r) => r === failed));
+  return { bounced: fully, bouncedRecipients: fully ? [] : [failed!] };
+}
+
 function parseAttachments(json: string | null): AttachmentMeta[] {
   if (!json) return [];
   try {
@@ -261,6 +290,7 @@ export function messageDTO(m: MessageRow): MessageDTO {
     quoted: body.quoted,
     quotedHtml: body.quotedHtml,
     quotedPreview: body.quotedPreview,
+    quoteChain: body.quoteChain,
     hasBody: m.has_body === 1,
     seen: m.seen === 1,
     flagged: m.flagged === 1,
@@ -274,8 +304,10 @@ export function messageDTO(m: MessageRow): MessageDTO {
     // Read receipts (MDN): only meaningful on our own outgoing messages.
     receiptRequested: m.direction === "out" && m.receipt_requested === 1,
     readReceiptAt: m.direction === "out" ? m.read_receipt_at : null,
-    // A bounce (DSN) reported this sent message as undeliverable.
-    bounced: m.direction === "out" && m.send_state === "bounced",
+    // Delivery outcome — a full bounce (red flag) vs a partial one (amber "didn't
+    // reach X" when only a bad/fake address in the group failed). Spreads `bounced`
+    // and `bouncedRecipients`.
+    ...bounceDelivery(m),
     // Why it bounced (parsed from the DSN), when we could extract it.
     bounceReason: m.direction === "out" ? m.bounce_reason : null,
     // This incoming message asked us for a read receipt, and whether we've sent one.
@@ -301,11 +333,21 @@ function renderBody(
   quoted: string | null;
   quotedHtml: boolean;
   quotedPreview: QuotePreview | null;
+  quoteChain: QuoteMessage[];
 } {
   if (rawHtml && rawHtml.trim()) {
     const split = splitQuotedHtml(rawHtml);
     const opts = { resolveCid, blockRemoteImages: true };
-    const html = sanitizeEmailHtml(split.visible, opts) || null;
+    // The visible body of a "rich" (colour/table/image) message renders on the
+    // white "paper" canvas (see HtmlBody) — its own fixed white page, just like the
+    // "show original" iframe. So sanitize it in FIDELITY mode: keep the designer's
+    // full presentational layout (padding, widths, alignment, borders, button
+    // styling) instead of colours-only, which collapsed designed mail into cramped,
+    // left-aligned text. Values are still validated, so this stays XSS-safe even
+    // outside the sandbox (the same fidelity output already renders in the source
+    // view). The quoted remainder renders INLINE in the themed bubble (no paper), so
+    // it keeps the conservative colours-only treatment.
+    const html = sanitizeEmailHtml(split.visible, { ...opts, fidelity: true }) || null;
     const quoted = split.quoted ? sanitizeEmailHtml(split.quoted, opts) || null : null;
     const ptSplit = rawText ? splitQuotedText(rawText) : null;
     // Plain-text projection of the body, used only when there's no html part.
@@ -321,9 +363,11 @@ function renderBody(
     const quotedPlain =
       (ptSplit?.quoted || "") || (split.quoted ? htmlToText(split.quoted) : "");
     const quotedPreview = quoted ? previewQuote(quotedPlain) : null;
+    // The full recursive chain, parsed from the same plain-text projection.
+    const quoteChain = quoted ? parseQuoteChain(quotedPlain) : [];
     // `quoted` here is sanitized HTML — even for a bare forward whose visible
     // `html` collapsed to null, the quoted remainder is still HTML.
-    return { html, text, quoted, quotedHtml: quoted != null, quotedPreview };
+    return { html, text, quoted, quotedHtml: quoted != null, quotedPreview, quoteChain };
   }
   if (rawText) {
     const split = splitQuotedText(rawText);
@@ -333,7 +377,15 @@ function renderBody(
       quoted: split.quoted || null,
       quotedHtml: false,
       quotedPreview: split.quoted ? previewQuote(split.quoted) : null,
+      quoteChain: split.quoted ? parseQuoteChain(split.quoted) : [],
     };
   }
-  return { html: null, text: null, quoted: null, quotedHtml: false, quotedPreview: null };
+  return {
+    html: null,
+    text: null,
+    quoted: null,
+    quotedHtml: false,
+    quotedPreview: null,
+    quoteChain: [],
+  };
 }

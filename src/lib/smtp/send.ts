@@ -539,8 +539,11 @@ export async function sendReply(account: AccountRow, input: SendInput): Promise<
       ? `<div dir="auto">${sanitizeEmailHtml(input.bodyHtml)}</div>`
       : textToHtml(input.body);
 
-  // Catch up newly looped-in people by quoting the parent into the body.
-  const history = input.includeHistory && parent ? buildHistoryQuote(parent) : null;
+  // Quote the answered message into the reply by default (real-email behavior) — this
+  // is what catches up anyone newly looped in — but never in a note to yourself
+  // (Saved Messages has no "other side"). The client gates this via the composer's
+  // quote toggle; includeHistory carries that choice.
+  const history = input.includeHistory && parent && !isSelfChat ? buildHistoryQuote(parent) : null;
   const finalText = history ? `${input.body}${history.text}` : input.body;
   const finalHtml = history ? `${bodyHtml}${history.html}` : bodyHtml;
 
@@ -704,6 +707,11 @@ export async function saveDraft(
     input.bodyHtml && input.bodyHtml.trim()
       ? `<div dir="auto">${sanitizeEmailHtml(input.bodyHtml)}</div>`
       : textToHtml(input.body);
+  // A reply draft stores only the TYPED text — deliberately NOT the quote. The quote is
+  // send-time boilerplate that sendReply appends; baking it into the draft body would
+  // double-quote on send, because the shelf "adopt draft" path loads the stored body
+  // back into the composer (editorRef.innerHTML = d.html) and sendReply then appends the
+  // quote a second time — compounding on every save→adopt→send cycle.
   const fromAddr = resolveFrom(account, input.fromAddress);
 
   const now = Date.now();

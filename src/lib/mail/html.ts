@@ -355,9 +355,13 @@ export function sanitizeEmailHtml(html: string, opts: SanitizeOptions = {}): str
       if (slash === "/") return `</${name}>`;
       if (name === "a") {
         const href = safeUrl(getAttr(attrs, "href"));
+        // In fidelity mode keep the link's own presentation — "bulletproof" email
+        // CTAs are an <a> styled as a button (background/padding/border-radius); the
+        // colours-only render dropped all of it and left plain underlined text.
+        const styleAttr = opts.fidelity ? fidelityStyle(attrs) : "";
         return href
-          ? `<a href="${escapeAttr(href)}" target="_blank" rel="noopener noreferrer nofollow">`
-          : "<a>";
+          ? `<a href="${escapeAttr(href)}" target="_blank" rel="noopener noreferrer nofollow"${styleAttr}>`
+          : `<a${styleAttr}>`;
       }
       if (name === "img") {
         const r = imgSrc(getAttr(attrs, "src"), opts);

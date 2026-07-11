@@ -200,6 +200,85 @@ export function previewQuote(quoted: string): QuotePreview | null {
   return { kind, author, subject, text };
 }
 
+// ── Quote chain ─────────────────────────────────────────────────────────────
+//
+// A reply quote is RECURSIVE: each reply quotes the message it answered, which
+// already carried ITS quote, and so on — so one quoted block often holds the whole
+// history as nested ">"s. This distils that block into the individual messages it
+// carries (outer / most-recent first), so the UI can show the chain as a readable
+// list instead of a wall of nesting. The single-glimpse sibling is previewQuote.
+
+export interface QuoteMessage {
+  author: string | null; // the sender of this quoted message, if parsed
+  subject: string | null; // a forwarded message's subject, if present
+  text: string; // the clean body of this quoted message
+}
+
+const MAX_CHAIN = 40; // guard against pathological deep nesting
+
+/** Split an accumulated (recursive) quote into its individual messages, newest first.
+ *  Each attribution / forward-divider opens a new message; ">" nesting and header
+ *  blocks are flattened away, and each message keeps only its genuine body. Operates
+ *  on the plain-text projection of the quote. */
+export function parseQuoteChain(quoted: string): QuoteMessage[] {
+  if (!quoted) return [];
+  const lines = quoted
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    // Strip bidi marks and any depth of leading "> " so every nesting level
+    // normalises to plain, left-anchored text.
+    .map((l) => l.replace(BIDI, "").replace(/^\s*(?:>\s?)+/, "").replace(/\s+$/, ""));
+
+  const out: QuoteMessage[] = [];
+  let cur: QuoteMessage | null = null;
+  let inHeaderBlock = false;
+
+  const flush = () => {
+    if (!cur) return;
+    cur.text = cur.text.replace(/\n{3,}/g, "\n\n").trim();
+    if (cur.text || cur.author || cur.subject) out.push(cur);
+    cur = null;
+  };
+  const open = (author: string | null) => {
+    flush();
+    cur = { author, subject: null, text: "" };
+  };
+
+  for (const line of lines) {
+    if (out.length >= MAX_CHAIN) break;
+    const trimmed = line.trim();
+    if (FWD_DIVIDER.test(line)) {
+      open(null);
+      inHeaderBlock = true;
+      continue;
+    }
+    if (ATTRIBUTION.some((re) => re.test(trimmed))) {
+      open(nameFromAttribution(trimmed));
+      inHeaderBlock = false;
+      continue;
+    }
+    if (HEADER_START_PREVIEW.test(line)) {
+      inHeaderBlock = true;
+      if (!cur) cur = { author: null, subject: null, text: "" };
+      cur.author = cur.author ?? nameFromAddress(FROM_PREVIEW.exec(line)?.[1] ?? "");
+      continue;
+    }
+    if (inHeaderBlock) {
+      // Inside a forward's header block: capture the subject, skip the rest, and let a
+      // blank line close the block so the body that follows is kept.
+      if (!trimmed) inHeaderBlock = false;
+      else if (cur && HEADER_ANY.test(line))
+        cur.subject = cur.subject ?? (SUBJECT_PREVIEW.exec(line)?.[1]?.trim() || null);
+      continue;
+    }
+    if (trimmed === "--") break; // a signature delimiter ends the meaningful chain
+    if (!cur) cur = { author: null, subject: null, text: "" };
+    cur.text += (cur.text ? "\n" : "") + line;
+  }
+  flush();
+  return out;
+}
+
 // ── HTML ──────────────────────────────────────────────────────────────────
 
 // Element openings that mark the start of a quoted block, by client. These are

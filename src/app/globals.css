@@ -493,7 +493,16 @@ body.dragging-x * {
   overflow-x: auto; /* contain wide multi-column tables, don't stretch the bubble */
 }
 .email-html.email-paper a {
-  color: #1a56db; /* fixed high-contrast link blue on the white paper */
+  color: #1a56db; /* fixed high-contrast link blue on the white paper — but the
+     email's own inline link/button colour (fidelity mode) still wins over this. */
+}
+/* Fidelity mode keeps each image's authored width AND height. When a wide image's
+   width is capped to the narrow bubble (max-width:100%), a fixed inline height would
+   no longer match → squished. Force height to track the capped width so the aspect
+   ratio is preserved (this is how colours-only mode, which dropped dimensions, always
+   behaved). !important because an inline height would otherwise win. */
+.email-html.email-paper img {
+  height: auto !important;
 }
 /* Theme tokens (muted/border) are tuned for the dark bubble; on white paper they
    wash out, so pin readable values for the few elements that use them. */

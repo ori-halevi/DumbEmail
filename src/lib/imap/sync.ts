@@ -290,13 +290,16 @@ function ingestEnvelope(
     return;
   }
 
-  // A bounce (DSN): flip the message we sent to "not delivered". Tie it to the
-  // original by In-Reply-To / References (the bounce echoes them). Only suppress
-  // the mailer-daemon mail when we actually attributed it — an unattributable
-  // bounce falls through and is shown, so the user still learns something failed.
+  // A DSN (delivery-status report) about a message we sent. It's machinery, not a chat
+  // bubble, so suppress it once we can tie it to a message we hold. But do NOT decide
+  // "bounced" from the multipart/report STRUCTURE alone: a DSN also reports success
+  // (delivered/relayed) and transient delay, and flagging those "not delivered" is
+  // exactly the bug. The failed-vs-delivered call needs the DSN body, so it's made in
+  // the second pass (dsnIsFailure). An unattributable DSN still falls through and is
+  // shown, so the user learns something happened.
   if (direction === "in" && structureIsDsn(msg.bodyStructure)) {
     const original = env.inReplyTo ?? references[references.length - 1] ?? null;
-    if (original && markBounced(account.id, original)) return;
+    if (original && messageIdExists(account.id, original)) return;
   }
 
   const threadKey = threadKeyFor({
@@ -469,10 +472,12 @@ async function fetchRange(
       if (msg.uid > maxUid) maxUid = msg.uid;
     }
   });
-  // Second pass (outside the transaction — it's extra I/O): a bounce's "why" lives
-  // in its body, not the envelope. For each DSN we detected, fetch the source and
-  // parse the failure reason onto the sent message we already flagged as bounced.
-  // Bounded — bounces are rare — and the mailbox is still locked here.
+  // Second pass (outside the transaction — extra I/O): a DSN's real OUTCOME and its
+  // "why" both live in the body, not the envelope. For each delivery-status report we
+  // fetch the source and, ONLY on a genuine permanent failure (dsnIsFailure), flip the
+  // sent message to "not delivered" with its reason. Success/relay/delay reports are
+  // ignored — flagging those bounced was the "shows 'not delivered' even when delivered"
+  // bug. Bounded — DSNs are rare — and the mailbox is still locked here.
   const dsns = batch.filter((m) => structureIsDsn(m.bodyStructure));
   for (const m of dsns) {
     const original =
@@ -482,13 +487,34 @@ async function fetchRange(
     if (!original) continue;
     try {
       const full = await client.fetchOne(String(m.uid), { source: true }, { uid: true });
-      const reason = full && full.source ? parseBounceReason(full.source.toString("utf8")) : null;
+      const raw = full && full.source ? full.source.toString("utf8") : "";
+      if (!dsnIsFailure(raw)) continue; // delivered / relayed / delayed — not a bounce
+      markBounced(account.id, original);
+      const reason = parseBounceReason(raw);
       if (reason) setBounceReason(account.id, original, reason);
     } catch {
-      // Best-effort: the bubble already reads "not delivered" without a reason.
+      // Best-effort: if we can't read the DSN body we can't confirm a failure, so leave
+      // the sent message as-is rather than risk a false "not delivered".
     }
   }
   return { minUid: minUid === Infinity ? 0 : minUid, maxUid, count: batch.length, capped };
+}
+
+/**
+ * Does this DSN report a genuine, permanent NON-delivery? A delivery-status report
+ * announces a per-recipient outcome (RFC 3464 §2.3.3 `Action:` failed | delivered |
+ * relayed | expanded | delayed). Only `failed` is a permanent bounce; delivered /
+ * relayed / expanded are successes and `delayed` is a transient warning (the message
+ * may still arrive) — so a message that WAS delivered must never be flagged "not
+ * delivered". A multi-recipient DSN can mix outcomes, so any `failed` block counts.
+ * We scan the raw bytes (robust across MIME structures); with no `Action:` at all
+ * (non-compliant report) we fall back to a 5.x.x permanent `Status:`.
+ */
+function dsnIsFailure(raw: string): boolean {
+  if (!raw) return false;
+  if (/^Action:\s*failed\b/im.test(raw)) return true;
+  if (/^Action:\s*(?:delivered|relayed|expanded|delayed)\b/im.test(raw)) return false;
+  return /^Status:\s*5\.\d+\.\d+/im.test(raw);
 }
 
 /**

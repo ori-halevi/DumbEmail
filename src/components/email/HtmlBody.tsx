@@ -145,7 +145,13 @@ export function HtmlBody({
   // text bodies keep inheriting the bubble, where they already read fine. Only
   // the main body (default styling) gets paper; the quoted variant passes its
   // own className and stays inline.
-  const rich = useMemo(() => /<table[\s>]|<img\b|style="/i.test(html), [html]);
+  //
+  // Key off table/image/colour specifically — NOT "any style attribute". The body
+  // now arrives in fidelity form (see renderBody), so plain mail keeps harmless
+  // layout styles (an Outlook `margin:0`, a font-family); those must NOT drag a
+  // plain message onto the white card. `color:` matches text/background/border
+  // colour alike — the signals that actually collide with a themed bubble.
+  const rich = useMemo(() => /<table[\s>]|<img\b|color:/i.test(html), [html]);
 
   // Follow the global "always load images" pref when it changes in Settings.
   useEffect(() => {

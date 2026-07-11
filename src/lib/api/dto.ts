@@ -289,6 +289,14 @@ export interface QuotePreviewDTO {
   text: string;
 }
 
+// One message in an accumulated (recursive) quote — see parseQuoteChain. The chain
+// drives the "smart" full view: the whole reply history as a readable list.
+export interface QuoteMessageDTO {
+  author: string | null;
+  subject: string | null;
+  text: string;
+}
+
 export interface MessageDTO {
   id: string;
   threadId: string;
@@ -319,6 +327,9 @@ export interface MessageDTO {
   // snippet), or null when there's nothing worth previewing (e.g. a bare
   // signature). Drives the prominent "quoted message" card over the plain "•••".
   quotedPreview: QuotePreviewDTO | null;
+  // The quoted block split into the individual messages it carries (recursive reply
+  // history, newest first) — drives the expandable "smart" view of the whole chain.
+  quoteChain: QuoteMessageDTO[];
   hasBody: boolean;
   seen: boolean;
   flagged: boolean;
@@ -338,10 +349,17 @@ export interface MessageDTO {
   receiptRequested?: boolean;
   // …and when the recipient's client confirmed they read it (epoch ms), else null.
   readReceiptAt?: number | null;
-  // A delivery-status bounce (DSN) reported this sent message as undeliverable.
+  // A delivery-status bounce (DSN) reported this sent message as undeliverable to
+  // EVERY recipient — a full failure (the red "not delivered"). A partial failure
+  // (some recipients bounced, the rest got it) leaves this false and lists the missed
+  // addresses in `bouncedRecipients` instead.
   bounced?: boolean;
   // The parsed human reason for the bounce (e.g. "user unknown"), when available.
   bounceReason?: string | null;
+  // On a PARTIAL bounce, the recipient address(es) the message didn't reach — the rest
+  // were delivered. Empty on a full bounce (the red flag already says it) and on a
+  // clean send. Drives the amber "didn't reach X" caveat, not the red flag.
+  bouncedRecipients?: string[];
   // An incoming message that asked US for a read receipt (Disposition-Notification-To),
   // and whether we've already replied with our own MDN.
   receiptRequestedByThem?: boolean;
