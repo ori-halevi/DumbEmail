@@ -48,7 +48,6 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  SmilePlus,
   Underline,
   Strikethrough,
   Eraser,
@@ -104,7 +103,6 @@ import { usePrefs } from "@/components/prefs/PrefsProvider";
 import { useCallbackRef } from "@/components/util/useCallbackRef";
 import { useOnEscape } from "@/components/util/useOnEscape";
 import { useBackClose, useScreenBack } from "@/components/util/useBackClose";
-import { useFloating } from "@/components/util/useFloating";
 import { useHasFinePointer } from "@/components/util/useIsDesktop";
 import { useKeyboardViewport } from "@/components/util/useKeyboardViewport";
 import { handleComposerSendKey } from "@/components/util/composerSendKeys";
@@ -133,17 +131,6 @@ const MAX_ATTACH_LABEL = "18MB";
 // Composer palette: text colors and (lighter) highlight colors.
 const TEXT_COLORS = ["#dc2626", "#ea580c", "#16a34a", "#2563eb", "#7c3aed", "#0d9488", "#111827"];
 const HILITE_COLORS = ["#fef08a", "#bbf7d0", "#bfdbfe", "#fbcfe8", "#fed7aa"];
-
-// Quick reactions are sent as an emoji-only REPLY — so a plain-mail recipient
-// sees a real "👍" reply, and we render any emoji-only reply as a reaction.
-const REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
-function reactionEmoji(body: string | null): string | null {
-  if (!body) return null;
-  const s = body.trim();
-  if (!s || s.length > 16) return null;
-  if (/[\p{L}\p{N}]/u.test(s)) return null; // has letters/digits → a real message
-  return /\p{Extended_Pictographic}/u.test(s) ? s : null;
-}
 
 // How far (px) a horizontal swipe must travel before it counts as "reply".
 const SWIPE_TRIGGER = 56;
@@ -302,9 +289,6 @@ export function ChatScreen({
   // lands after the user switched threads can't bleed into the wrong chat.
   const threadIdRef = useRef(threadId);
   threadIdRef.current = threadId;
-  // In-flight reactions (keyed message+emoji), so a rapid double-tap on a reaction
-  // doesn't fire the same emoji twice — each tap is a real outgoing email.
-  const reactingRef = useRef<Set<string>>(new Set());
   const [undoLeft, setUndoLeft] = useState(0);
   const undoTickRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -552,7 +536,7 @@ export function ChatScreen({
   // Re-anchor the scroll after older rows prepend (see loadOlder): shift scrollTop by
   // how far the anchored bubble moved, so it stays under the same point on screen —
   // robust to the rows AND the "load older" button changing the height above it. Guarded
-  // by the ref, so it's inert on every other message update (sends, polls, reactions).
+  // by the ref, so it's inert on every other message update (sends, polls).
   useLayoutEffect(() => {
     const anchor = olderAnchorRef.current;
     if (!anchor) return;
@@ -843,14 +827,12 @@ export function ChatScreen({
         shown = true;
         // Freeze the "unread starts here" boundary for this open: the earliest
         // incoming message still unseen in the authoritative cached rows (computed
-        // before the read commits below). Skip emoji-only replies — they render as
-        // reactions on their parent, not as standalone bubbles, so the divider
-        // could never anchor to them. Frozen via state: later renders/polls never
+        // before the read commits below). Frozen via state: later renders/polls never
         // move it. When there's a boundary (and no search-jump owns the scroll),
         // land ON the line instead of the foot, reusing the search-jump suppression
         // so the bottom-scroll + bottom-pin stand down (see the unread-scroll effect).
         const firstUnread = cached.messages.find(
-          (m) => m.direction === "in" && !m.seen && !reactionEmoji(m.bodyText || m.snippet),
+          (m) => m.direction === "in" && !m.seen,
         );
         setFirstUnreadId(firstUnread?.id ?? null);
         if (firstUnread && !jumpTargetRef.current && !suppressAutoScrollRef.current) {
@@ -1301,95 +1283,20 @@ export function ChatScreen({
     return map;
   }, [messages]);
 
-  // Cluster emoji-only replies onto their parent message as reactions.
-  const { reactionsByParent, reactionIds } = useMemo(() => {
-    const byParent = new Map<string, Map<string, { count: number; mine: boolean }>>();
-    const ids = new Set<string>();
-    for (const m of messages) {
-      const emoji = reactionEmoji(m.bodyText || m.snippet);
-      if (!emoji || !m.inReplyTo) continue;
-      const parent = byMessageId.get(m.inReplyTo);
-      if (!parent) continue;
-      ids.add(m.id);
-      let agg = byParent.get(parent.id);
-      if (!agg) {
-        agg = new Map();
-        byParent.set(parent.id, agg);
-      }
-      const cur = agg.get(emoji) ?? { count: 0, mine: false };
-      cur.count++;
-      if (m.direction === "out") cur.mine = true;
-      agg.set(emoji, cur);
-    }
-    const out = new Map<string, { emoji: string; count: number; mine: boolean }[]>();
-    for (const [pid, agg] of byParent) {
-      out.set(
-        pid,
-        [...agg.entries()].map(([emoji, v]) => ({ emoji, count: v.count, mine: v.mine })),
-      );
-    }
-    return { reactionsByParent: out, reactionIds: ids };
-  }, [messages, byMessageId]);
-
-  // The bubble timeline excludes reaction messages (shown on their parent instead).
-  const visibleMessages = useMemo(
-    () => messages.filter((m) => !reactionIds.has(m.id)),
-    [messages, reactionIds],
-  );
-
   // Failed sends that are still sitting in the timeline. Their bubbles carry an
   // inline retry, but once the user scrolls up to read history the failed bubble
   // leaves the viewport — so a sticky footer banner keeps the unsent count visible
   // and one tap jumps back to the (first) failed message. Clears itself the moment a
   // retry settles (sendState flips off "failed").
   const failedSends = useMemo(
-    () => visibleMessages.filter((m) => m.sendState === "failed"),
-    [visibleMessages],
+    () => messages.filter((m) => m.sendState === "failed"),
+    [messages],
   );
-
-  // Send a reaction as an emoji-only reply, quoting the reacted message so a
-  // plain-mail recipient sees WHAT you reacted to (like Apple's "Loved '…'").
-  // The visible part stays just the emoji, so we still render it as a reaction.
-  async function react(m: MessageDTO, emoji: string) {
-    if (!m.messageId) return;
-    // Ignore a rapid double-tap of the SAME reaction while it's still sending —
-    // each would otherwise be a separate real outgoing email.
-    const key = `${m.messageId}:${emoji}`;
-    if (reactingRef.current.has(key)) return;
-    reactingRef.current.add(key);
-    haptic(); // a little tap as the reaction lands
-    const tid = threadId;
-    // Show the reaction immediately (optimistic) — it clusters onto its parent as
-    // a reaction chip — and pull it back cleanly if the send fails, mirroring how
-    // the main send reports a failure instead of leaving a stuck/ghost reaction.
-    const tempId = `react:${crypto.randomUUID()}`;
-    mergeIn([buildOptimistic(tempId, emoji, null, m, 0)]);
-    try {
-      const { message } = await api.send({
-        threadId,
-        contactId,
-        body: emoji,
-        bodyHtml: null,
-        replyToMessageId: m.messageId,
-        // Respect the per-chat quote toggle here too — a reaction sent while quoting
-        // is off must not smuggle the parent's content back into the thread.
-        includeHistory: quoteOn && !isSelf,
-      });
-      if (threadIdRef.current === tid) settleOptimistic(tempId, message);
-    } catch {
-      if (threadIdRef.current === tid) {
-        setMessages((prev) => prev.filter((x) => x.id !== tempId));
-        setError(t("chat.reactionFailed"));
-      }
-    } finally {
-      reactingRef.current.delete(key);
-    }
-  }
 
   // ── Selection-mode actions (operate on one or more selected messages) ──────
   const selectedMessages = useMemo(
-    () => visibleMessages.filter((m) => selectedIds.has(m.id)),
-    [visibleMessages, selectedIds],
+    () => messages.filter((m) => selectedIds.has(m.id)),
+    [messages, selectedIds],
   );
 
   async function copySelected() {
@@ -1506,14 +1413,14 @@ export function ChatScreen({
   const castMeta = useMemo(() => {
     const selfLc = accountEmail.toLowerCase();
     const seen = new Set<string>();
-    return visibleMessages.map((m, i) => {
+    return messages.map((m, i) => {
       const cast = castOf(m, selfLc);
       const joined = i === 0 ? [] : [...cast].filter((a) => !seen.has(a));
       const excluded = [...seen].filter((a) => !cast.has(a));
       for (const a of cast) seen.add(a);
       return { joined, excluded, received: [...cast] };
     });
-  }, [visibleMessages, accountEmail]);
+  }, [messages, accountEmail]);
 
   // BCC legibility: who on this thread can — and can't — see that you're here.
   //
@@ -2781,7 +2688,7 @@ export function ChatScreen({
             as "just a short message" to users. A floating pill pinned at the top
             of the thread is the unmissable, chat-native "this is loading" cue;
             it auto-hides the moment bodies arrive. */}
-        {fetchingBodies && !loading && visibleMessages.length > 0 && (
+        {fetchingBodies && !loading && messages.length > 0 && (
           <div className="pointer-events-none sticky top-1 z-10 flex justify-center">
             <span
               role="status"
@@ -2803,7 +2710,7 @@ export function ChatScreen({
           <div className="flex h-full items-center justify-center" style={{ color: "var(--muted)" }}>
             <Loader2 className="h-8 w-8 animate-spin" />
           </div>
-        ) : error && visibleMessages.length === 0 ? (
+        ) : error && messages.length === 0 ? (
           // The thread failed to load and there's nothing cached to fall back on
           // (stale bookmark, deleted topic, a chat synced on another device). Give
           // a real recovery path instead of a blank screen with a tiny banner.
@@ -2830,9 +2737,9 @@ export function ChatScreen({
               </button>
             </div>
           </div>
-        ) : visibleMessages.length === 0 ? (
-          // A real but empty thread (e.g. a just-created topic, or one whose only
-          // messages were reactions) — a calm placeholder, not bare blank space.
+        ) : messages.length === 0 ? (
+          // A real but empty thread (e.g. a just-created topic) — a calm
+          // placeholder, not bare blank space.
           // Saved Messages gets its own invitation to jot the first note.
           <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center" style={{ color: "var(--muted)" }}>
             {isSelf ? <Bookmark className="h-9 w-9 opacity-60" /> : <Send className="h-9 w-9 opacity-60" />}
@@ -2847,7 +2754,7 @@ export function ChatScreen({
                 the backfill is globally done. NB: api.syncOlder runs a MAILBOX-wide
                 backfill, not a thread-scoped fetch — a tap may pull another thread's
                 window and add nothing here, so the user may need to tap again. */}
-            {!noOlder && visibleMessages.length > 0 && !!visibleMessages[0]?.inReplyTo && (
+            {!noOlder && messages.length > 0 && !!messages[0]?.inReplyTo && (
               <div className="flex justify-center py-1">
                 <button
                   type="button"
@@ -2860,8 +2767,8 @@ export function ChatScreen({
                 </button>
               </div>
             )}
-            {visibleMessages.map((m, i) => {
-              const prev = visibleMessages[i - 1];
+            {messages.map((m, i) => {
+              const prev = messages[i - 1];
               const showDay = !prev || !sameDay(prev.date, m.date);
               // Resolve the in-reply-to target, but only *quote* it when it's an
               // earlier message — not the bubble right above. Every mail carries
@@ -2950,8 +2857,6 @@ export function ChatScreen({
                     onReply={() => setReplyTo(m)}
                     onToggleFlag={() => toggleFlag(m)}
                     onRsvp={(status) => respondRsvp(m, status)}
-                    reactions={reactionsByParent.get(m.id)}
-                    onReact={(emoji) => react(m, emoji)}
                     onRetry={() => retrySend(m.id)}
                     awaitingUndo={pendingUndo && pendingTempIdRef.current === m.id}
                     undoLeft={undoLeft}
@@ -3072,7 +2977,7 @@ export function ChatScreen({
 
       {/* The transient toast — only when there are messages on screen; an error
           with an empty thread is shown full-screen above instead. */}
-      {error && visibleMessages.length > 0 && (
+      {error && messages.length > 0 && (
         <div
           className="mx-3 mb-1 mt-1 flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs"
           style={{ background: "#fee2e2", color: "#b91c1c" }}
@@ -5654,8 +5559,8 @@ function QuotedCard({
 
 // The quiet quote (above the body): a Gmail-style "•••" for quoted content not worth
 // a prominent card — the history of a message already on screen (the bubble above).
-// FULLY REVERSIBLE across three levels: the button toggles הצג ציטוט ⇄ הסתר ציטוט
-// (collapse everything); while open it shows the preview card, whose own chevron
+// FULLY REVERSIBLE across three levels: the "▽ ציטוט" chevron button expands ⇄
+// collapses everything; while open it shows the preview card, whose own chevron
 // toggles preview ⇄ full. Every step folds back — there's never a dead end. With no
 // previewable gist (a bare signature) the open state is just the full quote.
 function QuietQuote({
@@ -5676,11 +5581,19 @@ function QuietQuote({
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
-        className="rounded px-2 py-0.5 text-[0.6875rem] font-semibold leading-none"
+        className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[0.6875rem] font-semibold leading-none"
         style={{ background: "rgba(0,0,0,0.08)", color: "var(--muted)" }}
         aria-label={open ? t("chat.hideQuoted") : t("chat.showQuoted")}
       >
-        {open ? t("chat.hideQuote") : t("chat.showQuote")}
+        {/* A fold chevron instead of words: ▽ = "expand the quote", flipping to △
+            when open = "collapse it". Text-first so RTL puts the chevron on the
+            leading (left) edge of "ציטוט". */}
+        {t("chat.quoteLabel")}
+        <ChevronDown
+          className="h-3 w-3 transition-transform"
+          style={{ transform: open ? "rotate(180deg)" : undefined }}
+          aria-hidden
+        />
       </button>
       {open &&
         (preview ? (
@@ -5737,8 +5650,6 @@ function Bubble({
   onRsvp,
   askReceipt,
   onSendReceipt,
-  reactions,
-  onReact,
   onRetry,
   awaitingUndo,
   undoLeft,
@@ -5773,8 +5684,6 @@ function Bubble({
   // "ask" mode → offer a one-tap "confirm read" affordance (sends our own MDN).
   askReceipt?: boolean;
   onSendReceipt?: () => void;
-  reactions?: { emoji: string; count: number; mine: boolean }[];
-  onReact: (emoji: string) => void;
   onRetry: () => void;
   // While this bubble is the one being held in the undo-send window: the live
   // seconds left (and the total, for the draining ring) plus the two escape
@@ -5809,22 +5718,15 @@ function Bubble({
   const empty = !message.hasBody && !message.snippet && !message.bodyHtml;
   const senderColor = avatarColor(message.fromEmail || message.fromName || "");
   // An optimistic bubble (still "sending" or "failed") — its actions (reply,
-  // react, flag) target a row the server hasn't acknowledged, so we hide them
+  // flag) target a row the server hasn't acknowledged, so we hide them
   // until it settles into a real message.
   const pending = !!message.sendState;
   // Unfurl a shared link — only for plain-text messages, to avoid previewing the
   // first tracking/unsubscribe link buried in an HTML newsletter.
   const linkUrl = message.bodyHtml ? null : firstUrl(text);
 
-  const [reactOpen, setReactOpen] = useState(false);
   // Expand a bounced message's parsed failure reason on tap (no hover on touch).
   const [bounceOpen, setBounceOpen] = useState(false);
-  // Float the emoji picker via a portal + viewport clamp so it never hides off
-  // the screen edges (it used to be an absolute child of the clipping scroll area).
-  const { anchorRef, floatingRef, coords, mounted } = useFloating<HTMLButtonElement>(
-    reactOpen,
-    () => setReactOpen(false),
-  );
 
   // Desktop right-click / "⋮ more" action menu, anchored to the ⋮ button.
   const [menuOpen, setMenuOpen] = useState(false);
@@ -5837,7 +5739,6 @@ function Bubble({
   // Touch gestures (Telegram/WhatsApp-style):
   //  · long-press        → enter selection mode (select this bubble)
   //  · horizontal swipe  → reply
-  //  · double-tap/click  → open the reaction picker (wired on the bubble below)
   // While already selecting, a short tap toggles this bubble.
   const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const touchRef = useRef<{ x: number; y: number; mode: "none" | "swipe" | "scroll" } | null>(
@@ -5847,9 +5748,6 @@ function Bubble({
   // Swallow the click the browser synthesizes after a long-press or a swipe, so
   // it doesn't immediately toggle the selection back off / follow a link.
   const suppressClickRef = useRef(false);
-  // Timestamp of the last clean tap, for our own double-tap detection (the
-  // browser's onDoubleClick is unreliable on touch — see onTouchEnd).
-  const lastTapRef = useRef(0);
   const [swipeX, setSwipeX] = useState(0);
   const [swiping, setSwiping] = useState(false);
 
@@ -5903,17 +5801,6 @@ function Bubble({
     if (start?.mode === "swipe") {
       if (swipeXRef.current >= SWIPE_TRIGGER && !selectionMode) onReply();
       suppressClickRef.current = true;
-    } else if (start?.mode === "none" && !selectionMode && !pending) {
-      // A clean tap (no travel). Detect double-tap ourselves — onDoubleClick is
-      // flaky on touch — and open the reaction picker on the second tap.
-      const now = Date.now();
-      if (now - lastTapRef.current < 300) {
-        suppressClickRef.current = true;
-        setReactOpen(true);
-        lastTapRef.current = 0;
-      } else {
-        lastTapRef.current = now;
-      }
     }
     swipeXRef.current = 0;
     setSwiping(false);
@@ -5944,10 +5831,9 @@ function Bubble({
   };
 
   // The action menu's items — same set as the long-press selection bar, reusing
-  // the parent's handlers. "React" reuses the bubble's own emoji picker.
+  // the parent's handlers.
   const menuItems: ContextMenuItem[] = [
     { label: t("chat.reply"), icon: <CornerUpLeft className="h-4 w-4" />, onClick: onReply },
-    { label: t("chat.react"), icon: <SmilePlus className="h-4 w-4" />, onClick: () => setReactOpen(true) },
     {
       label: message.flagged ? t("chat.unstar") : t("chat.star"),
       icon: <Star className="h-4 w-4" />,
@@ -6008,12 +5894,6 @@ function Bubble({
         </div>
       )}
       <div
-        onDoubleClick={pending || selectionMode ? undefined : () => setReactOpen(true)}
-        onMouseDown={(e) => {
-          // Double-click is our "react" gesture — stop the browser's word-select
-          // on it. A single click/drag (detail === 1) still selects text normally.
-          if (e.detail > 1) e.preventDefault();
-        }}
         className={`group relative max-w-[min(85%,34rem)] rounded-lg px-2.5 py-1.5 shadow-sm ${
           selectionMode ? "cursor-pointer" : ""
         }`}
@@ -6080,11 +5960,11 @@ function Bubble({
 
         {/* The quiet quote (fold/unfold), ABOVE the body like the reply/quote cards.
             Principle: never hide that the body carries a quote — kept even when the
-            quoted text is the bubble directly above — but suppressed when a reply card
-            (`parent`) already represents the same reference. Fully reversible: הצג ציטוט
-            ⇄ preview ⇄ full (the button collapses everything; the card toggles the
-            preview↔full inside it). */}
-        {message.quoted && !showQuoteCard && !parent && (
+            quoted text is the bubble directly above, AND kept even when a reply card
+            (`parent`) is present, so the folded quote is always reachable. Fully
+            reversible: ▽ ציטוט ⇄ preview ⇄ full (the chevron button collapses
+            everything; the card toggles preview↔full inside it). */}
+        {message.quoted && !showQuoteCard && (
           <QuietQuote
             content={message.quoted}
             isHtml={message.quotedHtml}
@@ -6167,31 +6047,6 @@ function Bubble({
             );
           })()}
 
-        {reactions && reactions.length > 0 && (
-          <div className="mt-1 flex flex-wrap gap-1">
-            {reactions.map((r) => (
-              <button
-                key={r.emoji}
-                onClick={() => {
-                  // You can't un-react over email, so re-tapping your own would
-                  // just send a duplicate — only add if it isn't already yours.
-                  if (!r.mine) onReact(r.emoji);
-                }}
-                className="flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[0.75rem] leading-none"
-                style={{
-                  background: r.mine ? "var(--accent)" : "rgba(0,0,0,0.06)",
-                  color: r.mine ? "#fff" : "inherit",
-                  cursor: r.mine ? "default" : "pointer",
-                }}
-                title={r.mine ? t("chat.alreadyReacted") : t("chat.addReaction")}
-              >
-                <span>{r.emoji}</span>
-                {r.count > 1 && <span className="text-[0.625rem]">{r.count}</span>}
-              </button>
-            ))}
-          </div>
-        )}
-
         {/* The sender asked for a read receipt and the user opted into "ask" mode:
             a one-tap confirm. Sending an MDN reveals that you read it, so it's
             never automatic — this button IS the consent. */}
@@ -6223,48 +6078,6 @@ function Bubble({
               <MoreVertical className="h-3.5 w-3.5" style={{ color: "var(--muted)" }} />
             </button>
           )}
-          {!pending && !selectionMode && (
-            <button
-              ref={anchorRef}
-              onClick={() => setReactOpen((v) => !v)}
-              aria-label={t("chat.react")}
-              title={t("chat.react")}
-              className="hover-actions -m-1 flex items-center p-1 transition-opacity"
-            >
-              <SmilePlus className="h-3.5 w-3.5" style={{ color: "var(--muted)" }} />
-            </button>
-          )}
-          {reactOpen &&
-            mounted &&
-            createPortal(
-              <div
-                ref={floatingRef}
-                className="fixed z-[100] flex gap-0.5 rounded-full px-1.5 py-1 shadow-md"
-                style={{
-                  top: coords?.top ?? 0,
-                  left: coords?.left ?? 0,
-                  visibility: coords ? "visible" : "hidden",
-                  background: "var(--chat-panel)",
-                  border: "1px solid var(--border)",
-                }}
-              >
-                {REACTIONS.map((e) => (
-                  <button
-                    key={e}
-                    onClick={() => {
-                      onReact(e);
-                      setReactOpen(false);
-                    }}
-                    // A generous tap target — each tap is a real outgoing email, so
-                    // a mis-tap on a cramped emoji is costly.
-                    className="flex h-9 w-9 items-center justify-center rounded-full text-[1.25rem] leading-none transition-transform hover:scale-125 active:scale-95"
-                  >
-                    {e}
-                  </button>
-                ))}
-              </div>,
-              document.body,
-            )}
           {!pending && !selectionMode && (
             <button
               onClick={onToggleFlag}

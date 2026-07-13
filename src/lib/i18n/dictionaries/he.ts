@@ -724,7 +724,6 @@ export const he: Messages = {
   "chat.deletedOne": "ההודעה נמחקה",
   "chat.markedUnread": "סומן כלא נקרא",
   "chat.deletedN": "{count} הודעות נמחקו",
-  "chat.reactionFailed": "התגובה לא נשלחה",
   "chat.saveFailed": "השמירה נכשלה — נסה שוב",
   "chat.emptyThread": "אין כאן הודעות עדיין",
   "chat.rsvpFailed": "שליחת התשובה נכשלה",
@@ -828,9 +827,6 @@ export const he: Messages = {
   "chat.cc": "עותק:",
   // פקדי בועה / מצבים
   "chat.you": "אתה",
-  "chat.alreadyReacted": "כבר הגבת בתגובה זו",
-  "chat.addReaction": "הוסף תגובה זו",
-  "chat.react": "הוסף תגובה",
   "chat.unstar": "ביטול כוכב",
   "chat.star": "סימון בכוכב",
   "chat.verified": "הזהות אומתה (DKIM/DMARC)",
@@ -852,6 +848,8 @@ export const he: Messages = {
   "chat.showQuoted": "הצג טקסט שצוטט",
   "chat.hideQuote": "הסתר ציטוט",
   "chat.showQuote": "הצג ציטוט",
+  // תווית קצרה לצד שברון הקיפול (ציטוט ▽/△) בלחצן הציטוט השקט.
+  "chat.quoteLabel": "ציטוט",
   "chat.collapseQuoted": "הסתר את ההודעה המצוטטת",
   "chat.expandQuoted": "הצג את ההודעה המצוטטת",
   "chat.showEarlierInQuote": "הצג {count} הודעות קודמות בשרשור",

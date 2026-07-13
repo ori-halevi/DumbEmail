@@ -723,7 +723,6 @@ export const en = {
   "chat.deletedOne": "Message deleted",
   "chat.markedUnread": "Marked as unread",
   "chat.deletedN": "{count} messages deleted",
-  "chat.reactionFailed": "The reaction wasn't sent",
   "chat.saveFailed": "Couldn't save — try again",
   "chat.emptyThread": "No messages here yet",
   "chat.rsvpFailed": "Couldn't send your response",
@@ -827,9 +826,6 @@ export const en = {
   "chat.cc": "Cc:",
   // bubble controls / states
   "chat.you": "You",
-  "chat.alreadyReacted": "You already added this reaction",
-  "chat.addReaction": "Add this reaction",
-  "chat.react": "Add reaction",
   "chat.unstar": "Remove star",
   "chat.star": "Star",
   "chat.verified": "Identity verified (DKIM/DMARC)",
@@ -851,6 +847,8 @@ export const en = {
   "chat.showQuoted": "Show quoted text",
   "chat.hideQuote": "Hide quote",
   "chat.showQuote": "Show quote",
+  // Short label beside the fold chevron (▽/△ Quote) on the quiet quote toggle.
+  "chat.quoteLabel": "Quote",
   "chat.collapseQuoted": "Hide the quoted message",
   "chat.expandQuoted": "Show the quoted message",
   "chat.showEarlierInQuote": "Show {count} earlier messages in the chain",

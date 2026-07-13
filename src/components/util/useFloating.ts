@@ -6,7 +6,7 @@ import { useBackClose } from "@/components/util/useBackClose";
 // Anchored floating panel: position a portaled panel next to a trigger, CLAMPED
 // to the viewport so it never hides off the screen edges, and dismiss it on an
 // outside pointer / Escape / scroll / resize. Mirrors ContactTooltip's logic,
-// reusable for any popover (the reaction picker, menus, …). Portal the panel to
+// reusable for any popover (the ⋮ action menu, tooltips, …). Portal the panel to
 // <body> with `position:fixed` + the returned coords; keep it
 // `visibility:hidden` until `coords` exists so there's no flash at the wrong spot.
 export function useFloating<A extends HTMLElement = HTMLElement>(

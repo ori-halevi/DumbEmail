@@ -12,8 +12,8 @@ export type ContextMenuItem = {
 
 // A small right-click / "⋮ more" action menu, anchored to an element the caller
 // owns (e.g. a message bubble's ⋮ button). Reuses useFloating for positioning +
-// dismiss-on-outside / Escape / scroll, so it behaves exactly like the reaction
-// picker. The desktop-native equivalent of the touch long-press action bar.
+// dismiss-on-outside / Escape / scroll. The desktop-native equivalent of the
+// touch long-press action bar.
 export function ContextMenu({
   open,
   onClose,
