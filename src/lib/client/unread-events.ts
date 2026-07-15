@@ -2,11 +2,13 @@
 
 /**
  * In-tab signal that a thread's unread state just changed locally — emitted when
- * opening a chat marks its messages read (and recomputes the thread/contact
- * `unread_count` aggregates). The desktop 3-pane shell keeps the topics list and
- * the contact rail mounted ALONGSIDE the open chat, so without this they'd keep
- * painting a stale "unread" badge after you read a topic. The lists listen and
- * patch their own React state to the freshly-computed counts at once.
+ * opening a chat marks its messages read, and when a topic is explicitly marked
+ * read/unread (both recompute the thread/contact `unread_count` aggregates, and
+ * the counts below are always the post-recompute truth, so a mark-UNREAD raises a
+ * badge through the same path a read clears it). The desktop 3-pane shell keeps
+ * the topics list and the contact rail mounted ALONGSIDE the open chat, so without
+ * this they'd keep painting a stale badge after you read a topic. The lists listen
+ * and patch their own React state to the freshly-computed counts at once.
  *
  * Deliberately a plain window CustomEvent, NOT a cross-tab BroadcastChannel: this
  * is the SAME tab reconciling co-mounted panes. Cross-tab freshness is already the

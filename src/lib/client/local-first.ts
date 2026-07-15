@@ -1267,7 +1267,13 @@ export async function contactSeenLocalFirst(
   if (Array.isArray(resp.rawThreads) && resp.rawThreads.length) {
     await clientUpsert("threads", resp.rawThreads);
   }
-  if (resp.rawContact) await clientUpsert("contacts", [resp.rawContact]);
+  // The contact's OWN unread_count is recomputed here, not shipped back by the
+  // relay: the :memory: DB holds no contacts row (we send only threads/messages),
+  // so its recompute can't reach one. Off the rows we just persisted above.
+  await clientExec(
+    `UPDATE contacts SET ${CONTACT_AGGREGATE_SET} WHERE account_id = ? AND id = ?`,
+    [accountId, contactId],
+  );
   return { ok: true };
 }
 
@@ -1288,6 +1294,32 @@ export async function threadSeenLocalFirst(
   }
   // Persist the recomputed thread unread_count so a list reload keeps the badge.
   if (resp.rawThread) await clientUpsert("threads", [resp.rawThread]);
+  // A topic's badge rolls up into its contact's, so the owning contact has to be
+  // recomputed too — else the chat list keeps the stale count and the mark
+  // read/unread only "sticks" one level down. Same reason as contactSeenLocalFirst:
+  // the relay's :memory: DB has no contacts row to recompute. Skipped for a group
+  // thread, whose messages a contact's 1:1 aggregate excludes anyway (is_group = 0).
+  const contactId = String(thread.contact_id);
+  if (thread.is_group !== 1 && contactId) {
+    await clientExec(
+      `UPDATE contacts SET ${CONTACT_AGGREGATE_SET} WHERE account_id = ? AND id = ?`,
+      [accountId, contactId],
+    );
+  }
+  // Repaint the co-mounted desktop panes (topics list + contact rail) from the
+  // counts we just recomputed, exactly as the read-on-open commit does — they hold
+  // the pre-action badge otherwise. Authoritative reads, not optimistic guesses.
+  const [fresh] = await clientAll<{ threadUnread: number; contactUnread: number }>(
+    `SELECT (SELECT unread_count FROM threads WHERE account_id = ? AND id = ?)   AS threadUnread,
+            (SELECT unread_count FROM contacts WHERE account_id = ? AND id = ?)  AS contactUnread`,
+    [accountId, threadId, accountId, contactId],
+  );
+  emitUnreadChanged({
+    contactId,
+    threadId,
+    threadUnread: fresh?.threadUnread ?? 0,
+    contactUnread: fresh?.contactUnread ?? 0,
+  });
   return { ok: true };
 }
 

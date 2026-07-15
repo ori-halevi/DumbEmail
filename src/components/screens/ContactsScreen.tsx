@@ -28,7 +28,8 @@ import { useHasFinePointer } from "@/components/util/useIsDesktop";
 import { ContextMenu, type ContextMenuItem } from "@/components/ui/ContextMenu";
 import { UnreadBadge } from "@/components/ui/UnreadBadge";
 import { LinkPending } from "@/components/util/LinkPending";
-import { SelectionBar, SelectionAction } from "@/components/ui/SelectionBar";
+import { SelectionAction } from "@/components/ui/SelectionBar";
+import { SwapSlot } from "@/components/ui/SwapSlot";
 import { useMultiSelect } from "@/components/util/useMultiSelect";
 import { usePrefs, useT } from "@/components/prefs/PrefsProvider";
 import { signatureToAppend, styledBodyHtml, dirFor } from "@/lib/prefs/prefs";
@@ -159,6 +160,20 @@ export function ContactsScreen({
     }
   }
 
+  // Set while we're waiting for the history pop that selectTab fires to leave a
+  // filter bucket for "all". That pop is ours, but the entry it lands on might not
+  // be: every overlay and transient mode (the multi-select bar, sheets) parks a
+  // useBackClose sentinel above ours, and one closed from the UI rather than by a
+  // Back press deliberately leaves its entry behind — only a real Back consumes it.
+  // The pop then eats that stale entry instead of ours, and the popstate reconcile
+  // below re-reads the tab from the entry underneath, which still names the filter
+  // we just asked to leave — so the tab snapped straight back ("I drag to 'all' and
+  // it kicks me to the previous tab, but it sorts itself out after a few seconds":
+  // the extra presses were eating the stale entries one by one). When WE asked for
+  // the pop we already know where we're going, so our intent wins over whatever
+  // entry we happen to land on.
+  const leavingFilterRef = useRef(false);
+
   // Switch the active filter tab. The device Back must walk a filter tab back to
   // "all" (and only leave from "all") — and crucially it must do so RELIABLY on
   // mobile. The hard-won lesson: a history entry pushed without a user gesture
@@ -186,9 +201,14 @@ export function ContactsScreen({
     const cur = window.history.state ?? {};
     const atFilterDepth = typeof cur[TAB_STATE_KEY] === "string";
     if (key === "all") {
-      // Leaving the filter bucket: pop the parked entry so we're back at the base
-      // (popstate then reconciles the tab; we've already set it for instant paint).
-      if (atFilterDepth) window.history.back();
+      // Leaving the filter bucket: pop the parked entry so we're back at the base.
+      // We've already set the tab for instant paint, so the reconcile has nothing
+      // left to decide — flag the pop as ours so it doesn't overrule us off a stale
+      // entry (see leavingFilterRef).
+      if (atFilterDepth) {
+        leavingFilterRef.current = true;
+        window.history.back();
+      }
     } else if (!atFilterDepth) {
       // "all" → a filter bucket: park ONE gesture-made Back stop. A device Back
       // here pops it and returns to "all".
@@ -337,7 +357,15 @@ export function ContactsScreen({
   // the web — a Back press grants no user gesture, so its re-armed entry is skipped).
   useEffect(() => {
     if (paneMode) return; // desktop: tabs are local; Back walks the chat spine
-    const onPop = () => setTab(tabFromHistoryState());
+    const onPop = () => {
+      // Our own filter → "all" pop: the tab is already set, and the entry we landed
+      // on may be a stale one still naming the tab we just left. Don't re-read it.
+      if (leavingFilterRef.current) {
+        leavingFilterRef.current = false;
+        return;
+      }
+      setTab(tabFromHistoryState());
+    };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, [paneMode]);
@@ -1283,26 +1311,45 @@ export function ContactsScreen({
 
   return (
     <div className={`app-screen relative flex flex-col ${paneMode ? "pane-fill" : "mx-auto max-w-2xl"}`} style={{ background: "var(--chat-panel)" }}>
-      {selectMode ? (
-        <ChatsSelectionBar
-          count={selectedIds.size}
-          anyUnread={anySelectedUnread}
-          anyInInbox={anySelectedInInbox}
-          anyUnmuted={anySelectedUnmuted}
-          onCancel={exitSelect}
-          onMark={(read) => selectedIds.size > 0 && void bulkApply({ seen: read })}
-          onMute={(mute) => selectedIds.size > 0 && void bulkApply({ muted: mute })}
-          onArchive={(archived) => selectedIds.size > 0 && void bulkApply({ archived })}
-          onDelete={() => selectedIds.size > 0 && setConfirmBulkDelete(true)}
-        />
-      ) : (
-      <>
+      {/* The three top rows (app bar · search · tabs) stay MOUNTED in every mode.
+          Swapping them out for a selection bar re-flowed everything below and made
+          the list jump, so multi-select only RE-DRESSES them: the app bar wears the
+          bulk actions, the search box stays live (tapping it leaves selection and
+          starts a plain search), and the tab row keeps its place but goes inert. */}
       <Header
-        forceLtr
-        onTitleClick={() => {
-          if (!syncing) runSync(t("chats.syncing"), { manual: true });
-        }}
+        // The brand row is pinned LTR (logo start, account end); the selection
+        // dressing is ordinary UI, so it follows the UI language like every other bar.
+        forceLtr={!selectMode}
+        // The ✕ is the one slot that can't reserve its space in both modes: it has no
+        // resting twin, so a SwapSlot here would hold 36px of dead width in the brand
+        // row. It doesn't need one — it's the same <SelectionAction> as the bulk
+        // buttons opposite it, so it can never out-grow the row they already size.
+        start={
+          selectMode ? (
+            <SelectionAction
+              onClick={exitSelect}
+              label={t("chat.cancelSelection")}
+              icon={<X className="h-5 w-5" />}
+            />
+          ) : undefined
+        }
+        onTitleClick={
+          selectMode
+            ? undefined
+            : () => {
+                if (!syncing) runSync(t("chats.syncing"), { manual: true });
+              }
+        }
         title={
+          <SwapSlot
+            showAlt={selectMode}
+            className="flex items-center"
+            alt={
+              <span className="text-sm tabular-nums">
+                {t("chat.selectedCount", { count: selectedIds.size })}
+              </span>
+            }
+          >
           <span
             dir="ltr"
             className="logo-tap inline-flex items-center gap-1.5 px-2 py-0.5"
@@ -1316,8 +1363,28 @@ export function ContactsScreen({
               style={{ color: "var(--accent)" }}
             />
           </span>
+          </SwapSlot>
         }
         actions={
+          <SwapSlot
+            showAlt={selectMode}
+            // Both dressings hug the row's end, so whichever one is narrower than the
+            // reserved cell sits exactly where it sits today (logical `end` — it
+            // follows the flip between the LTR brand row and the RTL selection row).
+            className="flex min-w-0 items-center justify-end gap-1"
+            alt={
+              <ChatsSelectionActions
+                count={selectedIds.size}
+                anyUnread={anySelectedUnread}
+                anyInInbox={anySelectedInInbox}
+                anyUnmuted={anySelectedUnmuted}
+                onMark={(read) => selectedIds.size > 0 && void bulkApply({ seen: read })}
+                onMute={(mute) => selectedIds.size > 0 && void bulkApply({ muted: mute })}
+                onArchive={(archived) => selectedIds.size > 0 && void bulkApply({ archived })}
+                onDelete={() => selectedIds.size > 0 && setConfirmBulkDelete(true)}
+              />
+            }
+          >
           <>
             {finePointer && (
               <>
@@ -1369,13 +1436,22 @@ export function ContactsScreen({
               />
             </button>
           </>
+          </SwapSlot>
         }
       />
 
-      {/* Search */}
+      {/* Search — never hidden by multi-select. Reaching for the box means the user
+          is done picking rows and wants to look something up, so a tap drops the
+          selection and hands them a plain search box (the effect below would clear
+          it on the first keystroke anyway — this just makes the box usable at all). */}
       <div className="px-3 py-2" style={{ background: "var(--chat-header)" }}>
         <div
           className="flex items-center gap-2 rounded-full px-3"
+          onPointerDown={() => {
+            if (!selectMode) return;
+            exitSelect();
+            searchInputRef.current?.focus();
+          }}
           style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
         >
           <Search className="h-4 w-4 shrink-0" style={{ color: "var(--muted)" }} />
@@ -1383,6 +1459,7 @@ export function ContactsScreen({
             ref={searchInputRef}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
+            onFocus={() => selectMode && exitSelect()}
             placeholder={t("chats.search")}
             className="h-9 w-full bg-transparent text-sm outline-none"
           />
@@ -1400,7 +1477,11 @@ export function ContactsScreen({
 
       {/* Tabs — the same mailbox, split into people / channels / bots. A modern
           segmented pill row: scrollbar hidden, active pill carries the accent
-          fill + a soft lift, counts ride as inverted chips. */}
+          fill + a soft lift, counts ride as inverted chips.
+          While multi-selecting the row holds its place but goes disabled: a
+          selection belongs to the bucket it was made in, so switching buckets
+          mid-pick would silently throw it away. Matches the swipe/wheel/drag tab
+          gestures, which already stand down during selection. */}
       <div
         ref={tabRowRef}
         className="no-scrollbar flex gap-1.5 overflow-x-auto px-2.5 pb-2 pt-0.5"
@@ -1413,14 +1494,16 @@ export function ContactsScreen({
             <button
               key={tabDef.key}
               onClick={() => selectTab(tabDef.key)}
+              disabled={selectMode}
               aria-pressed={active}
-              className="flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[0.8125rem] font-medium transition-all duration-150 hover:bg-black/5 active:scale-95"
+              className="flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[0.8125rem] font-medium transition-all duration-150 hover:bg-black/5 active:scale-95 disabled:pointer-events-none"
               style={{
                 background: active ? "var(--accent)" : "transparent",
                 color: active ? "#fff" : "var(--muted)",
                 boxShadow: active
                   ? "0 1px 3px color-mix(in srgb, var(--accent) 45%, transparent)"
                   : undefined,
+                opacity: selectMode ? 0.45 : undefined,
               }}
             >
               {t(tabDef.labelKey)}
@@ -1441,8 +1524,6 @@ export function ContactsScreen({
           );
         })}
       </div>
-      </>
-      )}
 
       {/* The sync status (text/spinner/errors) used to live in a pinned pill
           here; it now rides on the unified pull-to-sync strip above the folder
@@ -2176,17 +2257,17 @@ export function ContactsScreen({
   );
 }
 
-// The bar that replaces the header while multi-selecting chats/groups: a ✕ to
-// leave, the running count, and the bulk actions (mark read/unread, mute,
-// archive, delete). Each toggle's direction is decided by the caller off the live
-// selection. Mirrors ThreadsScreen's TopicSelectionBar so the gesture feels the
-// same across the app.
-function ChatsSelectionBar({
+// The bulk actions the app bar wears while chats/groups are being multi-selected:
+// mark read/unread, mute, archive, delete. Each toggle's direction is decided by
+// the caller off the live selection. These are only the buttons — the surrounding
+// chrome (✕ and the running count) is dressed onto the header itself, so the row
+// never unmounts and the list below it never jumps. ThreadsScreen still swaps in a
+// whole TopicSelectionBar; the icons and their order match so the two feel alike.
+function ChatsSelectionActions({
   count,
   anyUnread,
   anyInInbox,
   anyUnmuted,
-  onCancel,
   onMark,
   onMute,
   onArchive,
@@ -2196,7 +2277,6 @@ function ChatsSelectionBar({
   anyUnread: boolean;
   anyInInbox: boolean;
   anyUnmuted: boolean;
-  onCancel: () => void;
   onMark: (read: boolean) => void;
   onMute: (mute: boolean) => void;
   onArchive: (archived: boolean) => void;
@@ -2205,7 +2285,7 @@ function ChatsSelectionBar({
   const t = useT();
   const none = count === 0;
   return (
-    <SelectionBar count={count} onCancel={onCancel}>
+    <>
       <SelectionAction
         onClick={() => onMark(anyUnread)}
         disabled={none}
@@ -2230,7 +2310,7 @@ function ChatsSelectionBar({
         label={t("chat.delete")}
         icon={<Trash2 className="h-5 w-5" style={{ color: "#dc2626" }} />}
       />
-    </SelectionBar>
+    </>
   );
 }
 

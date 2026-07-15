@@ -122,21 +122,15 @@ export async function POST(req: NextRequest) {
         const rawMessages = mem
           .prepare(`SELECT * FROM messages WHERE contact_id = ?`)
           .all(body.contactId) as Row[];
-        // setContactSeen recomputed the contact's (and its threads') unread_count in
-        // :memory:; ship those bare rows back so the OPFS aggregate matches (else the
-        // list reload reverts the just-applied read/unread state).
-        const rawContact = mem
-          .prepare(`SELECT * FROM contacts WHERE id = ?`)
-          .get(body.contactId) as Row | undefined;
+        // setContactSeen recomputed the threads' unread_count in :memory:; ship those
+        // bare rows back so the OPFS aggregate matches (else the list reload reverts
+        // the just-applied read/unread state). The CONTACT's own aggregate is not
+        // recomputable here — we hydrate no contacts row — so the client derives it
+        // from these rows.
         const rawThreads = mem
           .prepare(`SELECT * FROM threads WHERE contact_id = ?`)
           .all(body.contactId) as Row[];
-        return NextResponse.json({
-          ok: true,
-          rawMessages,
-          rawContact: rawContact ?? null,
-          rawThreads,
-        });
+        return NextResponse.json({ ok: true, rawMessages, rawThreads });
       }
       case "inboxThread": {
         if (!body.threadId || !body.thread) {

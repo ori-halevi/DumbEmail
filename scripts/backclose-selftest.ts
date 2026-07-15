@@ -36,6 +36,9 @@ const historyMock = {
     entries.push({ state, label: "sentinel" });
     idx = entries.length - 1;
   },
+  replaceState(state: any, _title: string, _url?: string) {
+    entries[idx] = { state, label: entries[idx].label };
+  },
   back() {
     if (idx > 0) {
       idx--;
@@ -156,6 +159,54 @@ function mountHome(initialTab: string) {
       unregGuard();
     },
   };
+}
+
+// Mirror ContactsScreen's CURRENT filter-tab handling: the active tab rides in
+// history.state (parked by the tap that selects it) and a popstate reconciles the
+// tab from whatever entry it lands on — NOT the register()ed guard that mountHome
+// above still models. `withFix` toggles the leavingFilterRef guard so the scenario
+// can show the bug it exists to stop.
+const TAB_STATE_KEY = "__chatsTab";
+function mountChatsScreen(opts: { withFix: boolean }) {
+  let tab = "all";
+  let leavingFilter = false;
+  const onPop = () => {
+    if (opts.withFix && leavingFilter) {
+      leavingFilter = false;
+      return; // our own filter→"all" pop: don't re-read a stale entry
+    }
+    const k = historyMock.state?.[TAB_STATE_KEY];
+    tab = typeof k === "string" ? k : "all";
+  };
+  (globalThis as any).window.addEventListener("popstate", onPop);
+  function selectTab(key: string) {
+    if (key === tab) return;
+    tab = key; // instant paint, exactly like the screen
+    const cur = historyMock.state ?? {};
+    const atFilterDepth = typeof cur[TAB_STATE_KEY] === "string";
+    if (key === "all") {
+      if (atFilterDepth) {
+        leavingFilter = true;
+        historyMock.back();
+      }
+    } else if (!atFilterDepth) {
+      historyMock.pushState({ ...cur, [TAB_STATE_KEY]: key }, "");
+    } else {
+      historyMock.replaceState({ ...cur, [TAB_STATE_KEY]: key }, "");
+    }
+  }
+  return {
+    tab: () => tab,
+    selectTab,
+    unmount: () => (globalThis as any).window.removeEventListener("popstate", onPop),
+  };
+}
+
+// The root's exit-confirm guard, minus the ceremony — it's here only because it
+// parks a sentinel at the root, which is part of the history shape under test.
+function mountExitGuard() {
+  resetForScreen();
+  return registerBottomGuard(() => "stay");
 }
 
 async function main() {
@@ -288,6 +339,77 @@ async function main() {
     back(); // exit
     check("and a second deliberate Back exits", onBareRoute());
     home.unmount();
+  }
+
+  // =========================================================================
+  // The reported bug: enter multi-select on a filter tab, leave it with the ✕,
+  // then drag to "all" — and the tab snaps back to the one you left. A mode closed
+  // from the UI leaves its sentinel parked (only a real Back consumes one), so the
+  // history.back() that selectTab uses to leave the filter eats THAT entry instead
+  // of the tab's; the tab entry survives underneath and the popstate reconcile
+  // reads the old tab straight back out of it.
+  console.log("Scenario T1: filter tab → 'all' after multi-select was closed by its ✕");
+  {
+    resetWorld();
+    const chats = mountChatsScreen({ withFix: true });
+    const unregGuard = mountExitGuard();
+    await flush();
+
+    chats.selectTab("person");
+    check("parked on the 'person' filter", chats.tab() === "person");
+
+    const log: string[] = [];
+    const select = openOverlay(log, "select"); // long-press → multi-select arms a sentinel
+    await flush();
+    check("multi-select parked its own entry", historyMock.state?.[TAB_STATE_KEY] === "person");
+
+    select.unmount(); // the ✕: closes the mode WITHOUT a Back → entry left parked
+    check("the ✕ left its entry behind (by design)", stackLen() === 0);
+
+    chats.selectTab("all"); // drag to "all"
+    await flush();
+    check("lands on 'all' instead of snapping back", chats.tab() === "all");
+
+    unregGuard();
+    chats.unmount();
+  }
+
+  console.log("Scenario T2: ...and the same sequence without the guard shows the bug");
+  {
+    resetWorld();
+    const chats = mountChatsScreen({ withFix: false });
+    const unregGuard = mountExitGuard();
+    await flush();
+    chats.selectTab("person");
+    const log: string[] = [];
+    const select = openOverlay(log, "select");
+    await flush();
+    select.unmount();
+    chats.selectTab("all");
+    await flush();
+    check("unguarded, the pop re-reads the stale entry and kicks back", chats.tab() === "person");
+    unregGuard();
+    chats.unmount();
+  }
+
+  console.log("Scenario T3: a plain filter → 'all' (nothing stale) is unaffected");
+  {
+    resetWorld();
+    const chats = mountChatsScreen({ withFix: true });
+    const unregGuard = mountExitGuard();
+    await flush();
+    chats.selectTab("person");
+    chats.selectTab("all");
+    await flush();
+    check("still lands on 'all'", chats.tab() === "all");
+    // And Back from a filter must still walk to "all" on its own (no selectTab call).
+    chats.selectTab("channel");
+    await flush();
+    back();
+    await flush();
+    check("device Back from a filter still returns to 'all'", chats.tab() === "all");
+    unregGuard();
+    chats.unmount();
   }
 
   console.log("");
