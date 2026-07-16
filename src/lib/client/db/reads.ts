@@ -334,6 +334,22 @@ export async function getThreadStateLocal(
   return rows[0];
 }
 
+/** The contact's owner-local state row (custom_name/pinned/muted/…) — the contact
+ *  mirror of getThreadStateLocal, and shipped for the same reason: it's a separate
+ *  table, and a joined custom_name on the contacts row is dropped by insertRow
+ *  (not a real `contacts` column), so the relay only sees the alias if the state
+ *  row itself travels. */
+export async function getContactStateLocal(
+  accountId: string,
+  contactId: string,
+): Promise<Record<string, unknown> | undefined> {
+  const rows = await clientAll<Record<string, unknown>>(
+    `SELECT * FROM contact_state WHERE account_id = ? AND contact_id = ?`,
+    [accountId, contactId],
+  );
+  return rows[0];
+}
+
 export interface MessageRowLocal {
   id: string;
   thread_id: string;

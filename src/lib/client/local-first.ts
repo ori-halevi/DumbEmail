@@ -19,7 +19,7 @@ import type {
   ThreadDTO,
 } from "../api/dto";
 import { displayNameFor, makeSnippet } from "../utils";
-import { CONTACT_AGGREGATE_SET } from "../db/aggregate-sql";
+import { CONTACT_AGGREGATE_SET, THREAD_AGGREGATE_SET } from "../db/aggregate-sql";
 import { parseListUnsubscribe } from "../mail/inspect";
 import { clientAll, clientExec, clientUpsert, clientBatch } from "./db/client-db";
 import { emitUnreadChanged } from "./unread-events";
@@ -30,6 +30,7 @@ import {
   getThreadsForContactLocal,
   getThreadRowLocal,
   getThreadStateLocal,
+  getContactStateLocal,
   getMessagesForThreadLocal,
   searchMessagesLocal,
   listFlaggedLocal,
@@ -1125,7 +1126,13 @@ export async function composeLocalFirst(input: {
 }): Promise<{ ok: true; threadId: string; contactId: string; message: MessageDTO } | null> {
   const accountId = await currentAccountId();
   if (!accountId) return null;
-  const { files, ...fields } = input;
+  const { files, ...rest } = input;
+  // This route hydrates no messages at all, so the relay's own send-as scan comes up
+  // empty and ANY picked alias would fall back to the primary address — ship ours.
+  const fields = {
+    ...rest,
+    sendAsAddresses: input.fromAddress ? await identitiesLocalFirst() : undefined,
+  };
   const resp =
     files && files.length
       ? await relayPostForm("/api/sync/relay-compose", fields, files)
@@ -1164,7 +1171,19 @@ export async function sendLocalFirst(input: {
 
   // The non-file fields (body, recipients, thread context) — files go as parts.
   const { files, ...rest } = input;
-  const fields = { ...rest, contact: contact ?? null, thread, threadState: threadState ?? null, messages };
+  const fields = {
+    ...rest,
+    // Which addresses the user may send "as". We ship OUR list because the relay's
+    // is derived by scanning `messages`, and it only ever holds this thread's slice —
+    // so an alias the user really owns but hasn't used HERE looks unowned, and the
+    // send silently goes out from the primary address instead (see resolveFrom).
+    // Only when an alias was actually picked; resolveFrom ignores it otherwise.
+    sendAsAddresses: input.fromAddress ? await identitiesLocalFirst() : undefined,
+    contact: contact ?? null,
+    thread,
+    threadState: threadState ?? null,
+    messages,
+  };
   const resp =
     files && files.length
       ? await relayPostForm("/api/sync/relay-send", fields, files)
@@ -1517,10 +1536,24 @@ export async function deleteMessageLocalFirst(
   const resp = await relayPost("/api/sync/relay-action",{ kind: "delete", messageId, message });
   if (!resp?.ok) return null;
   // Tombstone + delete together so we can never drop the row but lose the tombstone
-  // (which would let the next sync resurrect the message).
+  // (which would let the next sync resurrect the message). The two recomputes mirror
+  // deleteMessage's own transaction server-side: the relay runs them too, but against
+  // a :memory: DB holding ONLY this message row — no threads/contacts to update — so
+  // the aggregates are ours to fix. Without them the thread/contact keep the deleted
+  // message's snippet + last_message_at (the list shows text that no longer exists),
+  // and deleting a topic's last message leaves message_count > 0, i.e. exactly the
+  // empty ghost topic the list's message_count filter exists to prevent.
   await clientBatch([
     ...tombstoneStmts(accountId, [message.message_id], Date.now()),
     { sql: `DELETE FROM messages WHERE account_id = ? AND id = ?`, params: [accountId, messageId] },
+    {
+      sql: `UPDATE threads SET ${THREAD_AGGREGATE_SET} WHERE account_id = ? AND id = ?`,
+      params: [accountId, String(message.thread_id)],
+    },
+    {
+      sql: `UPDATE contacts SET ${CONTACT_AGGREGATE_SET} WHERE account_id = ? AND id = ?`,
+      params: [accountId, String(message.contact_id)],
+    },
   ]);
   return { ok: true };
 }
@@ -1627,8 +1660,12 @@ export async function messagesLocalFirst(
   // else getThread reads NULL from the empty :memory: thread_state and the silent-
   // member list (and indicator) is wiped on every open.
   const threadState = await getThreadStateLocal(accountId, threadId);
+  // Same for the CONTACT's state: getContact LEFT JOINs contact_state for the alias,
+  // so without this its contactDTO comes back customName:null and the chat header
+  // reverts a renamed contact to their real name on every open.
+  const contactState = await getContactStateLocal(accountId, String(thread.contact_id));
 
-  const resp = await relayPost("/api/sync/relay-thread",{ threadId, withBodies, markRead, contact: contact ?? null, thread, threadState: threadState ?? null, messages });
+  const resp = await relayPost("/api/sync/relay-thread",{ threadId, withBodies, markRead, contact: contact ?? null, thread, threadState: threadState ?? null, contactState: contactState ?? null, messages });
   if (!resp?.ok) return null;
 
   // Persist any bodies the relay fetched (ids are the client's stable ids → in-place).

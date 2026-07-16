@@ -45,6 +45,9 @@ export const POST = withRoute(async (req: NextRequest) => {
     toOverride?: { address: string; name: string | null }[];
     includeHistory?: boolean;
     fromAddress?: string;
+    // The client's whole-mailbox send-as list (our :memory: DB only holds this
+    // thread's slice of Sent, so it can't derive it) — see resolveFrom.
+    sendAsAddresses?: string[];
     contact?: Row | null;
     thread?: Row | null;
     threadState?: Row | null;
@@ -126,6 +129,7 @@ export const POST = withRoute(async (req: NextRequest) => {
         toOverride: body.toOverride,
         includeHistory: body.includeHistory,
         fromAddress: body.fromAddress,
+        sendAsAddresses: body.sendAsAddresses,
         attachments: outgoingAttachments,
       }),
     )) as unknown as Row;

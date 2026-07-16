@@ -68,6 +68,10 @@ export interface SendInput {
   bcc?: { address: string; name: string | null }[];
   // Send "as" this address (validated against the account's allowed send-as set).
   fromAddress?: string;
+  // The caller's view of that allowed set — see resolveFrom. The zero-state relay
+  // can only see this thread's slice of Sent, so the client ships the whole-mailbox
+  // list; without it a real alias silently downgrades to the primary address.
+  sendAsAddresses?: string[];
   attachments?: OutgoingAttachment[];
 }
 
@@ -127,12 +131,35 @@ function computeRecipients(args: {
 // Resolve the From: the requested send-as address when it's allowed (the account
 // address, a known send-as alias, or a plus-tag of the account), else default —
 // so a chosen identity can never be used to spoof an unrelated sender.
-function resolveFrom(account: AccountRow, candidate: string | undefined): string {
+//
+// `knownSendAs` is the caller's own view of the allowed set, unioned with what we
+// can see locally. It exists for the zero-state relay: listSendAsAddresses derives
+// the aliases by scanning the `messages` table, but a relay route's :memory: DB
+// holds only the slice the client shipped (one thread — or, for compose, nothing),
+// so an alias the user really owns looks unknown and the send silently downgrades
+// to the primary address. The browser holds the FULL Sent history, so it passes
+// what it computed (identitiesLocalFirst — the same query, whole-mailbox).
+//
+// On trust: this does NOT widen the boundary. In zero-state the allowlist is
+// already client-derived, since it's computed from client-shipped message rows — a
+// client that wanted to poison it could ship a forged `out` row today. The real
+// enforcement is upstream anyway: the provider's SMTP rejects a From it hasn't
+// verified. This check stays as a guard against an accidental/unowned address.
+function resolveFrom(
+  account: AccountRow,
+  candidate: string | undefined,
+  knownSendAs?: string[],
+): string {
   const c = normalizeEmail(candidate);
   if (!c) return account.email;
   const acct = normalizeEmail(account.email);
   if (c === acct) return account.email;
-  if (listSendAsAddresses(account.id).includes(c)) return c;
+  const allowed = new Set(listSendAsAddresses(account.id));
+  for (const a of knownSendAs ?? []) {
+    const n = normalizeEmail(a);
+    if (n) allowed.add(n);
+  }
+  if (allowed.has(c)) return c;
   const [cl, cd] = c.split("@");
   const [al, ad] = acct.split("@");
   if (cd === ad && cl.split("+")[0] === al) return c; // plus-tag of our address
@@ -547,7 +574,7 @@ export async function sendReply(account: AccountRow, input: SendInput): Promise<
   const finalText = history ? `${input.body}${history.text}` : input.body;
   const finalHtml = history ? `${bodyHtml}${history.html}` : bodyHtml;
 
-  const fromAddr = resolveFrom(account, input.fromAddress);
+  const fromAddr = resolveFrom(account, input.fromAddress, input.sendAsAddresses);
 
   const attachments = input.attachments ?? [];
   // Ask the recipient's client for a read receipt (MDN) when the user opted in —
@@ -642,6 +669,7 @@ export interface DraftInput {
   replyAll?: boolean;
   toOverride?: { address: string; name: string | null }[];
   fromAddress?: string;
+  sendAsAddresses?: string[]; // see resolveFrom
   // Coordinates of the draft we last mirrored for this thread — deleted before the
   // new one is appended, so Drafts holds exactly one draft per conversation.
   prev?: { mailbox: string; uid: number } | null;
@@ -741,6 +769,7 @@ export interface NewDraftInput {
   body: string; // plain-text projection
   bodyHtml?: string | null; // composed rich text, if any
   fromAddress?: string;
+  sendAsAddresses?: string[]; // see resolveFrom
   // Coordinates of the draft we're editing — REPLACED (delete-then-append) so the
   // Drafts folder keeps one copy, not a duplicate on every re-save. Null = a new one.
   prev?: { mailbox: string; uid: number } | null;
@@ -768,7 +797,7 @@ export async function saveNewDraft(
     input.bodyHtml && input.bodyHtml.trim()
       ? `<div dir="auto">${sanitizeEmailHtml(input.bodyHtml)}</div>`
       : textToHtml(input.body);
-  const fromAddr = resolveFrom(account, input.fromAddress);
+  const fromAddr = resolveFrom(account, input.fromAddress, input.sendAsAddresses);
   const asField = (r: Recipient) => (r.name ? { name: r.name, address: r.address } : r.address);
   const now = Date.now();
   const mail: Mail.Options = {
@@ -808,6 +837,7 @@ export interface ComposeInput {
   body: string; // plain-text projection (always present)
   bodyHtml?: string | null; // composed rich text, if any
   fromAddress?: string; // send "as" (validated against the allowed set)
+  sendAsAddresses?: string[]; // the caller's view of that set — see resolveFrom
   attachments?: OutgoingAttachment[];
 }
 
@@ -881,7 +911,7 @@ export async function composeNew(
       ? `<div dir="auto">${sanitizeEmailHtml(input.bodyHtml)}</div>`
       : textToHtml(input.body);
 
-  const fromAddr = resolveFrom(account, input.fromAddress);
+  const fromAddr = resolveFrom(account, input.fromAddress, input.sendAsAddresses);
   const attachments = input.attachments ?? [];
   // Ask for a read receipt (MDN) when opted in — never on a note to yourself.
   const requestReceipt = !selfChat && readReceiptsOn(account);
@@ -982,6 +1012,7 @@ export interface ForwardInput {
   cc?: { address: string; name: string | null }[];
   mode: ForwardMode;
   fromAddress?: string;
+  sendAsAddresses?: string[]; // see resolveFrom
   // The forwarder's own words, prepended above the forwarded block — one email,
   // exactly like a native "forward with a comment" (Gmail/Outlook). Plain text is
   // the source of truth; `noteHtml` is the composer's rich version when present.
@@ -1236,6 +1267,7 @@ export async function forwardMessages(
         body,
         bodyHtml,
         fromAddress: input.fromAddress,
+        sendAsAddresses: input.sendAsAddresses,
         attachments,
       });
     }
@@ -1262,6 +1294,7 @@ export async function forwardMessages(
     body,
     bodyHtml,
     fromAddress: input.fromAddress,
+    sendAsAddresses: input.sendAsAddresses,
     attachments,
   });
 }

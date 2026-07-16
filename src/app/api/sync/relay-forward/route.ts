@@ -38,6 +38,7 @@ export async function POST(req: NextRequest) {
     note?: string;
     noteHtml?: string | null;
     fromAddress?: string;
+    sendAsAddresses?: string[]; // see resolveFrom
     sourceMessages?: Row[];
     targetContact?: Row | null;
     targetThread?: Row | null;
@@ -74,6 +75,7 @@ export async function POST(req: NextRequest) {
         note: body.note,
         noteHtml: body.noteHtml,
         fromAddress: body.fromAddress,
+        sendAsAddresses: body.sendAsAddresses,
       }),
     );
 

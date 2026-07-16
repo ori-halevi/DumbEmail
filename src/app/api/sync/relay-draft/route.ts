@@ -46,6 +46,7 @@ export const POST = withRoute(async (req: NextRequest) => {
     to?: { address: string; name: string | null }[];
     subject?: string;
     fromAddress?: string;
+    sendAsAddresses?: string[]; // see resolveFrom
     prev?: { mailbox: string; uid: number } | null;
     // delete:
     mailbox?: string;
@@ -105,6 +106,7 @@ export const POST = withRoute(async (req: NextRequest) => {
         body: body.body ?? "",
         bodyHtml: body.bodyHtml ?? null,
         fromAddress: body.fromAddress,
+        sendAsAddresses: body.sendAsAddresses,
         prev: body.prev ?? null,
       });
       return NextResponse.json({ ok: true, uid: res.uid, mailbox: res.mailbox });
@@ -152,6 +154,7 @@ export const POST = withRoute(async (req: NextRequest) => {
         replyAll: body.replyAll ?? true,
         toOverride: body.toOverride,
         fromAddress: body.fromAddress,
+        sendAsAddresses: body.sendAsAddresses,
         prev: body.prev ?? null,
       }),
     );

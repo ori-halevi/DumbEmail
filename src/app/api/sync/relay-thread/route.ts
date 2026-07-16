@@ -44,10 +44,13 @@ export async function POST(req: NextRequest) {
     contact?: Row | null;
     thread?: Row | null;
     threadState?: Row | null;
+    contactState?: Row | null;
     messages?: Row[];
     creds?: ClientCredsPayload;
   };
-  const { threadId, withBodies, markRead, contact, thread, threadState, messages = [] } = body;
+  const {
+    threadId, withBodies, markRead, contact, thread, threadState, contactState, messages = [],
+  } = body;
   if (!threadId || !thread) {
     return NextResponse.json({ error: "threadId/thread required" }, { status: 400 });
   }
@@ -71,6 +74,12 @@ export async function POST(req: NextRequest) {
     // Owner-local thread state so getThread's threadDTO carries silent_bcc back —
     // else the silent-member list is wiped from the UI on every thread open.
     if (threadState) insertRow(mem, "thread_state", threadState, account.id);
+    // Owner-local CONTACT state, for the same reason: getContact LEFT JOINs it for
+    // the alias, and the client's joined custom_name doesn't survive insertRow (it
+    // isn't a `contacts` column) — so without the state row the contactDTO would
+    // come back customName:null and the chat header would drop a renamed contact
+    // back to their real name on every open.
+    if (contactState) insertRow(mem, "contact_state", contactState, account.id);
     for (const m of messages) insertRow(mem, "messages", m, account.id);
 
     // Fetch any missing bodies from IMAP, and/or commit the read (flip \Seen + MDN)

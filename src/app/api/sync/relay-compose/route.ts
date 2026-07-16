@@ -38,6 +38,9 @@ export async function POST(req: NextRequest) {
     body?: string;
     bodyHtml?: string | null;
     fromAddress?: string;
+    // The client's whole-mailbox send-as list — see resolveFrom. Needed most here:
+    // this route hydrates no messages at all, so the relay can derive nothing.
+    sendAsAddresses?: string[];
     attachments?: { filename: string; contentType: string; dataBase64: string }[];
     creds?: ClientCredsPayload;
   };
@@ -103,6 +106,7 @@ export async function POST(req: NextRequest) {
         body: body.body!,
         bodyHtml: body.bodyHtml ?? null,
         fromAddress: body.fromAddress,
+        sendAsAddresses: body.sendAsAddresses,
         attachments: outgoingAttachments,
       }),
     );
