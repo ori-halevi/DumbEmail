@@ -5,6 +5,7 @@ import type { Messages } from "./en";
 export const he: Messages = {
   // ── common ──
   "app.name": "DumbEmail",
+  "brand.google": "גוגל",
   "common.loading": "טוען…",
   "common.retry": "נסה שוב",
   "common.loadFailed": "טעינה נכשלה",
@@ -28,10 +29,11 @@ export const he: Messages = {
   "error.home": "חזרה לצ'אטים",
 
   // ── login ──
-  "login.tagline": "המייל שלך הופך לצ׳אטים. התחבר עם האימייל וה‑App Password.",
+  "login.tagline": "המייל שלך הופך לצ׳אטים. התחבר/י עם כתובת האימייל והסיסמה לאפליקציה.",
   "login.email": "כתובת אימייל",
   "login.assumedAddress": "התחברות עם {email}",
-  "login.password": "App Password",
+  // באנגלית בסוגריים כי זה מה שכתוב על המסך של גוגל אם החשבון שלו באנגלית.
+  "login.password": "סיסמה לאפליקציה (App Password)",
   "login.advanced": "הגדרות IMAP מתקדמות (לא חובה)",
   "login.imapHost": "imap.example.com",
   "login.imapPort": "993",
@@ -39,34 +41,40 @@ export const he: Messages = {
   "login.submit": "התחברות",
   "login.failed": "ההתחברות נכשלה",
   "login.gmailHelp":
-    "ב‑Gmail צור App Password ב‑Google Account → Security → 2‑Step → App passwords. הסיסמה נשמרת מוצפנת בשרת ומשמשת רק לחיבור לתיבה שלך.",
+    "ב‑Gmail יוצרים סיסמה לאפליקציה (App Password) בחשבון Google ← אבטחה ← אימות דו-שלבי ← סיסמאות לאפליקציות. הסיסמה נשמרת מוצפנת בשרת ומשמשת רק לחיבור לתיבה שלך.",
   "login.addTitle": "הוספת חשבון",
   "login.addTagline": "התחבר/י לתיבה נוספת — תישאר/י מחובר/ת גם לקודמות ותוכל/י לעבור ביניהן בכל רגע.",
   "login.connected": "כבר מחובר/ת — הקש/י כדי לעבור",
 
   // ── connect guide (App Password onboarding) ──
+  // [[app]] / [[google]] / [[ui:עברית|English]] הם סימונים שנרנדרים ע"י <Rich>
+  // ב-ConnectGuide.tsx — כדאי לקרוא את ההערה שם לפני שמשנים את המחרוזות האלה.
+  // הכיתובים בעברית מועתקים מהמסכים האמיתיים של גוגל; אל תמציא/י כיתוב חדש.
   "guide.open": "חדש/ה כאן? איך מתחברים — שלב אחר שלב",
   "guide.title": "חיבור תיבת ה-Gmail",
   "guide.intro":
-    "DumbEmail מתחבר לתיבה שלך באמצעות \"App Password\" של Google — סיסמה ייעודית ובטוחה רק לאפליקציה הזו, שאפשר לבטל בכל רגע (סיסמת Google האמיתית שלך לעולם לא נחשפת). זה לוקח בערך דקה.",
-  "guide.step1.title": "הפעלת אימות דו-שלבי (2FA)",
+    "[[app]] מתחבר לתיבת הדואר שלך בעזרת סיסמה נפרדת שמייצרים אצל [[google]] — [[ui:סיסמה לאפליקציה|App password]]. היא עובדת רק עבור האפליקציה הזו, אפשר למחוק אותה מתי שרוצים, וסיסמת [[google]] האמיתית שלך לא נחשפת אף פעם. ההכנה לוקחת בערך דקה.",
+  "guide.step1.title": "הפעלת אימות דו-שלבי",
   "guide.step1.body":
-    "אפשר ליצור App Password רק כש-2-Step Verification מופעל. אם זה כבר מופעל — דלג/י לשלב 2. אחרת פתח/י את עמוד האבטחה, מצא/י את \"How you sign in to Google\" והפעל/י את 2-Step Verification (מספר טלפון עובד מצוין). אחרי ההגדרה — רענן/י את העמוד ולחץ/י על \"Turn on 2-Step Verification\".",
-  "guide.step1.open": "פתיחת הגדרות אבטחה",
-  "guide.step2.title": "יצירת App Password",
+    "אפשר לייצר סיסמה לאפליקציה רק כשהאימות הדו-שלבי מופעל. אם הוא כבר מופעל אצלך — אפשר לדלג לשלב 2. אחרת, בעמוד האבטחה של [[google]] מצא/י את המקטע [[ui:אופן הכניסה לחשבון Google|How you sign in to Google]], היכנס/י אל [[ui:אימות דו-שלבי|2-Step Verification]] והפעל/י אותו — מספר טלפון מספיק. בסיום חזור/י לכאן.",
+  "guide.step1.open": "פתיחת הגדרות האבטחה בגוגל",
+  "guide.step2.title": "יצירת הסיסמה לאפליקציה",
   "guide.step2.body":
-    "פתח/י את עמוד App Passwords, הקלד/י את שם האפליקציה שלמטה ולחץ/י Create — Google תציג סיסמה בת 16 תווים.",
-  "guide.step2.open": "פתיחת App Passwords",
-  "guide.step2.nameLabel": "שם האפליקציה (העתק/י):",
+    "קודם העתק/י את השם שלמטה, כדי שיהיה מוכן להדבקה. אחר כך פתח/י את העמוד [[ui:סיסמאות לאפליקציות|App passwords]], הדבק/י את השם בתיבה ולחץ/י על [[ui:יצירה|Create]] — [[google]] תציג לך סיסמה בת 16 תווים.",
+  "guide.step2.open": "פתיחת העמוד סיסמאות לאפליקציות",
+  "guide.step2.nameLabel": "שם האפליקציה — העתק/י אותו עכשיו:",
+  "guide.step2.nameTipTitle": "משנה מה השם?",
+  "guide.step2.nameTipBody":
+    "לא ממש. השם הוא רק תווית, כדי שאחר כך תדע/י איזו סיסמה שייכת לאיזו אפליקציה — אפשר לכתוב כל דבר. [[app]] פשוט הכי ברור.",
   "guide.step2.warn":
-    "העתק/י ושמור/י את הסיסמה עכשיו — Google לא תציג אותה שוב!",
-  "guide.step2.troubleTitle": "מקבל/ת שגיאה בכניסה ל-App Passwords?",
+    "העתק/י ושמור/י את הסיסמה עכשיו — גוגל לא תציג אותה שוב!",
+  "guide.step2.troubleTitle": "העמוד של הסיסמאות לאפליקציות מציג שגיאה?",
   "guide.step2.troubleBody":
-    "חזור/י לעמוד האבטחה, ודא/י ש-Recovery email מוגדר ומאומת (\"Verify your recovery email\"), ואז נסה/י שוב.",
-  "guide.step3.title": "התחברות ל-DumbEmail",
+    "חזור/י לעמוד האבטחה, ודא/י שמוגדרת אצלך כתובת [[ui:אימייל לשחזור|Recovery email]] מאומתת, ואז נסה/י שוב.",
+  "guide.step3.title": "התחברות אל [[app]]",
   "guide.step3.body":
-    "חזור/י לכאן והתחבר/י עם כתובת ה-Gmail וה-App Password שהעתקת — לא סיסמת Google הרגילה.",
-  "guide.step3.siteLabel": "הכתובת של DumbEmail (לשיתוף):",
+    "חזור/י לכאן והתחבר/י עם כתובת ה-Gmail שלך והסיסמה בת 16 התווים שהעתקת — לא עם סיסמת [[google]] הרגילה שלך.",
+  "guide.step3.siteLabel": "הכתובת של [[app]] (לשיתוף):",
   "guide.step3.done": "הבנתי, בוא/י נתחבר",
   "guide.copy": "העתק",
   "guide.copied": "הועתק!",

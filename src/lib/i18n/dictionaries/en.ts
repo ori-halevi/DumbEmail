@@ -3,6 +3,10 @@
 export const en = {
   // ── common ──
   "app.name": "DumbEmail",
+  // Google's name as *this* locale writes it. The connect guide paints it in
+  // Google's logo colours, letter by letter, so a reader who can't read the
+  // word still recognises whose settings they're being sent to.
+  "brand.google": "Google",
   "common.loading": "Loading…",
   "common.retry": "Try again",
   "common.loadFailed": "Failed to load",
@@ -43,28 +47,33 @@ export const en = {
   "login.connected": "Already signed in — tap to switch",
 
   // ── connect guide (App Password onboarding) ──
+  // [[app]] / [[google]] / [[ui:label]] are inline marks rendered by <Rich> in
+  // ConnectGuide.tsx — see the note there before editing these strings.
   "guide.open": "New here? How to connect — step by step",
   "guide.title": "Connect your Gmail",
   "guide.intro":
-    "DumbEmail connects to your inbox with a Google \"App Password\" — a dedicated, revocable password just for this app (your real Google password is never shared). It takes about a minute.",
+    "[[app]] connects to your mailbox with a separate password you create at [[google]] — an [[ui:App password]]. It works only for this app, you can delete it whenever you like, and your real [[google]] password is never shared. Setting it up takes about a minute.",
   "guide.step1.title": "Turn on 2-Step Verification",
   "guide.step1.body":
-    "App Passwords only exist once 2-Step Verification is on. If it's already on, skip to step 2. Otherwise open Security, find \"How you sign in to Google\", and turn on 2-Step Verification (a phone number works well). After setting it up, refresh the page and click \"Turn on 2-Step Verification\".",
-  "guide.step1.open": "Open Google Security",
-  "guide.step2.title": "Create an App Password",
+    "An app password can only be created once 2-Step Verification is on. If it's already on, skip to step 2. Otherwise, on the [[google]] security page find the [[ui:How you sign in to Google]] section, open [[ui:2-Step Verification]] and turn it on — a phone number is enough. Then come back here.",
+  "guide.step1.open": "Open Google security settings",
+  "guide.step2.title": "Create the app password",
   "guide.step2.body":
-    "Open App Passwords, type the app name below, then click Create — Google shows a 16-character password.",
-  "guide.step2.open": "Open App Passwords",
-  "guide.step2.nameLabel": "App name (copy this):",
+    "First copy the name below, so it's ready to paste. Then open the [[ui:App passwords]] page, paste the name in the box and press [[ui:Create]] — [[google]] shows you a 16-character password.",
+  "guide.step2.open": "Open the App passwords page",
+  "guide.step2.nameLabel": "App name — copy it now:",
+  "guide.step2.nameTipTitle": "Does the name matter?",
+  "guide.step2.nameTipBody":
+    "Not really. It's just a label, so that later on you can tell which password belongs to which app — anything works. [[app]] is simply the clearest.",
   "guide.step2.warn":
     "Copy the password and save it now — Google won't show it again!",
-  "guide.step2.troubleTitle": "Getting an error opening App Passwords?",
+  "guide.step2.troubleTitle": "The App passwords page shows an error?",
   "guide.step2.troubleBody":
-    "Go back to Security and make sure a Recovery email is set and verified (\"Verify your recovery email\"), then try again.",
-  "guide.step3.title": "Sign in to DumbEmail",
+    "Go back to the security page and make sure you have a verified [[ui:Recovery email]] set, then try again.",
+  "guide.step3.title": "Sign in to [[app]]",
   "guide.step3.body":
-    "Come back here and sign in with your Gmail address and the App Password you copied — not your usual Google password.",
-  "guide.step3.siteLabel": "DumbEmail address (to share):",
+    "Come back here and sign in with your Gmail address plus the 16-character password you copied — not your usual [[google]] password.",
+  "guide.step3.siteLabel": "The [[app]] address (to share):",
   "guide.step3.done": "Got it — let's sign in",
   "guide.copy": "Copy",
   "guide.copied": "Copied!",
