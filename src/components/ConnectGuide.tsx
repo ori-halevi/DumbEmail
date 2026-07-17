@@ -7,10 +7,11 @@ import {
   ExternalLink,
   Copy,
   Check,
+  Eye,
   AlertTriangle,
 } from "lucide-react";
 import { BottomSheet } from "@/components/ui/BottomSheet";
-import { useT } from "@/components/prefs/PrefsProvider";
+import { useT, useLocale } from "@/components/prefs/PrefsProvider";
 import { useCopyToClipboard } from "@/components/util/useCopyToClipboard";
 
 // Friendly, step-by-step onboarding for a brand-new user: how to get a Google
@@ -19,6 +20,21 @@ import { useCopyToClipboard } from "@/components/util/useCopyToClipboard";
 const SECURITY_URL = "https://myaccount.google.com/security";
 const APPPW_URL = "https://myaccount.google.com/apppasswords";
 const APP_NAME = "DumbEmail";
+
+// The wording on Google's OWN screens, in both languages. These are quotes of
+// someone else's product, not our copy — they don't belong in our dictionary,
+// because they don't change when *our* locale changes: Google's page follows
+// the account language, so a Hebrew user can land on either one. Copied verbatim
+// from Google's Hebrew help pages (support.google.com ?hl=iw) — never paraphrase
+// them, or the reader won't find the words they're hunting for.
+type GoogleLabel = { he: string; en: string };
+const GOOGLE_LABELS = {
+  signIn: { he: "אופן הכניסה לחשבון Google", en: "How you sign in to Google" },
+  twoStep: { he: "אימות דו-שלבי", en: "2-Step Verification" },
+  appPasswords: { he: "סיסמאות לאפליקציות", en: "App passwords" },
+  create: { he: "יצירה", en: "Create" },
+  recoveryEmail: { he: "אימייל לשחזור", en: "Recovery email" },
+} as const satisfies Record<string, GoogleLabel>;
 
 export function ConnectGuide({ onClose }: { onClose: () => void }) {
   const t = useT();
@@ -41,6 +57,10 @@ export function ConnectGuide({ onClose }: { onClose: () => void }) {
           <p>
             <Rich text={t("guide.step1.body")} />
           </p>
+          <ScreenLabels labels={[GOOGLE_LABELS.signIn, GOOGLE_LABELS.twoStep]} />
+          <p className="mt-2.5">
+            <Rich text={t("guide.step1.after")} />
+          </p>
           <OpenLink href={SECURITY_URL} label={t("guide.step1.open")} hint={t("guide.openHint")} />
         </Step>
 
@@ -61,10 +81,15 @@ export function ConnectGuide({ onClose }: { onClose: () => void }) {
           <Tip title={t("guide.step2.nameTipTitle")}>
             <Rich text={t("guide.step2.nameTipBody")} />
           </Tip>
+          <p className="mt-2.5">
+            <Rich text={t("guide.step2.after")} />
+          </p>
+          <ScreenLabels labels={[GOOGLE_LABELS.appPasswords, GOOGLE_LABELS.create]} />
           <OpenLink href={APPPW_URL} label={t("guide.step2.open")} hint={t("guide.openHint")} />
           <Callout>{t("guide.step2.warn")}</Callout>
           <Tip title={t("guide.step2.troubleTitle")}>
             <Rich text={t("guide.step2.troubleBody")} />
+            <ScreenLabels labels={[GOOGLE_LABELS.recoveryEmail]} />
             <OpenLink href={SECURITY_URL} label={t("guide.step1.open")} hint={t("guide.openHint")} subtle />
           </Tip>
         </Step>
@@ -96,18 +121,62 @@ export function ConnectGuide({ onClose }: { onClose: () => void }) {
   );
 }
 
+// ── quoting Google's screen ────────────────────────────────────────────────
+// The reader is hunting for a specific string on someone else's page, and we
+// can't know which language that page will be in. So both languages are shown —
+// but each on its OWN line, with its own `dir`. An English run inline in a
+// Hebrew sentence is the one thing that must never happen here: the bidi
+// algorithm reorders it, the line-break tears the two halves apart, and the
+// result is unreadable to exactly the reader this guide exists for.
+function ScreenLabels({ labels }: { labels: readonly GoogleLabel[] }) {
+  const t = useT();
+  const he = useLocale() === "he";
+  return (
+    <div
+      className="mt-2.5 rounded-lg p-2.5"
+      style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
+    >
+      <div
+        className="mb-1.5 flex items-center gap-1.5 text-[0.75rem] font-medium"
+        style={{ color: "var(--muted)" }}
+      >
+        <Eye className="h-3.5 w-3.5 shrink-0" />
+        {t("guide.onScreen")}
+      </div>
+      <ul className="flex flex-col gap-1.5">
+        {labels.map((l) => (
+          // Both lines sit on the reading edge of the *page* (the wrapper keeps
+          // the page direction); the inner span only fixes the direction of the
+          // characters inside it.
+          <li
+            key={l.en}
+            className="rounded-md px-2 py-1.5"
+            style={{ background: "var(--chat-bg)" }}
+          >
+            <div className="font-semibold">
+              <span dir={he ? "rtl" : "ltr"}>{he ? l.he : l.en}</span>
+            </div>
+            <div className="text-[0.75rem]" style={{ color: "var(--muted)" }}>
+              <span dir={he ? "ltr" : "rtl"}>{he ? l.en : l.he}</span>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 // ── inline marks ───────────────────────────────────────────────────────────
-// This guide is read by people who barely read English, so the three things
-// that must survive *without* being read get a visual identity instead of
-// prose. The dictionary carries markers for them; <Rich> renders them:
+// This guide is read by people who barely read English, so the two names in the
+// prose get a visual identity instead of being words to decode. The dictionary
+// carries markers; <Rich> renders them:
 //
-//   [[app]]                → our wordmark, with the icon they see on their phone
-//   [[google]]             → Google, in Google's own logo colours
-//   [[ui:עברית|English]]   → a label exactly as it appears on Google's screen —
-//                            Hebrew first, the English underneath it, because
-//                            Google's page follows the *account* language, not
-//                            ours, so we can't know which one they'll be facing.
-const MARK_RE = /\[\[(app|google|ui:[^\]]*)\]\]/g;
+//   [[app]]     → our wordmark, with the icon they already see on their phone
+//   [[google]]  → Google, in Google's own logo colours
+//   **text**    → emphasis, for the one term the whole guide hangs on
+//
+// Screen labels are deliberately NOT a mark — see <ScreenLabels> above.
+const MARK_RE = /\[\[(app|google)\]\]|\*\*(.+?)\*\*/g;
 
 function Rich({ text }: { text: string }) {
   const out: React.ReactNode[] = [];
@@ -115,22 +184,24 @@ function Rich({ text }: { text: string }) {
   for (const m of text.matchAll(MARK_RE)) {
     const at = m.index ?? 0;
     if (at > cut) out.push(text.slice(cut, at));
-    const tag = m[1];
-    if (tag === "app") out.push(<AppMark key={at} />);
-    else if (tag === "google") out.push(<GoogleMark key={at} />);
-    else {
-      const [primary, english] = tag.slice("ui:".length).split("|");
-      out.push(<UiLabel key={at} primary={primary} english={english} />);
-    }
+    if (m[1]) out.push(m[1] === "app" ? <AppMark key={at} /> : <GoogleMark key={at} />);
+    else out.push(<strong key={at}>{m[2]}</strong>);
     cut = at + m[0].length;
   }
   if (cut < text.length) out.push(text.slice(cut));
   return <>{out}</>;
 }
 
+// The icon's own blue — deliberately NOT var(--accent). A logo that changes
+// colour with the theme stops working as a logo: this mark exists so a reader
+// who can't decode the letters still recognises the same badge that's on their
+// home screen, and on the green/purple themes an accent-tinted name next to the
+// blue icon reads as two different things.
+const BRAND = "#5b78f0";
+
 function AppMark() {
   return (
-    <span dir="ltr" className="whitespace-nowrap font-bold" style={{ color: "var(--accent)" }}>
+    <span dir="ltr" className="whitespace-nowrap font-bold" style={{ color: BRAND }}>
       <img
         src="/icon.svg?v=2"
         alt=""
@@ -162,24 +233,6 @@ function GoogleMark() {
   );
 }
 
-function UiLabel({ primary, english }: { primary: string; english?: string }) {
-  return (
-    // Inline (not inline-block) + cloned decoration so a long label wraps inside
-    // the paragraph instead of pushing the sheet sideways on a narrow phone.
-    <span
-      className="mx-[0.15em] rounded-md px-1.5 py-[0.1em] font-semibold [-webkit-box-decoration-break:clone] [box-decoration-break:clone]"
-      style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
-    >
-      {primary}
-      {english && (
-        <span dir="ltr" className="ms-1 text-[0.85em] font-normal opacity-60">
-          {english}
-        </span>
-      )}
-    </span>
-  );
-}
-
 function Step({
   n,
   icon,
@@ -206,7 +259,10 @@ function Step({
         <span style={{ color: "var(--accent)" }}>{icon}</span>
         <span className="text-[0.9375rem] font-bold">{title}</span>
       </div>
-      <div className="ps-9 text-[0.84375rem]">{children}</div>
+      {/* Barely indented: on a narrow phone, aligning the body under the title
+          text would cost ~10% of the line width, and Hebrew prose needs it more
+          than the alignment is worth. The card and the badge already scope the step. */}
+      <div className="ps-1 text-[0.875rem]">{children}</div>
     </div>
   );
 }
@@ -257,7 +313,7 @@ function OpenLink({
       target="_blank"
       rel="noopener noreferrer"
       title={hint}
-      className="mt-2 inline-flex items-center gap-2 rounded-lg px-3 py-2 text-[0.8125rem] font-semibold active:opacity-80"
+      className="mt-2.5 inline-flex items-center gap-2 rounded-lg px-3 py-2 text-[0.8125rem] font-semibold active:opacity-80"
       style={
         subtle
           ? { background: "var(--chat-panel)", border: "1px solid var(--border)" }
@@ -299,13 +355,21 @@ function CopyChip({ text }: { text: string }) {
   );
 }
 
+// Amber that mixes into whatever theme is active, rather than the fixed
+// light-mode swatch that used to glare out of the four dark themes.
+const WARN = "#f59e0b";
+
 function Callout({ children }: { children: React.ReactNode }) {
   return (
     <div
       className="mt-2.5 flex items-start gap-2 rounded-lg p-2.5 text-[0.8125rem] font-medium"
-      style={{ background: "#fef3c7", color: "#92400e" }}
+      style={{
+        background: `color-mix(in srgb, ${WARN} 13%, var(--chat-panel))`,
+        border: `1px solid color-mix(in srgb, ${WARN} 45%, transparent)`,
+        color: "var(--fg)",
+      }}
     >
-      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" style={{ color: WARN }} />
       <span>{children}</span>
     </div>
   );
