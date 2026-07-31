@@ -43,6 +43,7 @@ export async function getActiveAccountId(): Promise<string | null> {
 // Mirrors listContacts() in db/queries.ts.
 const CONTACTS_BASE = `
   SELECT c.*, cs.pinned, cs.muted, cs.archived, cs.snoozed_until, cs.custom_name,
+         cs.unsubscribed_at,
          EXISTS(SELECT 1 FROM messages m
                  WHERE m.account_id = c.account_id AND m.contact_id = c.id
                    AND m.list_unsubscribe IS NOT NULL) AS has_unsubscribe,
@@ -97,13 +98,22 @@ export async function getContactsLocal(
   return clientAll<ContactListRowLocal>(`${CONTACTS_BASE}${CONTACTS_ORDER}`, [accountId]);
 }
 
-/** A single contact + its alias, for a chat header. Mirrors getContact(). */
+/** A single contact + its alias, for a chat header. Mirrors getContact().
+ *
+ *  Carries the mute flag and the unsubscribe signals too: the chat screen shows a
+ *  channel its own footer (mute / leave) instead of a composer, and it only has
+ *  this row to decide from. The extra joined/derived columns aren't `contacts`
+ *  columns — relay hydration is column-aware and drops them (see insertRow). */
 export async function getContactLocal(
   accountId: string,
   contactId: string,
 ): Promise<ContactListRowLocal | undefined> {
   const rows = await clientAll<ContactListRowLocal>(
-    `SELECT c.*, cs.custom_name
+    `SELECT c.*, cs.custom_name, cs.muted, cs.pinned, cs.archived, cs.snoozed_until,
+            cs.unsubscribed_at,
+            EXISTS(SELECT 1 FROM messages m
+                    WHERE m.account_id = c.account_id AND m.contact_id = c.id
+                      AND m.list_unsubscribe IS NOT NULL) AS has_unsubscribe
        FROM contacts c
        LEFT JOIN contact_state cs
          ON cs.account_id = c.account_id AND cs.contact_id = c.id

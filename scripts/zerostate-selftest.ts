@@ -9,6 +9,9 @@ import Database from "better-sqlite3";
 import { SCHEMA_SQL } from "../src/lib/db/schema";
 import { ADDITIVE_COLUMNS } from "../src/lib/db/migrations";
 import { stableId as serverStableId, STABLE_ID_LEN } from "../src/lib/sync/stable-id";
+import { createMemoryDb, runWithDb } from "../src/lib/db";
+import { getMessagesMissingBody, setMessageBody } from "../src/lib/db/queries";
+import { toReaderHtml } from "../src/lib/mail/reader";
 
 let failures = 0;
 const ok = (name: string) => console.log(`  ✓ ${name}`);
@@ -217,6 +220,83 @@ check("delete thread cascade-free (manual)", () => {
   db.prepare(`DELETE FROM threads WHERE account_id = ? AND id = ?`).run(A, "t1");
   db.prepare(`DELETE FROM thread_state WHERE account_id = ? AND thread_id = ?`).run(A, "t1");
 });
+
+// ── Reader-mode projection must stay LINEAR ───────────────────────────────────
+// toReaderHtml runs in the BROWSER, on the main thread, over a whole email body.
+// Its tidy-up regexes repeat groups over runs of <br> and whitespace — and a
+// group that can start with `\s*` lets consecutive iterations split the same
+// whitespace run in exponentially many ways. That is not a slow path, it is a
+// frozen phone: the real case (a Zoom newsletter, 29 KB of table layout) took 68
+// SECONDS on a desktop and locked the chat solid on mobile. Feed the shape that
+// triggers it and require it to finish in a blink.
+console.log("reader-mode projection (no catastrophic backtracking):");
+check("pathological <br>/whitespace body projects in well under a second", () => {
+  // Long whitespace runs between many <br>s, ending on text so the {3,} repeat
+  // has to keep re-trying alternative splits — the exact shape unwrapped table
+  // layout produces.
+  const body = `<div>${("<br>" + " ".repeat(40)).repeat(40)}tail</div>`;
+  const t0 = Date.now();
+  toReaderHtml(body);
+  const ms = Date.now() - t0;
+  if (ms > 1000) throw new Error(`took ${ms}ms — a repeat group is backtracking again`);
+});
+
+// ── Body self-heal: which rows openThread re-fetches ──────────────────────────
+// getMessagesMissingBody decides when a STORED body is re-downloaded. Besides "no
+// body yet" and "mojibake", it repairs a body that landed WITHOUT its html (a fetch
+// that ended early parses a multipart/alternative down to its text part alone, and
+// that used to persist as has_body=1 forever — leaving a designed mail readable only
+// as raw text). Legacy rows predate has_html_part, so they're judged by shape, which
+// makes this a heuristic worth pinning down: it must catch the broken ones, leave
+// genuinely-plain mail alone, and CONVERGE — no row may re-download on every open.
+console.log("body self-heal (getMessagesMissingBody):");
+const heal = createMemoryDb();
+try {
+  heal.prepare(
+    `INSERT INTO accounts (id,email,display_name,imap_host,imap_port,app_password_enc,auth_type,status,created_at)
+     VALUES ('a','u@x','U','imap.gmail.com',993,'x','password','active',0)`,
+  ).run();
+  heal.prepare(`INSERT INTO contacts (id,account_id,email,name) VALUES ('c','a','z@zoom.us','Zoom')`).run();
+  heal.prepare(`INSERT INTO threads (id,account_id,contact_id,thread_key,subject) VALUES ('t','a','c','k','s')`).run();
+  const addMsg = (id: string, over: Record<string, unknown>) => {
+    const row: Record<string, unknown> = {
+      id, account_id: "a", thread_id: "t", contact_id: "c", mailbox: "All",
+      imap_uid: 10 + Number(id.slice(1)), message_id: `<${id}>`, date: 0, direction: "in",
+      has_body: 1, seen: 1, flagged: 0, has_attachments: 0, in_inbox: 1, ...over,
+    };
+    const cols = Object.keys(row);
+    heal
+      .prepare(`INSERT INTO messages (${cols.join(",")}) VALUES (${cols.map(() => "?").join(",")})`)
+      .run(...cols.map((c) => row[c]));
+  };
+  // m1 the real-world case: a legacy row (has_html_part unknown) holding only the
+  // text part of a mail whose raw source is many times bigger → re-fetch.
+  addMsg("m1", { body_text: "x".repeat(5385), rfc822_size: 61578 });
+  addMsg("m2", { body_text: "x".repeat(1000), rfc822_size: 3500 }); // really plain text
+  addMsg("m3", { body_text: "x".repeat(500), rfc822_size: 5_000_000, has_attachments: 1 }); // size explained
+  addMsg("m4", { body_text: "hi", rfc822_size: 9000, has_html_part: 1 }); // known-rich, stored text-only
+  addMsg("m5", { body_text: "hi", body_html: "<b>hi</b>", rfc822_size: 9000, has_html_part: 1 }); // fine
+  addMsg("m6", { body_text: "hi", body_html: "   ", rfc822_size: 40000, has_html_part: 1 }); // blank html
+  addMsg("m7", { rfc822_size: 9000, has_body: 0 }); // never fetched
+  addMsg("m8", { body_text: "hi", rfc822_size: 61578, imap_uid: 0 }); // local mirror — unfetchable
+  const missing = () =>
+    runWithDb(heal, () => getMessagesMissingBody("a", "t").map((m) => m.id)).sort().join(",");
+  check("re-fetches only the broken/never-fetched rows", () => {
+    const got = missing();
+    if (got !== "m1,m4,m6,m7") throw new Error(`got ${got}`);
+  });
+  check("converges — a repaired row is not re-fetched again", () => {
+    // m1 turned out to really be plain text; m4 came back rich. Neither may recur.
+    runWithDb(heal, () => {
+      setMessageBody("m1", "x".repeat(5385), null, "s", null, false, null);
+      setMessageBody("m4", "hi", "<b>rich</b>", "s", null, false, null);
+    });
+    const got = missing();
+    if (got !== "m6,m7") throw new Error(`got ${got}`);
+  });
+} finally {
+  heal.close();
+}
 
 // ── Stable-id: server (node:crypto) and client (Web Crypto) MUST agree ─────────
 // The relay re-keys rows with src/lib/sync/stable-id.ts; the browser mints the same

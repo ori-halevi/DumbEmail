@@ -161,6 +161,27 @@ function recipientSetFromJson(toJson: unknown, ccJson: unknown): string {
   return recipientSet([...parse(toJson), ...parse(ccJson)]);
 }
 
+/**
+ * True if the message's MIME structure carries a text/html part — i.e. it is meant
+ * to render as a rich mail. Free at envelope sync (BODYSTRUCTURE is already in the
+ * fetch), and the reference the body fetch is checked against: a stored body with no
+ * html on a message that HAS an html part is a broken download, not a plain-text
+ * mail, so it can be re-fetched instead of being read as raw text forever.
+ */
+function structureHasHtml(node: unknown): boolean {
+  if (!node || typeof node !== "object") return false;
+  const n = node as { type?: string; disposition?: string; childNodes?: unknown[] };
+  // An html part offered as a downloadable .html FILE is an attachment, not the body.
+  if (
+    (n.type ?? "").toLowerCase() === "text/html" &&
+    (n.disposition ?? "").toLowerCase() !== "attachment"
+  ) {
+    return true;
+  }
+  if (Array.isArray(n.childNodes)) return n.childNodes.some(structureHasHtml);
+  return false;
+}
+
 function structureHasAttachments(node: unknown): boolean {
   if (!node || typeof node !== "object") return false;
   const n = node as { disposition?: string; childNodes?: unknown[] };
@@ -241,6 +262,10 @@ function ingestEnvelope(
   const references = refsFromHeaders(msg.headers as Buffer | undefined);
   const hdrs = parseHeaderBlock(msg.headers as Buffer | undefined);
   const listUnsubscribe = hdrs.get("list-unsubscribe") ?? null;
+  // RFC 8058: only when the sender ALSO sends this header may we unsubscribe by
+  // POSTing to the https target — it's their promise that one POST is enough and
+  // no human has to fill in a form. Without it, an https target stays a link.
+  const listUnsubscribePost = hdrs.get("list-unsubscribe-post") ?? null;
   const listId = hdrs.get("list-id") ?? null;
   const authResults = hdrs.get("authentication-results") ?? null;
   const dnTo = hdrs.get("disposition-notification-to") ?? null;
@@ -411,6 +436,7 @@ function ingestEnvelope(
     hasAttachments,
     attachmentsJson: null,
     listUnsubscribe,
+    listUnsubscribePost,
     listId,
     authResults,
     gmThrid,
@@ -418,6 +444,7 @@ function ingestEnvelope(
     dnTo,
     inInbox,
     rfc822Size: typeof msg.size === "number" ? msg.size : null,
+    hasHtmlPart: structureHasHtml(msg.bodyStructure),
   });
 
   // Tag both the conversation and the contact as person / channel / bot from
@@ -1681,7 +1708,12 @@ export async function openThread(
                 if (!m || !full.source) continue;
                 const parsed = await parseMail(full.source);
                 const text = parsed.text ?? (parsed.html ? htmlToText(parsed.html) : "");
-                const html = typeof parsed.html === "string" ? parsed.html : null;
+                // Blank html counts as NO html (a fetch that ended just inside the
+                // html part yields ""), so the row is stored as the plain-text mail
+                // it currently is — and stays eligible for the self-heal re-fetch
+                // rather than looking "rich but empty" to every reader downstream.
+                const html =
+                  typeof parsed.html === "string" && parsed.html.trim() ? parsed.html : null;
 
                 // Persist attachment parts: metadata on the message row (for
                 // display + cid lookup) and the blob in the attachments table.

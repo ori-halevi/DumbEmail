@@ -106,7 +106,19 @@ export const DEFAULT_PREFS: Prefs = {
   syncIntervalSec: 60,
   syncBurst: true,
   enterToSend: true,
-  loadRemoteImages: false,
+  // ON by default (2026-07-31, user's call): a designed email with its images
+  // held back is a broken-looking email, and the bubble now scales the real thing
+  // to fit — so the default should show mail as it was actually sent.
+  //
+  // WHAT IT COSTS, stated plainly: a remote image is fetched from the sender's
+  // server, so loading one tells them you opened the message, roughly when, and
+  // from which IP. Marketing mail relies on invisible 1×1 "tracking pixels" for
+  // exactly this. That is the SAME class of signal as an MDN read receipt (see
+  // `readReceipts`) — "the recipient read it" — just taken without asking. The
+  // honest long-term home for this decision is one clear place where the user
+  // governs every read-signal together; until that exists, this stays an
+  // independent toggle in Settings and the hint copy spells out the trade-off.
+  loadRemoteImages: true,
   signature: "",
   readReceipts: false,
   undoSend: true,

@@ -52,6 +52,10 @@ export const ADDITIVE_COLUMNS: AdditiveColumn[] = [
   { table: "accounts", column: "started_at", decl: "INTEGER" },
   // IMAP RFC822.SIZE captured at sync — lets openThread skip the per-open size FETCH.
   { table: "messages", column: "rfc822_size", decl: "INTEGER" },
+  // Does the message carry a text/html part? (BODYSTRUCTURE at sync, then the parse
+  // truth.) Lets a body stored WITHOUT its html re-fetch instead of staying stuck as
+  // raw text forever. NULL = unknown — see the note in schema.ts.
+  { table: "messages", column: "has_html_part", decl: "INTEGER" },
   // Gmail X-GM-THRID denormalized onto the thread — robust THRID re-file (a drifted
   // reply resolves by a single-table thread lookup, not a message-join that needs the
   // establishing message's stub hydrated). See upsertThread / getThreadByGmThrid.
@@ -70,4 +74,9 @@ export const ADDITIVE_COLUMNS: AdditiveColumn[] = [
   // per edit and clutter the mailbox with half-typed text, so casual in-progress typing
   // keeps its reply target here until the user deliberately saves it as a real draft.
   { table: "drafts", column: "reply_to_message_id", decl: "TEXT" },
+  // List-Unsubscribe-Post (RFC 8058) — the sender's opt-in to a silent one-click
+  // POST unsubscribe, so "leave channel" needn't open their web form.
+  { table: "messages", column: "list_unsubscribe_post", decl: "TEXT" },
+  // When we last sent an unsubscribe request for this sender (local memory only).
+  { table: "contact_state", column: "unsubscribed_at", decl: "INTEGER" },
 ];

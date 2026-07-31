@@ -2,11 +2,29 @@
 
 import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Mail, Loader2, ChevronDown, ChevronRight, KeyRound, BookOpen, Globe, Check } from "lucide-react";
+import {
+  Mail,
+  Loader2,
+  ChevronDown,
+  ChevronRight,
+  KeyRound,
+  BookOpen,
+  Globe,
+  Check,
+  Eye,
+  EyeOff,
+  ShieldCheck,
+  AlertTriangle,
+  HelpCircle,
+  Download,
+  X,
+} from "lucide-react";
 import { api, ApiError } from "@/lib/client/api";
 import { clearSnapshots } from "@/lib/client/snapshot";
+import { shouldOfferInstall, dismissInstallOffer } from "@/lib/client/pwa";
 import { AccountRow } from "@/components/AccountRow";
 import { ConnectGuide } from "@/components/ConnectGuide";
+import { InstallSheet } from "@/components/pwa/InstallSheet";
 import { usePrefs } from "@/components/prefs/PrefsProvider";
 import { Flag } from "@/components/ui/Flag";
 import { BottomSheet, SheetRow } from "@/components/ui/BottomSheet";
@@ -29,12 +47,45 @@ export function LoginForm() {
   const adding = useSearchParams().get("add") === "1";
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  // A 16-char app password is pasted, not typed from memory — being able to peek
+  // is how you catch a stray space or a half-paste before it fails the login.
+  const [showPassword, setShowPassword] = useState(false);
   const [advanced, setAdvanced] = useState(false);
   const [imapHost, setImapHost] = useState("");
   const [imapPort, setImapPort] = useState("993");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A credential failure (wrong / regular password) gets its own explanatory
+  // panel instead of the terse red error — the moment people finally read.
+  const [authFailed, setAuthFailed] = useState(false);
   const [showGuide, setShowGuide] = useState(false);
+  // The task-framed opener the guide leads with, set by whichever entry opened it
+  // (the password help-card vs. the after-failure panel). null = generic intro.
+  const [guideLead, setGuideLead] = useState<string | null>(null);
+
+  const openGuide = (lead: string | null) => {
+    setGuideLead(lead);
+    setShowGuide(true);
+  };
+
+  // Install-as-an-app offer. Eligibility (mobile browser, not already installed,
+  // not previously dismissed) is resolved on the client after mount to avoid an
+  // SSR mismatch. The offer surfaces twice: a slim banner on entry, and — more
+  // firmly — a sheet right after a successful login. Never while adding a second
+  // account (that user already lives in the app).
+  const [canOffer, setCanOffer] = useState(false);
+  const [bannerHidden, setBannerHidden] = useState(false);
+  const [installSheet, setInstallSheet] = useState<null | "banner" | "postlogin">(null);
+  useEffect(() => {
+    if (!adding) setCanOffer(shouldOfferInstall());
+  }, [adding]);
+
+  // After login, hand off to the app — unless we're pausing to offer the install
+  // (the caller has already verified eligibility).
+  const goToApp = () => {
+    if (adding) window.location.assign("/chats");
+    else router.replace("/chats");
+  };
 
   // Accounts already connected in this session. A user can land on /login while
   // still signed in elsewhere (an old bookmark, a stray nav, or "add account") —
@@ -77,6 +128,7 @@ export function LoginForm() {
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    setAuthFailed(false);
     const host = advanced && imapHost.trim() ? imapHost.trim() : undefined;
     // Only forward a port if it's a sane number; otherwise let the server pick
     // the provider default rather than passing NaN/garbage downstream.
@@ -95,16 +147,28 @@ export function LoginForm() {
       const raw = email.trim();
       const fullEmail = raw.includes("@") ? raw : `${raw}@gmail.com`;
       await api.login(fullEmail, password, host, port);
+      // Signed in. On a fresh mobile login, offer the app install now — the value
+      // ("keep it on your phone") is concrete, and on Android the session carries
+      // straight into the installed app. The sheet's actions hand off to goToApp.
+      if (canOffer) {
+        setLoading(false);
+        setInstallSheet("postlogin");
+        return;
+      }
       // When adding an account, hard-navigate so the app (and its prefs/theme)
       // re-boots for the newly-active account.
-      if (adding) window.location.assign("/chats");
-      else router.replace("/chats");
+      goToApp();
     } catch (err) {
       // On a rate-limit (too many attempts on this IP or this account), append the
       // concrete wait the server told us, so the user knows to pause instead of
       // hammering the form and extending the lockout.
       if (err instanceof ApiError && err.status === 429 && err.retryAfterSec) {
         setError(`${err.message} (~${err.retryAfterSec}s)`);
+      } else if (err instanceof ApiError && err.code === "AUTH_INVALID") {
+        // The credentials were rejected by the real mailbox — overwhelmingly this
+        // is someone who entered their everyday password. Swap the terse error for
+        // a panel that names that likely cause and offers the guide.
+        setAuthFailed(true);
       } else {
         setError(err instanceof Error ? err.message : t("login.failed"));
       }
@@ -155,6 +219,52 @@ export function LoginForm() {
                 <ChevronRight className="h-6 w-6" />
               </button>
             )}
+            {/* Install-as-app hint — a slim, ignorable banner (the strong offer is
+                the post-login sheet). Tapping it opens that same sheet; the ×
+                hides it for this session only. */}
+            {canOffer && !bannerHidden && accounts.length === 0 && (
+              <div
+                className="mb-4 flex items-center gap-2 rounded-xl p-2 pe-1"
+                style={{
+                  background: "color-mix(in srgb, var(--accent) 10%, transparent)",
+                  border: "1px solid color-mix(in srgb, var(--accent) 26%, transparent)",
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => setInstallSheet("banner")}
+                  className="flex min-w-0 flex-1 items-center gap-2.5 text-start"
+                >
+                  <span
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-white"
+                    style={{ background: "var(--accent)" }}
+                  >
+                    <Download className="h-5 w-5" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[0.8125rem] font-bold leading-tight">
+                      {t("install.bannerTitle")}
+                    </span>
+                    <span className="block truncate text-[0.6875rem]" style={{ color: "var(--muted)" }}>
+                      {t("install.bannerSub")}
+                    </span>
+                  </span>
+                  <span className="shrink-0 text-[0.8125rem] font-bold" style={{ color: "var(--accent)" }}>
+                    {t("install.bannerCta")}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBannerHidden(true)}
+                  aria-label={t("install.bannerDismiss")}
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors active:bg-black/10"
+                  style={{ color: "var(--muted)" }}
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            )}
+
             <div className="mb-6 flex flex-col items-center text-center">
               <img
                 src="/icon.svg?v=2"
@@ -189,14 +299,50 @@ export function LoginForm() {
               )}
               <Field
                 icon={<KeyRound className="h-5 w-5" />}
-                type="password"
+                type={showPassword ? "text" : "password"}
                 placeholder={t("login.password")}
                 value={password}
-                onChange={setPassword}
+                onChange={(v) => {
+                  setPassword(v);
+                  // Editing the password dismisses the "wrong password" panel —
+                  // they're acting on the advice, don't keep scolding them.
+                  if (authFailed) setAuthFailed(false);
+                }}
                 autoComplete="current-password"
                 required
                 dir="ltr"
+                trailing={
+                  password ? (
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      aria-label={showPassword ? t("login.hidePassword") : t("login.showPassword")}
+                      className="flex h-8 w-8 items-center justify-center rounded-full transition-transform active:scale-90"
+                      style={{ color: "var(--muted)" }}
+                    >
+                      {showPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
+                    </button>
+                  ) : undefined
+                }
               />
+              {/* The load-bearing element of this whole screen. People conflate the
+                  app password with their everyday one and type the wrong thing; a
+                  passive gray hint here got skipped (their own report). So it's an
+                  active, tinted card that leads with the NEGATION and offers the
+                  guide. Amber = "careful", but the CTA is the accent so it still
+                  reads as help. It's colour-prominent yet hierarchy-secondary to
+                  Sign in, so the expert who already has a password just pastes and
+                  ignores it. Hidden once a login actually fails — the failure panel
+                  below says the same thing, more pointedly, and two amber cards with
+                  the same CTA is just noise. */}
+              {!authFailed && (
+                <PwHelpCard
+                  title={t("login.pwCardTitle")}
+                  body={t("login.pwCardBody")}
+                  cta={t("login.getPasswordCta")}
+                  onOpen={() => openGuide(t("guide.leadField"))}
+                />
+              )}
 
               <button
                 type="button"
@@ -227,10 +373,19 @@ export function LoginForm() {
                 </div>
               )}
 
-              {error && (
-                <div className="rounded-lg px-3 py-2 text-sm" style={{ background: "#fee2e2", color: "#b91c1c" }}>
-                  {error}
-                </div>
+              {authFailed ? (
+                <AuthFailPanel
+                  title={t("login.failTitle")}
+                  body={t("login.failBody")}
+                  cta={t("login.getPasswordCta")}
+                  onOpen={() => openGuide(t("guide.leadFail"))}
+                />
+              ) : (
+                error && (
+                  <div className="rounded-lg px-3 py-2 text-sm" style={{ background: "#fee2e2", color: "#b91c1c" }}>
+                    {error}
+                  </div>
+                )
               )}
 
               <button
@@ -246,23 +401,19 @@ export function LoginForm() {
               </button>
             </form>
 
-            <button
-              type="button"
-              onClick={() => setShowGuide(true)}
-              className="mt-3 flex min-h-11 w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-center text-sm font-semibold leading-snug transition-transform active:scale-[0.98] active:opacity-80"
-              style={{
-                background: "color-mix(in srgb, var(--accent) 9%, transparent)",
-                border: "1px solid color-mix(in srgb, var(--accent) 28%, transparent)",
-                color: "var(--accent)",
-              }}
-            >
-              <BookOpen className="h-5 w-5 shrink-0" />
-              {t("guide.open")}
-            </button>
+            {/* The guide used to have a second, generic entry button here. It's
+                gone: the password help-card above is the single, contextual door
+                to the same guide — two doors to one place only split attention. */}
 
-            <p className="mt-3 text-center text-xs leading-relaxed" style={{ color: "var(--muted)" }}>
-              {t("login.gmailHelp")}
-            </p>
+            {/* Security reassurance, not fine print — a shield makes it read as
+                "you're safe", which is the actual worry at a password box. */}
+            <div
+              className="mt-4 flex items-start justify-center gap-1.5 text-center text-xs leading-relaxed"
+              style={{ color: "var(--muted)" }}
+            >
+              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
+              <span>{t("login.gmailHelp")}</span>
+            </div>
 
             {/* Accounts already signed in this session — an escape hatch back into
                 the app for someone who hit /login by mistake. */}
@@ -324,19 +475,145 @@ export function LoginForm() {
         </BottomSheet>
       )}
 
-      {showGuide && <ConnectGuide onClose={() => setShowGuide(false)} />}
+      {showGuide && (
+        <ConnectGuide
+          lead={guideLead ?? undefined}
+          onClose={() => {
+            setShowGuide(false);
+            setGuideLead(null);
+          }}
+        />
+      )}
+
+      {installSheet && (
+        <InstallSheet
+          // A soft close: from the banner it just dismisses; after login it hands
+          // off to the app (they're already signed in).
+          onClose={() => {
+            const post = installSheet === "postlogin";
+            setInstallSheet(null);
+            if (post) goToApp();
+          }}
+          // "Continue in the browser" — remember it so neither entry nags again,
+          // then (after login) proceed into the app.
+          onDismiss={() => {
+            const post = installSheet === "postlogin";
+            dismissInstallOffer();
+            setCanOffer(false);
+            setInstallSheet(null);
+            if (post) goToApp();
+          }}
+        />
+      )}
     </div>
   );
 }
 
+// The password help-card — the screen's primary teaching moment. Amber caution
+// (leads with what the password ISN'T), accent CTA (offers the fix).
+function PwHelpCard({
+  title,
+  body,
+  cta,
+  onOpen,
+}: {
+  title: string;
+  body: string;
+  cta: string;
+  onOpen: () => void;
+}) {
+  return (
+    <div
+      className="-mt-1 rounded-xl p-3"
+      style={{
+        background: `color-mix(in srgb, ${WARN} 12%, var(--chat-panel))`,
+        border: `1px solid color-mix(in srgb, ${WARN} 42%, transparent)`,
+      }}
+    >
+      <div className="flex items-start gap-2">
+        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" style={{ color: WARN }} />
+        <div className="min-w-0">
+          <div className="text-[0.8125rem] font-bold" style={{ color: "var(--fg)" }}>
+            {title}
+          </div>
+          <div className="mt-0.5 text-[0.75rem] leading-relaxed" style={{ color: "var(--muted)" }}>
+            {body}
+          </div>
+        </div>
+      </div>
+      <button
+        type="button"
+        onClick={onOpen}
+        className="mt-2.5 flex min-h-10 w-full items-center justify-center gap-2 rounded-lg px-3 py-2 text-[0.8125rem] font-bold text-white transition-transform active:scale-[0.98]"
+        style={{ background: "var(--accent)" }}
+      >
+        <BookOpen className="h-4 w-4 shrink-0" />
+        {cta}
+      </button>
+    </div>
+  );
+}
+
+// Shown after a login is rejected by the mailbox. Same offer as the help-card,
+// but framed as an answer to what just went wrong ("did you enter the regular
+// password?") — the moment people actually read.
+function AuthFailPanel({
+  title,
+  body,
+  cta,
+  onOpen,
+}: {
+  title: string;
+  body: string;
+  cta: string;
+  onOpen: () => void;
+}) {
+  return (
+    <div
+      className="rounded-xl p-3"
+      style={{
+        background: `color-mix(in srgb, ${WARN} 14%, var(--chat-panel))`,
+        border: `1px solid color-mix(in srgb, ${WARN} 50%, transparent)`,
+      }}
+    >
+      <div className="flex items-start gap-2">
+        <HelpCircle className="mt-0.5 h-5 w-5 shrink-0" style={{ color: WARN }} />
+        <div className="min-w-0">
+          <div className="text-sm font-bold" style={{ color: "var(--fg)" }}>
+            {title}
+          </div>
+          <div className="mt-0.5 text-[0.8125rem] leading-relaxed" style={{ color: "var(--muted)" }}>
+            {body}
+          </div>
+        </div>
+      </div>
+      <button
+        type="button"
+        onClick={onOpen}
+        className="mt-2.5 flex min-h-11 w-full items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-sm font-bold text-white transition-transform active:scale-[0.98]"
+        style={{ background: "var(--accent)" }}
+      >
+        <BookOpen className="h-4 w-4 shrink-0" />
+        {cta}
+      </button>
+    </div>
+  );
+}
+
+// Amber that mixes into whatever theme is active (matches the guide's Callout),
+// rather than a fixed light swatch that glares out of the dark themes.
+const WARN = "#f59e0b";
+
 function Field({
   icon,
+  trailing,
   value,
   onChange,
   className,
   ...rest
 }: {
   icon?: React.ReactNode;
+  trailing?: React.ReactNode;
   value: string;
   onChange: (v: string) => void;
   className?: string;
@@ -353,6 +630,7 @@ function Field({
         onChange={(e) => onChange(e.target.value)}
         className="h-11 w-full min-w-0 bg-transparent text-sm outline-none"
       />
+      {trailing && <span className="shrink-0">{trailing}</span>}
     </div>
   );
 }

@@ -41,15 +41,32 @@ export function extractOtp(text: string | null): string | null {
 export interface UnsubscribeTargets {
   mailto: { to: string; subject: string; body: string } | null;
   http: string | null;
+  /** The https target when RFC 8058 licenses a silent POST to it (see below). */
+  oneClick: string | null;
 }
+
+/** RFC 8058 defines exactly one legal List-Unsubscribe-Post value. */
+const ONE_CLICK_POST = /list-unsubscribe\s*=\s*one-click/i;
+/** …and the body that POST must carry, verbatim. */
+export const ONE_CLICK_BODY = "List-Unsubscribe=One-Click";
 
 /**
  * Parse a List-Unsubscribe header (`<mailto:...>, <https://...>`) into the ways
  * we can act on it: a mailto (we send the unsubscribe mail) and/or an https URL
  * (we open it). Returns nulls when nothing usable is present.
+ *
+ * `post` is the message's List-Unsubscribe-Post header. Only when it carries the
+ * RFC 8058 token does the https target become `oneClick` — a URL we may POST to
+ * on the user's behalf, with no page to visit and no form to fill in. The
+ * distinction matters: POSTing to a plain link would be us guessing that the
+ * sender treats it as a complete unsubscribe, and a GET-only link may instead be
+ * a preferences page, a confirmation step, or a tracker.
  */
-export function parseListUnsubscribe(raw: string | null): UnsubscribeTargets {
-  const out: UnsubscribeTargets = { mailto: null, http: null };
+export function parseListUnsubscribe(
+  raw: string | null,
+  post?: string | null,
+): UnsubscribeTargets {
+  const out: UnsubscribeTargets = { mailto: null, http: null, oneClick: null };
   if (!raw) return out;
   for (const match of raw.matchAll(/<([^>]+)>/g)) {
     const uri = match[1].trim();
@@ -65,6 +82,11 @@ export function parseListUnsubscribe(raw: string | null): UnsubscribeTargets {
     } else if (/^https?:/i.test(uri) && !out.http) {
       out.http = uri;
     }
+  }
+  // Never POST to a bare http:// endpoint: a one-click unsubscribe carries the
+  // user's identity to a third party, so it must at least be encrypted.
+  if (out.http && /^https:/i.test(out.http) && post && ONE_CLICK_POST.test(post)) {
+    out.oneClick = out.http;
   }
   return out;
 }

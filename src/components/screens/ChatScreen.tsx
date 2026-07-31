@@ -65,6 +65,8 @@ import {
   MailOpen,
   Archive,
   ArchiveRestore,
+  LogOut,
+  Megaphone,
 } from "lucide-react";
 import { api } from "@/lib/client/api";
 import { fetchAttachmentBlob } from "@/lib/client/attachments";
@@ -262,6 +264,13 @@ export function ChatScreen({
   // recipients — the static "add at least one" hint is easy to miss mid-type.
   const [recipientFlash, setRecipientFlash] = useState(0);
   const [composerEmpty, setComposerEmpty] = useState(true);
+  // A channel (newsletter / mailing list) gets a "leave / mute" footer where a
+  // person gets a composer — the way a chat app treats a broadcast you subscribed
+  // to. `channelWriting` is the escape hatch: the user asked to write anyway, so
+  // the composer comes back for this visit (many lists DO accept replies).
+  const [channelWriting, setChannelWriting] = useState(false);
+  const [leaveConfirm, setLeaveConfirm] = useState(false);
+  const [leaving, setLeaving] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [files, setFiles] = useState<File[]>([]);
   // Desktop: drag files anywhere onto the conversation to attach them. Touch never
@@ -733,6 +742,10 @@ export function ChatScreen({
     // New thread: drop the previous chat's unread boundary so its divider can't
     // leak onto this one before we recompute below.
     setFirstUnreadId(null);
+    // "Write anyway" is a decision about THIS channel; a different chat starts
+    // from its own footer again.
+    setChannelWriting(false);
+    setLeaveConfirm(false);
     // Draft chat ("create & enter"): no real thread exists yet, so there's nothing
     // to fetch. Build a synthetic empty header from the staged forward (peeked, not
     // consumed — the chip-pickup effect consumes it) and stop. send() creates the
@@ -758,6 +771,7 @@ export function ChatScreen({
         archived: false,
         snoozedUntil: null,
         canUnsubscribe: false,
+        unsubscribedAt: null,
         hasDirect: false,
         inInbox: true,
       });
@@ -871,8 +885,19 @@ export function ChatScreen({
         // banner already says so) or when there's already a cached thread on screen —
         // only surface a real failure that left us with nothing to show.
         const offline = typeof navigator !== "undefined" && !navigator.onLine;
-        if (alive && !shown && !offline) {
+        if (!alive || offline) {
+          // nothing to say: we're gone, or the offline banner already owns it
+        } else if (!shown) {
           setError(e instanceof Error ? e.message : t("chat.loadFailed"));
+        } else {
+          // Something IS painted — but it's the SNAPSHOT / local plain-text paint
+          // (bodyHtml deliberately null there), not the real serialized bodies. A
+          // silent swallow here leaves a rich HTML mail sitting on screen as a wall
+          // of plain text, indistinguishable from a message that really is plain
+          // text — with no error and no way back. Reuse the bodies strip so the
+          // failure is visible AND retryable, exactly like a server-side
+          // bodiesError (which this — a relay timeout / 502 — is the client twin of).
+          setBodiesError(true);
         }
       } finally {
         if (alive) {
@@ -2149,6 +2174,52 @@ export function ChatScreen({
     });
   }
 
+  // ── Channel footer ─────────────────────────────────────────────────────────
+  // A channel is a subscription, so the footer offers what you'd expect of one:
+  // silence it, or leave. "Leave" is the real List-Unsubscribe — see
+  // unsubscribeLocalFirst for the one-click → mailto → link ladder.
+  const isChannel =
+    !isDraft && !isGroup && contact?.senderType === "channel" && contact.canUnsubscribe;
+
+  function toggleChannelMute() {
+    if (!contact) return;
+    const prev = contact;
+    const next = { ...contact, muted: !contact.muted };
+    setContact(next);
+    api.contactState(contact.id, { muted: next.muted }).catch(() => {
+      setContact(prev);
+      setError(t("chat.saveFailed"));
+    });
+  }
+
+  async function leaveChannel() {
+    if (!contact) return;
+    setLeaving(true);
+    setError(null);
+    try {
+      const res = await api.unsubscribe(contact.id);
+      if (res.method === "http" && res.url) {
+        // Only a link: the sender wants a human on their page, so say so plainly
+        // rather than pretending the request is done.
+        window.open(res.url, "_blank", "noopener");
+        setLeaveConfirm(false);
+        // Info, not an error — nothing went wrong, the sender simply insists on
+        // a page. (The red in-chat bar would read as a failure.)
+        pushToast({ kind: "info", message: t("chat.channel.opened") });
+        return;
+      }
+      // Sent for real (POST or mail). Record it locally so the footer can say
+      // WHEN we asked — never that the sender has actually stopped.
+      setContact({ ...contact, unsubscribedAt: Date.now() });
+      setLeaveConfirm(false);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : t("chat.channel.failed"));
+      setLeaveConfirm(false);
+    } finally {
+      setLeaving(false);
+    }
+  }
+
   return (
     <div
       ref={screenRef}
@@ -2991,6 +3062,21 @@ export function ChatScreen({
         </div>
       )}
 
+      {/* A channel gets its subscription controls where a person gets a composer.
+          This is the whole point: the moment you're tired of a newsletter is the
+          moment you're looking at it, so leaving lives right there — no settings
+          screen, no list to go find the sender in. */}
+      {isChannel && !channelWriting ? (
+        <ChannelFooter
+          muted={contact?.muted ?? false}
+          unsubscribedAt={contact?.unsubscribedAt ?? null}
+          busy={leaving}
+          onMute={toggleChannelMute}
+          onLeave={() => setLeaveConfirm(true)}
+          onWrite={() => setChannelWriting(true)}
+        />
+      ) : (
+        <>
       {/* Recipient editor — whisper to a subset / loop someone in / drop someone.
           A compact "loop in" affordance for an unedited 1:1, the full bar else.
           Kept above the reply/undo bars so "to"/attach is always the topmost panel. */}
@@ -3678,7 +3764,103 @@ export function ChatScreen({
           </button>
         </div>
       </div>
+        </>
+      )}
       </div>
+
+      {/* Leaving a list is a real, outward request that's awkward to undo (you'd
+          have to re-subscribe on the sender's site), so it asks first. */}
+      {leaveConfirm && (
+        <ConfirmDialog
+          title={t("chat.channel.confirmTitle")}
+          body={t("chat.channel.confirmBody", {
+            name: contact ? contact.customName || contact.name : "",
+          })}
+          confirmLabel={t("chat.channel.leave")}
+          confirmIcon={<LogOut className="h-4 w-4" />}
+          busy={leaving}
+          onConfirm={() => void leaveChannel()}
+          onCancel={() => setLeaveConfirm(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+/**
+ * The footer a channel gets instead of a composer — Telegram's "leave channel"
+ * bar, over IMAP. Three states, and the copy is careful about which is which:
+ *   · not asked yet     → mute / leave
+ *   · request sent      → WHEN we asked, plus the honest caveat that the sender
+ *                         is the one who has to act, and it takes days
+ * "Write anyway" is always there: plenty of lists do read replies, and we never
+ * decide for the user that a conversation is impossible.
+ */
+function ChannelFooter({
+  muted,
+  unsubscribedAt,
+  busy,
+  onMute,
+  onLeave,
+  onWrite,
+}: {
+  muted: boolean;
+  unsubscribedAt: number | null;
+  busy: boolean;
+  onMute: () => void;
+  onLeave: () => void;
+  onWrite: () => void;
+}) {
+  const t = useT();
+  return (
+    <div
+      className="flex flex-col items-stretch gap-1.5 px-3 pb-3 pt-2"
+      style={{
+        background: "var(--chat-panel)",
+        borderTop: "1px solid var(--border)",
+      }}
+    >
+      {unsubscribedAt ? (
+        <div className="flex flex-col items-center gap-0.5 py-1 text-center">
+          <span className="text-sm font-medium" dir="auto">
+            {t("chat.channel.requested", { date: formatListStamp(unsubscribedAt) })}
+          </span>
+          <span className="text-[0.6875rem]" style={{ color: "var(--muted)" }} dir="auto">
+            {t("chat.channel.requestedNote")}
+          </span>
+        </div>
+      ) : (
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onMute}
+            className="flex flex-1 items-center justify-center gap-1.5 rounded-xl py-2.5 text-sm font-medium"
+            style={{ background: "var(--chat-header)", color: "var(--fg)" }}
+          >
+            {muted ? <Bell className="h-4 w-4" /> : <BellOff className="h-4 w-4" />}
+            {muted ? t("chat.channel.unmute") : t("chat.channel.mute")}
+          </button>
+          <button
+            type="button"
+            onClick={onLeave}
+            disabled={busy}
+            className="flex flex-1 items-center justify-center gap-1.5 rounded-xl py-2.5 text-sm font-semibold disabled:opacity-60"
+            style={{ background: "var(--chat-header)", color: "#dc2626" }}
+          >
+            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <LogOut className="h-4 w-4" />}
+            {t("chat.channel.leave")}
+          </button>
+        </div>
+      )}
+      <button
+        type="button"
+        onClick={onWrite}
+        className="flex items-center justify-center gap-1.5 py-0.5 text-[0.75rem]"
+        style={{ color: "var(--muted)" }}
+      >
+        <Megaphone className="h-3.5 w-3.5" />
+        {t("chat.channel.writeAnyway")}
+      </button>
     </div>
   );
 }

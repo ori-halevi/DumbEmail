@@ -36,7 +36,7 @@ const GOOGLE_LABELS = {
   recoveryEmail: { he: "אימייל לשחזור", en: "Recovery email" },
 } as const satisfies Record<string, GoogleLabel>;
 
-export function ConnectGuide({ onClose }: { onClose: () => void }) {
+export function ConnectGuide({ onClose, lead }: { onClose: () => void; lead?: string }) {
   const t = useT();
   // The live origin, so the shareable address always matches the real domain
   // even if it changes in the future.
@@ -45,6 +45,20 @@ export function ConnectGuide({ onClose }: { onClose: () => void }) {
   return (
     <BottomSheet onClose={onClose} title={t("guide.title")}>
       <div className="px-4 pb-4 pt-1 text-[0.875rem] leading-relaxed">
+        {/* A task-framed opener, set by whoever opened the guide (the password
+            help-card, or the after-failure panel) — so the reader lands on
+            "here's how to get the thing you're stuck on", not a cold definition. */}
+        {lead && (
+          <div
+            className="mb-3 rounded-xl p-3 font-medium"
+            style={{
+              background: "color-mix(in srgb, var(--accent) 12%, var(--chat-panel))",
+              border: "1px solid color-mix(in srgb, var(--accent) 40%, transparent)",
+            }}
+          >
+            <Rich text={lead} />
+          </div>
+        )}
         <p style={{ color: "var(--muted)" }}>
           <Rich text={t("guide.intro")} />
         </p>

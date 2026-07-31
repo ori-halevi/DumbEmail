@@ -298,6 +298,15 @@ export interface SanitizeOptions {
   resolveCid?: (cid: string) => string | null;
   // Hold back remote (third-party) images so tracking pixels don't auto-load;
   // the client can reveal them on demand. cid:/data: images are never remote.
+  //
+  // This stays ON for every serialize, and that is deliberate even though the
+  // `loadRemoteImages` PREFERENCE now defaults to on (2026-07-31). The server
+  // never decides to fetch from a sender on the user's behalf: it ships the URL
+  // held back in `data-blocked-src`, and the BROWSER swaps it into `src` when the
+  // reader's own preference says so (HtmlBody). So the request — and the "I read
+  // it, at this time, from this IP" signal it hands the sender, the same class of
+  // signal as an MDN read receipt — only ever leaves the user's own device, on
+  // their own setting, and stays reversible per message.
   blockRemoteImages?: boolean;
   // Keep the broader presentational-CSS allowlist (FIDELITY_PROPS) for an
   // isolated/sandboxed "show original" render. Off → colours only.

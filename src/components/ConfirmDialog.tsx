@@ -12,6 +12,7 @@ export function ConfirmDialog({
   title,
   body,
   confirmLabel,
+  confirmIcon,
   busy = false,
   onConfirm,
   onCancel,
@@ -19,6 +20,10 @@ export function ConfirmDialog({
   title: string;
   body: string;
   confirmLabel: string;
+  /** Glyph on the confirm button. Defaults to the trash can — override it when
+   *  the action is serious but isn't a deletion (e.g. leaving a channel), so the
+   *  button doesn't promise something is being erased. */
+  confirmIcon?: React.ReactNode;
   busy?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
@@ -69,7 +74,11 @@ export function ConfirmDialog({
             className="flex items-center gap-1.5 rounded-full px-4 py-1.5 text-sm font-semibold text-white disabled:opacity-60"
             style={{ background: "#dc2626" }}
           >
-            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+            {busy ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              (confirmIcon ?? <Trash2 className="h-4 w-4" />)
+            )}
             {confirmLabel}
           </button>
         </div>

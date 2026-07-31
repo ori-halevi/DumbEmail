@@ -81,19 +81,36 @@ export function useToasts(): Toast[] {
 // + retry). Depth-counted so nesting is safe; the toast layer reads it synchronously
 // inside the failed call, before the finally runs.
 let suppressDepth = 0;
+// Ops that opt OUT of silencing the non-error notices (the "still working, just
+// slow" note) while still suppressing error toasts — see the `notices` option.
+// Like suppressDepth this is global, so a background op running CONCURRENTLY with a
+// foreground one can slip its slow note through. Harmless (the note is true either
+// way) and not worth per-call plumbing.
+let noticeDepth = 0;
 
-export function suppressErrorToasts<T>(fn: () => Promise<T>): Promise<T> {
+export function suppressErrorToasts<T>(
+  fn: () => Promise<T>,
+  // Keep the non-error NOTICES (relay.ts's slow-call note) even inside the
+  // suppression. For a FOREGROUND op the user is watching a spinner for — opening
+  // a chat — silencing that note is what turns a slow relay call into an apparent
+  // freeze: the screen sits on "טוען הודעות" with nothing to say it's still alive.
+  // Errors stay suppressed (the caller shows them inline).
+  opts: { notices?: boolean } = {},
+): Promise<T> {
   suppressDepth++;
+  if (opts.notices) noticeDepth++;
   return fn().finally(() => {
     suppressDepth--;
+    if (opts.notices) noticeDepth--;
   });
 }
 
-/** Whether toasts are currently suppressed (inside a suppressErrorToasts scope).
- *  Lets non-error feedback — e.g. relay.ts's "this is taking a while" slow note —
- *  stay silent for background ops the caller already handles itself. */
+/** Whether the non-error NOTICES are currently silenced (inside a
+ *  suppressErrorToasts scope that didn't opt into `notices`). Lets feedback like
+ *  relay.ts's "this is taking a while" note stay silent for background ops the
+ *  caller already handles itself, while foreground ops keep it. */
 export function toastsSuppressed(): boolean {
-  return suppressDepth > 0;
+  return suppressDepth > 0 && noticeDepth === 0;
 }
 
 /** A green confirmation toast for a completed action ("נמחק", "נשמר"…). Short-lived. */

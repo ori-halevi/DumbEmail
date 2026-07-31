@@ -136,6 +136,10 @@ export interface ContactDTO {
   // server path never sets it. null/undefined → no draft.
   draftPreview?: string | null;
   canUnsubscribe: boolean;
+  // When we last sent this sender an unsubscribe request, or null. Local memory:
+  // it means "we asked on this date", never "you are unsubscribed" — no sender
+  // reports back, and compliance can take days.
+  unsubscribedAt: number | null;
   hasDirect: boolean; // has a 1:1 (non-group) thread — drives people/groups split
   inInbox: boolean; // 1:1 conversation is in the Inbox (active) vs archived
 }

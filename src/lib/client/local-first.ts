@@ -95,6 +95,7 @@ function toContactDTO(c: ContactListRowLocal): ContactDTO {
     snoozedUntil: (c.snoozed_until as number | null) ?? null,
     draftPreview: draftPreviewText(c.draft_html),
     canUnsubscribe: (c.has_unsubscribe as number) === 1,
+    unsubscribedAt: (c.unsubscribed_at as number | null) ?? null,
     hasDirect: (c.has_direct as number) !== 0,
     inInbox: (c.in_inbox as number) !== 0,
   };
@@ -750,31 +751,67 @@ export async function contactsLocalFirst(q?: string): Promise<ContactDTO[] | nul
   return rows.map(toContactDTO);
 }
 
-/** One-tap unsubscribe: read the sender's latest List-Unsubscribe from OPFS; an
- *  http target is opened by the client, a mailto is sent via the relay (SMTP). */
+/**
+ * Leave a channel: act on the sender's latest List-Unsubscribe, read from OPFS.
+ *
+ * Three ways out, best first:
+ *   • "one-click" — RFC 8058. The relay POSTs; nothing opens, nothing to fill in.
+ *   • "mailto"    — the relay sends a real unsubscribe mail from the user's address.
+ *   • "http"      — we have only a link, so the CLIENT opens it and the user
+ *                   finishes on the sender's page. Honest last resort.
+ *
+ * The one-click and mailto paths both go through the relay in one request, which
+ * falls back internally: a sender that advertises one-click and then rejects it
+ * still gets the mailto. Only when the relay can't do either do we hand over the
+ * link — never silently, and never reported as if we'd unsubscribed.
+ *
+ * On success the moment is remembered locally (contact_state.unsubscribed_at) so
+ * the channel bar can say "request sent on X". It is NOT a claim that the sender
+ * complied — nothing in email tells us that.
+ */
 export async function unsubscribeLocalFirst(
   contactId: string,
-): Promise<{ ok: true; method: "mailto" | "http"; url?: string } | null> {
+): Promise<{ ok: true; method: "one-click" | "mailto" | "http"; url?: string } | null> {
   const accountId = await currentAccountId();
   if (!accountId) return null;
-  const rows = await clientAll<{ list_unsubscribe: string | null }>(
-    `SELECT list_unsubscribe FROM messages
+  const rows = await clientAll<{
+    list_unsubscribe: string | null;
+    list_unsubscribe_post: string | null;
+  }>(
+    `SELECT list_unsubscribe, list_unsubscribe_post FROM messages
       WHERE account_id = ? AND contact_id = ? AND list_unsubscribe IS NOT NULL
       ORDER BY COALESCE(internal_date, date) DESC LIMIT 1`,
     [accountId, contactId],
   );
-  const targets = parseListUnsubscribe(rows[0]?.list_unsubscribe ?? null);
-  if (targets.mailto) {
-    const resp = await relayPost("/api/sync/relay-action", {
-      kind: "unsubscribe",
-      mailto: targets.mailto,
-    });
-    if (resp?.ok) return { ok: true, method: "mailto" };
+  const targets = parseListUnsubscribe(
+    rows[0]?.list_unsubscribe ?? null,
+    rows[0]?.list_unsubscribe_post ?? null,
+  );
+  if (targets.oneClick || targets.mailto) {
+    const resp = await relayPost<{ ok: true; method: "one-click" | "mailto" }>(
+      "/api/sync/relay-action",
+      {
+        kind: "unsubscribe",
+        ...(targets.oneClick ? { oneClick: targets.oneClick } : {}),
+        ...(targets.mailto ? { mailto: targets.mailto } : {}),
+      },
+    );
+    if (resp?.ok) {
+      await markUnsubscribeRequested(accountId, contactId);
+      return { ok: true, method: resp.method === "one-click" ? "one-click" : "mailto" };
+    }
     if (targets.http) return { ok: true, method: "http", url: targets.http };
     return null;
   }
   if (targets.http) return { ok: true, method: "http", url: targets.http };
   return null;
+}
+
+/** Remember that we sent an unsubscribe request for this sender (local only). */
+async function markUnsubscribeRequested(accountId: string, contactId: string): Promise<void> {
+  await clientUpsert("contact_state", [
+    { account_id: accountId, contact_id: contactId, unsubscribed_at: Date.now() },
+  ]);
 }
 
 /** RSVP to a meeting invite: the SMTP reply runs on the relay; the response is

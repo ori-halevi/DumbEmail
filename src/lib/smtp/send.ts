@@ -287,6 +287,7 @@ function synthSentRow(m: SentInsert): MessageRow {
     bcc_json: m.bccJson,
     send_state: "sent",
     list_unsubscribe: null,
+    list_unsubscribe_post: null,
     list_id: null,
     auth_results: null,
     gm_thrid: null,
@@ -302,6 +303,9 @@ function synthSentRow(m: SentInsert): MessageRow {
     in_inbox: 1,
     // No server RFC822.SIZE for a local mirror; the real Sent copy fills it on sync.
     rfc822_size: null,
+    // We composed this message, so we know exactly whether it carries html — no
+    // re-fetch is ever needed to find out.
+    has_html_part: m.bodyHtml && m.bodyHtml.trim() ? 1 : 0,
   };
 }
 

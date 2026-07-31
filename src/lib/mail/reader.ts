@@ -26,8 +26,20 @@ export function toReaderHtml(html: string): string {
   );
   // Tidy: collapse nbsp spacers and long <br> runs, then trim leading/trailing
   // breaks/space/nbsp left behind by the empty layout cells we just unwrapped.
+  //
+  // EVERY repeated group below must start with a LITERAL character, never with
+  // `\s*`. A group like `(?:\s*<br>\s*){3,}` lets the trailing `\s*` of one
+  // iteration and the leading `\s*` of the next split the same whitespace run in
+  // exponentially many ways — catastrophic backtracking. On a real marketing mail
+  // (a Zoom newsletter: 29 KB of table layout, unwrapped here into long runs of
+  // <br> and spacer whitespace) that took 68 SECONDS on a desktop, and minutes on
+  // a phone: the chat froze solid the moment such a message rendered. Anchoring
+  // each iteration on `<` / `&` makes the split unique, so these run linearly.
   h = h.replace(/(?:&nbsp;\s*){2,}/gi, " ");
-  h = h.replace(/(?:\s*<br\s*\/?>\s*){3,}/gi, "<br><br>");
+  h = h.replace(/\s*(?:<br\s*\/?>\s*){3,}/gi, "<br><br>");
+  // (These two stay `\s` — ONE character per iteration. `\s+` inside the repeat
+  // would re-introduce exactly the ambiguity described above; with a single-char
+  // `\s` no position can be reached two ways, since `\s` matches neither `<` nor `&`.)
   h = h.replace(/^(?:\s|<br\s*\/?>|&nbsp;)+/i, "").replace(/(?:\s|<br\s*\/?>|&nbsp;)+$/i, "");
   return h.trim();
 }

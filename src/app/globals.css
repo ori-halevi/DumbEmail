@@ -435,11 +435,22 @@ body.dragging-x * {
   overflow-wrap: anywhere;
   line-height: 1.5;
 }
-/* Collapse the email's own outer margins so a bubble doesn't get padded twice. */
-.email-html > :first-child {
+/* The fit wrapper (see HtmlBody): a plain block that carries the `zoom` used to
+   shrink a fixed-width designed email down to the bubble's width. Because zoom
+   scales the layout, this block's own width in its scaled space works out to the
+   email's NATURAL width — so the mail is laid out exactly as its designer wrote
+   it and only then displayed smaller. Nothing here rewrites the email itself. */
+.email-fit {
+  display: block;
+}
+/* Collapse the email's own outer margins so a bubble doesn't get padded twice.
+   Reaches through .email-fit, which now sits between the canvas and the mail. */
+.email-html > :first-child,
+.email-fit > :first-child {
   margin-top: 0;
 }
-.email-html > :last-child {
+.email-html > :last-child,
+.email-fit > :last-child {
   margin-bottom: 0;
 }
 .email-html p,
@@ -490,7 +501,11 @@ body.dragging-x * {
   background: #ffffff;
   color: #1a1a1a;
   border-radius: 6px;
-  overflow-x: auto; /* contain wide multi-column tables, don't stretch the bubble */
+  /* A SAFETY VALVE, not the normal path. HtmlBody now scales a wide email down
+     until it fits this canvas, so there is normally nothing to scroll. This only
+     catches the case where fitting couldn't run (no `zoom` support) — there,
+     side-scrolling the mail beats clipping it away where it can't be reached. */
+  overflow-x: auto;
 }
 .email-html.email-paper a {
   color: #1a56db; /* fixed high-contrast link blue on the white paper — but the

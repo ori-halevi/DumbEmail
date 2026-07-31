@@ -141,6 +141,7 @@ export function contactDTO(
         | "snoozed_until"
         | "custom_name"
         | "has_unsubscribe"
+        | "unsubscribed_at"
         | "has_direct"
         | "in_inbox"
         | "thread_count"
@@ -165,6 +166,7 @@ export function contactDTO(
     archived: c.archived === 1,
     snoozedUntil: c.snoozed_until ?? null,
     canUnsubscribe: c.has_unsubscribe === 1,
+    unsubscribedAt: c.unsubscribed_at ?? null,
     // Undefined (a singly-fetched contact) counts as direct, so it's never
     // wrongly hidden from the people tabs.
     hasDirect: c.has_direct !== 0,

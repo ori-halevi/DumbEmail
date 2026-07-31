@@ -105,7 +105,7 @@ function EmailControls({
         />
       )}
       {showSource && (
-        <EmailChip icon={<Maximize2 className="h-3 w-3" />} label={t("chat.showOriginal")} onClick={onSource} />
+        <EmailChip icon={<Maximize2 className="h-3 w-3" />} label={t("chat.expand")} onClick={onSource} />
       )}
     </div>
   );
@@ -134,6 +134,14 @@ export function HtmlBody({
   const [sourceOpen, setSourceOpen] = useState(false);
   // Whether held-back remote images are currently shown — seeded from the global
   // "always load images" pref, but a reversible per-message toggle either way.
+  //
+  // This is the ONLY place a held-back image actually gets fetched: the server
+  // always ships remote images blocked (see SanitizeOptions.blockRemoteImages) and
+  // this component reveals them, on the reader's device, per the reader's own
+  // preference — which defaults to ON since 2026-07-31. Revealing an image pings
+  // the sender's server, telling them the mail was opened (and when, and from
+  // where) — the same family of read-signal as an MDN receipt, which is why the
+  // toggle stays here per message even when the global default is on.
   const [imagesShown, setImagesShown] = useState(prefs.loadRemoteImages);
   // Inline render mode for rich mail: "paper" = the faithful white-canvas render;
   // "reader" = a clean, color-stripped, linearized projection in the app theme.
@@ -163,7 +171,13 @@ export function HtmlBody({
   // the fully-faithful "show original" iframe.
   const canReader = rich && !className;
   const showSource = canReader && (!!messageId || !!loadSource);
-  const readerHtml = useMemo(() => (canReader ? toReaderHtml(html) : html), [canReader, html]);
+  // Projected ONLY when the reader view is actually on screen. It used to be
+  // computed for every rich body the moment it mounted, so the cost of a heavy
+  // marketing mail was paid by every reader — including the majority who never
+  // leave the default "paper" view. Laziness also keeps a pathological body from
+  // blocking the render of a message nobody asked to re-project.
+  const wantReader = view === "reader" && canReader;
+  const readerHtml = useMemo(() => (wantReader ? toReaderHtml(html) : null), [wantReader, html]);
   // The images control only makes sense in paper view (reader strips them).
   const showImagesBtn = view === "paper" && blocked;
   // Reversibly swap held-back URLs into src when images are shown; toggling off
@@ -175,9 +189,83 @@ export function HtmlBody({
         : html,
     [imagesShown, blocked, html],
   );
-  const displayHtml = view === "reader" && canReader ? readerHtml : paperHtml;
+  const displayHtml = wantReader ? (readerHtml ?? html) : paperHtml;
   const paper = rich && (!canReader || view === "paper");
   const hasControls = canReader || showImagesBtn || showSource;
+
+  // ── Fit the email to the BUBBLE, instead of the bubble to the email ─────────
+  //
+  // A designed email is authored for a fixed page width (almost always ~600px,
+  // baked into its own <table width="600">). The bubble is sized to the device.
+  // Those two don't agree, so the bubble used to act as a little WINDOW onto the
+  // mail: you saw a slice of it and dragged sideways for the rest.
+  //
+  // Now the bubble wins on WIDTH (never on length): the whole body is shrunk by
+  // one uniform factor until it fits, and stays as tall as it needs to be — a
+  // long email is simply a long bubble you scroll past like any other message.
+  //
+  // NOTHING INSIDE THE EMAIL IS TOUCHED. We do not rewrite widths, drop the table
+  // layout, re-wrap text or resize fonts — that would be us redesigning someone
+  // else's mail, and it breaks exactly the layouts this "paper" view exists to be
+  // faithful to. `zoom` on the wrapper is a pure optical scale: identical
+  // rendering, smaller. If the result is too small to read comfortably, "הרחב"
+  // (the old "show original") opens it full-size — that is the escape hatch this
+  // whole trade-off is built around.
+  //
+  // Only paper view is fitted. The reader projection is already fluid text and
+  // the quoted variant (className) inherits the bubble — neither overflows.
+  const fitRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const fit = fitRef.current;
+    if (!fit) return;
+    if (!paper) {
+      fit.style.zoom = "";
+      return;
+    }
+    // `zoom` (unlike transform: scale) shrinks the LAYOUT, so the bubble ends up
+    // exactly as tall as the scaled mail with no manual height math and no
+    // transform-origin/RTL trap. Supported by every current engine; where it
+    // isn't, we simply leave the body alone and the paper's overflow-x keeps the
+    // old side-scroll behaviour rather than clipping content away.
+    if (typeof CSS === "undefined" || !CSS.supports?.("zoom", "0.5")) return;
+
+    let applied = 1;
+    const measure = () => {
+      // ALWAYS measure unzoomed. scrollWidth under an applied zoom is a different
+      // number in a different unit space, and feeding that back in would make the
+      // scale creep down a little more on every pass.
+      fit.style.zoom = "1";
+      const natural = fit.scrollWidth; // what the designer laid the mail out at
+      const avail = fit.clientWidth; // what the bubble is willing to give it
+      const k = natural > avail && natural > 0 ? avail / natural : 1;
+      // Re-apply only on a real change (>1%), so an image finishing its download
+      // can't start a shrink-a-hair-then-remeasure ping-pong.
+      if (Math.abs(k - applied) > 0.01 || k === 1) {
+        applied = k;
+        fit.style.zoom = k < 1 ? String(k) : "";
+      } else {
+        fit.style.zoom = applied < 1 ? String(applied) : "";
+      }
+    };
+    measure();
+
+    // DELIBERATELY NOT a ResizeObserver on the bubble. The bubble is
+    // content-sized (max-w-[min(85%,34rem)]), so zooming the mail changes the
+    // bubble's own width — an observer on it would see that change, re-measure
+    // (which resets the zoom to 1 and grows the bubble back), re-apply, and spin
+    // at 100% CPU forever. The available width only really changes when the
+    // VIEWPORT does, so that is what we listen to.
+    const onResize = () => measure();
+    window.addEventListener("resize", onResize);
+    // Images arrive after first layout and can widen the natural size; each one
+    // fires load exactly once, so this settles on its own.
+    const box = ref.current;
+    box?.addEventListener("load", onResize, true);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      box?.removeEventListener("load", onResize, true);
+    };
+  }, [displayHtml, paper]);
 
   // Repeat the toolbar at the foot only for tall bodies — so you don't have to
   // scroll back up to switch views — while short mail isn't double-barred.
@@ -212,13 +300,18 @@ export function HtmlBody({
   return (
     <>
       {controls && <div className="mb-1.5">{controls}</div>}
+      {/* Two elements on purpose: the outer one is the paper canvas, which keeps
+          the bubble's own width, and the inner one carries the mail and the fit
+          scale. Measuring the inner against the outer is what lets the email be
+          shrunk without the canvas (or the bubble) moving underneath it. */}
       <div
         ref={ref}
         className={className ?? `email-html text-[1rem] leading-relaxed${paper ? " email-paper" : ""}`}
         style={style}
         dir="auto"
-        dangerouslySetInnerHTML={{ __html: displayHtml }}
-      />
+      >
+        <div ref={fitRef} className="email-fit" dangerouslySetInnerHTML={{ __html: displayHtml }} />
+      </div>
       {controls && tall && (
         <div className="mt-1.5 pt-1.5" style={{ borderTop: "1px solid var(--border)" }}>
           {controls}

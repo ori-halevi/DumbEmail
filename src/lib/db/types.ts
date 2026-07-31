@@ -43,6 +43,7 @@ export interface ContactListRow extends ContactRow {
   snoozed_until: number | null;
   custom_name: string | null; // user-chosen alias (the 🟡 local layer)
   has_unsubscribe: number; // 1 if any message from this contact carries List-Unsubscribe
+  unsubscribed_at?: number | null; // when we last sent an unsubscribe request (local)
   has_direct: number; // 1 if this contact has a non-group (1:1) thread
   in_inbox: number; // 1 if any of this contact's 1:1 messages is in the Inbox (active)
   thread_count: number; // how many 1:1 conversation topics this contact has (with messages)
@@ -100,6 +101,7 @@ export interface MessageRow {
   bcc_json: string | null; // JSON array of {address,name} — only for messages we sent
   send_state: string | null; // "sending" | "sent" | "failed" | "bounced"
   list_unsubscribe: string | null; // raw List-Unsubscribe header
+  list_unsubscribe_post: string | null; // List-Unsubscribe-Post (RFC 8058 one-click opt-in)
   list_id: string | null; // List-Id — stable mailing-list room identity
   auth_results: string | null; // Authentication-Results (DKIM/SPF/DMARC)
   gm_thrid: string | null; // Gmail X-GM-THRID
@@ -113,6 +115,7 @@ export interface MessageRow {
   bounce_reason: string | null; // parsed DSN failure reason on a bounced sent message
   in_inbox: number; // 0/1 — currently in the Inbox (drives Inbox vs Archived)
   rfc822_size: number | null; // IMAP RFC822.SIZE (bytes), captured at envelope sync
+  has_html_part: number | null; // 0/1 — carries a text/html part; NULL = unknown (legacy row)
 }
 
 export interface AttachmentRow {

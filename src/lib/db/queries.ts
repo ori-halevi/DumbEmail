@@ -490,6 +490,9 @@ export interface InsertMessageInput {
   hasAttachments: boolean;
   attachmentsJson: string | null;
   listUnsubscribe: string | null;
+  // List-Unsubscribe-Post: present (and only ever "List-Unsubscribe=One-Click")
+  // when the sender supports RFC 8058 — the licence to unsubscribe by POST.
+  listUnsubscribePost: string | null;
   listId: string | null;
   authResults: string | null;
   gmThrid: string | null;
@@ -503,6 +506,9 @@ export interface InsertMessageInput {
   // IMAP RFC822.SIZE (full message bytes), captured from the envelope fetch. NULL
   // when the server omitted it; openThread falls back to a size FETCH for those.
   rfc822Size: number | null;
+  // Does the BODYSTRUCTURE carry a text/html part? Lets a body that lands without
+  // its html be recognised as broken and re-fetched (see getMessagesMissingBody).
+  hasHtmlPart: boolean;
 }
 
 /** True if this Message-ID was "deleted for me" — so sync must not re-import it. */
@@ -537,8 +543,9 @@ export function insertMessageEnvelope(m: InsertMessageInput): boolean {
         (id, account_id, thread_id, contact_id, mailbox, imap_uid, message_id,
          in_reply_to, refs, from_email, from_name, to_json, cc_json, subject,
          date, internal_date, direction, snippet, has_body, seen, flagged, has_attachments, attachments_json,
-         list_unsubscribe, list_id, auth_results, gm_thrid, gm_labels, dn_to, in_inbox, rfc822_size)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         list_unsubscribe, list_unsubscribe_post, list_id, auth_results, gm_thrid, gm_labels,
+         dn_to, in_inbox, rfc822_size, has_html_part)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       uuid(),
@@ -564,6 +571,7 @@ export function insertMessageEnvelope(m: InsertMessageInput): boolean {
       m.hasAttachments ? 1 : 0,
       m.attachmentsJson,
       m.listUnsubscribe,
+      m.listUnsubscribePost,
       m.listId,
       m.authResults,
       m.gmThrid,
@@ -571,6 +579,7 @@ export function insertMessageEnvelope(m: InsertMessageInput): boolean {
       m.dnTo,
       m.inInbox ? 1 : 0,
       m.rfc822Size,
+      m.hasHtmlPart ? 1 : 0,
     );
   if (res.changes > 0) return true;
   // Already cached. If the server now reports this same RFC message in a DIFFERENT
@@ -663,8 +672,8 @@ export function insertSentMessage(m: {
        (id, account_id, thread_id, contact_id, mailbox, imap_uid, message_id,
         in_reply_to, refs, from_email, from_name, to_json, cc_json, subject,
         date, internal_date, direction, snippet, body_text, body_html, has_body, seen, flagged,
-        has_attachments, attachments_json, bcc_json, send_state, receipt_requested)
-     VALUES (?, ?, ?, ?, 'Sent', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'out', ?, ?, ?, 1, 1, 0, ?, ?, ?, 'sent', ?)`,
+        has_attachments, attachments_json, bcc_json, send_state, receipt_requested, has_html_part)
+     VALUES (?, ?, ?, ?, 'Sent', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'out', ?, ?, ?, 1, 1, 0, ?, ?, ?, 'sent', ?, ?)`,
   ).run(
     id,
     m.accountId,
@@ -687,6 +696,8 @@ export function insertSentMessage(m: {
     m.attachmentsJson,
     m.bccJson,
     m.receiptRequested ? 1 : 0,
+    // We composed it — no re-fetch is ever needed to learn whether it has html.
+    m.bodyHtml && m.bodyHtml.trim() ? 1 : 0,
   );
   return (db
     .prepare(`SELECT * FROM messages WHERE account_id = ? AND message_id = ?`)
@@ -782,9 +793,23 @@ export function setMessageBody(
     `UPDATE messages
        SET body_text = ?, body_html = ?, has_body = 1,
            snippet = COALESCE(NULLIF(?, ''), snippet),
-           attachments_json = ?, has_attachments = ?, calendar_json = ?
+           attachments_json = ?, has_attachments = ?, calendar_json = ?,
+           has_html_part = ?
      WHERE id = ?`,
-  ).run(bodyText, bodyHtml, snippet, attachmentsJson, hasAttachments ? 1 : 0, calendarJson, id);
+    // has_html_part is overwritten with what the PARSE actually produced — the
+    // ground truth for rendering, and what makes the self-heal converge: a message
+    // whose BODYSTRUCTURE promised html but really has none settles at 0 after one
+    // re-fetch instead of being re-downloaded on every open.
+  ).run(
+    bodyText,
+    bodyHtml,
+    snippet,
+    attachmentsJson,
+    hasAttachments ? 1 : 0,
+    calendarJson,
+    bodyHtml && bodyHtml.trim() ? 1 : 0,
+    id,
+  );
 }
 
 /** Addresses we can legitimately send "as": the account address plus any we've
@@ -883,7 +908,7 @@ export function getInlineAttachmentsForThread(
   }[];
 }
 
-/** Messages in a thread that still lack a full body (for lazy fetch). */
+/** Messages in a thread that still lack a full — or a FAITHFUL — body (lazy fetch). */
 export function getMessagesMissingBody(accountId: string, threadId: string): MessageRow[] {
   // Re-fetch not only messages with no body yet (has_body = 0) but also ones
   // whose stored body is mojibake — i.e. holds the U+FFFD replacement char,
@@ -893,6 +918,22 @@ export function getMessagesMissingBody(accountId: string, threadId: string): Mes
   // it through the charset-aware parseMail. Requires imap_uid > 0 (server-backed,
   // so it can actually be re-fetched).
   const REPLACEMENT = "�";
+  // …and ones stored WITHOUT their html even though the message has an html part.
+  // A body fetch that ends early (an aborted/stalled connection: exactly when the
+  // user restarts the app mid-"loading messages") can parse to text-only — the
+  // text/plain part comes first in a multipart/alternative — and we'd persist that
+  // with has_body = 1. The user is then permanently stuck reading a designed HTML
+  // mail as a wall of raw text (entities, tracking URLs and all), with nothing to
+  // re-trigger the fetch. has_html_part makes that state detectable and self-healing;
+  // setMessageBody rewrites it from the parse, so each row repairs at most once.
+  //
+  // has_html_part IS NULL = a row synced before the column existed. Those can't be
+  // asked, so use a conservative shape test instead: a text-only body whose raw
+  // message is far bigger than the text it produced is a mail that lost something
+  // (a genuine plain-text mail is roughly headers + that text). Attachments are
+  // excluded — they explain the extra bytes honestly and would be re-downloaded.
+  const LEGACY_SIZE_RATIO = 3;
+  const LEGACY_HEADER_BYTES = 2000;
   return db
     .prepare(
       `SELECT * FROM messages
@@ -900,10 +941,23 @@ export function getMessagesMissingBody(accountId: string, threadId: string): Mes
           AND ( has_body = 0
                 OR ( imap_uid > 0
                      AND ( instr(COALESCE(body_text, ''), ?) > 0
-                           OR instr(COALESCE(body_html, ''), ?) > 0 ) ) )
+                           OR instr(COALESCE(body_html, ''), ?) > 0 ) )
+                OR ( imap_uid > 0 AND has_body = 1 AND TRIM(COALESCE(body_html, '')) = ''
+                     AND ( has_html_part = 1
+                           OR ( has_html_part IS NULL
+                                AND has_attachments = 0
+                                AND rfc822_size IS NOT NULL
+                                AND rfc822_size > ? * (LENGTH(COALESCE(body_text, '')) + ?) ) ) ) )
         ORDER BY COALESCE(internal_date, date) ASC`,
     )
-    .all(accountId, threadId, REPLACEMENT, REPLACEMENT) as MessageRow[];
+    .all(
+      accountId,
+      threadId,
+      REPLACEMENT,
+      REPLACEMENT,
+      LEGACY_SIZE_RATIO,
+      LEGACY_HEADER_BYTES,
+    ) as MessageRow[];
 }
 
 /** Unread, server-backed messages of a thread (for propagating \Seen to IMAP). */

@@ -33,15 +33,41 @@ export const en = {
   "login.tagline": "Your mail, as chats. Sign in with your email and App Password.",
   "login.email": "Email address",
   "login.assumedAddress": "Signing in as {email}",
-  "login.password": "App Password",
+  "login.password": "App password",
+  "login.showPassword": "Show password",
+  "login.hidePassword": "Hide password",
+  // The help card under the password field, and the panel shown after a failed
+  // login. Both open the guide with a task-framed lead. Kept clear of the #1
+  // confusion — that this is NOT the everyday email password.
+  "login.pwCardTitle": "This is not your regular email password",
+  "login.pwCardBody": "You need a special password you set up at Google — just once, and it's simple.",
+  "login.getPasswordCta": "How do I create it?",
+  "login.failTitle": "Did you enter your regular password?",
+  "login.failBody":
+    "Signing in needs a special password created at Google — not the one you use to check your mail.",
   "login.advanced": "Advanced IMAP settings (optional)",
+
+  // ── install as an app (PWA / add to home screen) ──
+  "install.bannerTitle": "DumbEmail on your home screen",
+  "install.bannerSub": "Faster and easier to open",
+  "install.bannerCta": "Install",
+  "install.bannerDismiss": "Not now",
+  "install.sheetTitle": "Add to home screen",
+  "install.sheetBody":
+    "Get a real app icon and a full-screen app — quicker to open, with no browser bar. It takes a second, and you can sign in right there.",
+  "install.installBtn": "Install the app",
+  "install.iosSteps": "Tap the Share button at the bottom of the screen, then choose “Add to Home Screen”.",
+  "install.androidSteps": "Open the browser menu (⋮) and choose “Install app” (or “Add to Home screen”).",
+  "install.continueBrowser": "Continue in the browser",
   "login.imapHost": "imap.example.com",
   "login.imapPort": "993",
   "login.invalidPort": "Invalid IMAP port (1–65535)",
   "login.submit": "Sign in",
   "login.failed": "Sign-in failed",
+  // The how-to breadcrumb used to live here, but the step-by-step guide now
+  // covers it far better — so this line keeps only the security reassurance.
   "login.gmailHelp":
-    "On Gmail, create an App Password under Google Account → Security → 2-Step → App passwords. The password is stored encrypted and used only to connect to your mailbox.",
+    "Your password is stored encrypted, and is used only to connect to your mailbox.",
   "login.addTitle": "Add account",
   "login.addTagline": "Sign in to another mailbox — you'll stay logged into the others and can switch between them anytime.",
   "login.connected": "Already signed in — tap to switch",
@@ -55,6 +81,11 @@ export const en = {
   "guide.title": "Connect your Gmail",
   "guide.intro":
     "[[app]] connects to your mailbox with a separate password you create at [[google]], called an **app password**. It works only for this app, you can delete it whenever you like, and your real Google password is never shared. Setting it up takes about a minute.",
+  // Task-framed openers passed in as <ConnectGuide lead>. [[google]] is a mark.
+  "guide.leadField":
+    "To sign in you need a special password from [[google]]. Here's how to create it, step by step:",
+  "guide.leadFail":
+    "It looks like the regular email password was entered. You need a special one from [[google]] — here's how to create it:",
   "guide.onScreen": "What to look for on Google's screen:",
   "guide.step1.title": "Turn on 2-Step Verification",
   "guide.step1.body":
@@ -469,7 +500,7 @@ export const en = {
   "settings.chats.enterToSend": "Enter sends the message",
   "settings.chats.enterToSendHint": "With a physical keyboard (desktop). When off, Enter adds a newline and the button sends. On mobile, Enter always adds a newline — the button sends",
   "settings.chats.loadImages": "Always load images",
-  "settings.chats.loadImagesHint": "Off keeps remote images blocked so senders can't track when you open mail; you can still reveal them per message",
+  "settings.chats.loadImagesHint": "On by default, so designed mail looks the way it was sent. Note: an image is fetched from the sender's server, which tells them you opened the message, when, and from which IP — the same kind of signal as a read receipt. Off blocks them, and you can still reveal them per message",
   "settings.chats.signature": "Signature",
   "settings.chats.signatureHint": "Added to the end of new conversations you start",
   "settings.chats.signaturePlaceholder": "e.g. Best regards, Dana",
@@ -781,6 +812,18 @@ export const en = {
   "chat.loadingOlder": "Loading…",
   "chat.reset": "Reset",
   "chat.addSomeone": "Add someone to the conversation",
+  // channel (newsletter / mailing list) — the subscription bar, in place of the composer
+  "chat.channel.mute": "Mute",
+  "chat.channel.unmute": "Unmute",
+  "chat.channel.leave": "Leave channel",
+  "chat.channel.writeAnyway": "Write anyway",
+  "chat.channel.confirmTitle": "Leave this channel?",
+  "chat.channel.confirmBody":
+    "We'll send {name} a request to remove you from their list. Acting on it is up to them and usually takes a few days. To come back you'd have to subscribe again on their site.",
+  "chat.channel.requested": "Unsubscribe request sent · {date}",
+  "chat.channel.requestedNote": "It's up to the sender from here — it can take a few days.",
+  "chat.channel.opened": "This sender has no automatic unsubscribe — we opened their page",
+  "chat.channel.failed": "The unsubscribe request failed",
   // reply preview
   "chat.cancelReply": "Cancel reply",
   "chat.replyOptions": "Reply options",
@@ -874,7 +917,9 @@ export const en = {
   // email body controls
   "chat.hideImages": "Hide images",
   "chat.showImages": "Show images",
-  "chat.showOriginal": "Show original",
+  // See the note in he.ts — this is the "open it full size" escape hatch for a
+  // mail that the fit-to-bubble scaling made too small to read.
+  "chat.expand": "Expand",
   "chat.viewClean": "Clean",
   "chat.viewOriginal": "Original",
   "chat.viewToggle": "Message view",

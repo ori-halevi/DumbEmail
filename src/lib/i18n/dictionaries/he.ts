@@ -32,16 +32,44 @@ export const he: Messages = {
   "login.tagline": "המייל שלך הופך לצ׳אטים. התחבר/י עם כתובת האימייל והסיסמה לאפליקציה.",
   "login.email": "כתובת אימייל",
   "login.assumedAddress": "התחברות עם {email}",
-  // באנגלית בסוגריים כי זה מה שכתוב על המסך של גוגל אם החשבון שלו באנגלית.
-  "login.password": "סיסמה לאפליקציה (App Password)",
+  // עברית בלבד: "App Password" בסוגריים בתוך מחרוזת RTL נשבר ונחתך (ה-bidi הופך
+  // אותו ואת הסוגריים). האנגלית לא נעלמת — היא בכיתובים של המדריך, לא כאן.
+  "login.password": "סיסמה לאפליקציה",
+  "login.showPassword": "הצגת הסיסמה",
+  "login.hidePassword": "הסתרת הסיסמה",
+  // כרטיס-העזרה מתחת לשדה + הפאנל שאחרי כישלון התחברות. שניהם פותחים את המדריך.
+  // עברית בלבד (בלי "גוגל" צמוד לפיסוק, שנשבר) — פונים ישר לבלבול מספר 1: שזו
+  // לא סיסמת המייל הרגילה.
+  "login.pwCardTitle": "זו לא הסיסמה הרגילה של המייל",
+  "login.pwCardBody": "צריך סיסמה מיוחדת שמכינים אצל גוגל — פעם אחת, וזה פשוט.",
+  "login.getPasswordCta": "איך מכינים אותה?",
+  "login.failTitle": "אולי הזנת את הסיסמה הרגילה?",
+  "login.failBody":
+    "כדי להתחבר צריך סיסמה מיוחדת שמכינים בגוגל — לא הסיסמה שאיתה נכנסים למייל בדרך כלל.",
   "login.advanced": "הגדרות IMAP מתקדמות (לא חובה)",
+
+  // ── התקנה כאפליקציה (PWA / הוספה למסך הבית) ──
+  // בלי שם המותג בתוך משפט עברי; "DumbEmail" מוצג כלוגו נפרד בגיליון עצמו.
+  "install.bannerTitle": "האפליקציה על מסך הבית",
+  "install.bannerSub": "מהירה ונוחה יותר",
+  "install.bannerCta": "התקנה",
+  "install.bannerDismiss": "לא עכשיו",
+  "install.sheetTitle": "הוספה למסך הבית",
+  "install.sheetBody":
+    "מקבלים אייקון אמיתי ואפליקציה על כל המסך — נפתחת מהר, בלי שורת הכתובת של הדפדפן. לוקח שנייה, ואפשר להתחבר ישר משם.",
+  "install.installBtn": "התקנת האפליקציה",
+  "install.iosSteps": "לוחצים על כפתור השיתוף בתחתית המסך, ואז בוחרים ״הוספה למסך הבית״.",
+  "install.androidSteps": "פותחים את תפריט הדפדפן (⋮) ובוחרים ״התקנת אפליקציה״ (או ״הוספה למסך הבית״).",
+  "install.continueBrowser": "המשך בדפדפן",
   "login.imapHost": "imap.example.com",
   "login.imapPort": "993",
   "login.invalidPort": "פורט IMAP לא תקין (1–65535)",
   "login.submit": "התחברות",
   "login.failed": "ההתחברות נכשלה",
+  // שרשור ה"איך" עבר למדריך שלב-אחר-שלב (שם הוא גם קריא), אז כאן נשארה רק
+  // ההרגעה על האבטחה — בלי פירורי-לחם באנגלית שנשברים בשורה עברית.
   "login.gmailHelp":
-    "ב‑Gmail יוצרים סיסמה לאפליקציה (App Password) בחשבון Google ← אבטחה ← אימות דו-שלבי ← סיסמאות לאפליקציות. הסיסמה נשמרת מוצפנת בשרת ומשמשת רק לחיבור לתיבה שלך.",
+    "הסיסמה נשמרת אצלנו מוצפנת, ומשמשת אך ורק לחיבור לתיבת הדואר שלך.",
   "login.addTitle": "הוספת חשבון",
   "login.addTagline": "התחבר/י לתיבה נוספת — תישאר/י מחובר/ת גם לקודמות ותוכל/י לעבור ביניהן בכל רגע.",
   "login.connected": "כבר מחובר/ת — הקש/י כדי לעבור",
@@ -55,6 +83,11 @@ export const he: Messages = {
   "guide.title": "חיבור תיבת ה-Gmail",
   "guide.intro":
     "[[app]] מתחבר לתיבת הדואר שלך בעזרת סיסמה נפרדת שמייצרים אצל [[google]], שנקראת **סיסמה לאפליקציה**. היא עובדת רק עבור האפליקציה הזו, אפשר למחוק אותה מתי שרוצים, וסיסמת גוגל האמיתית שלך לא נחשפת אף פעם. ההכנה לוקחת בערך דקה.",
+  // פתיחים ממוקדי-משימה שמועברים כ-<ConnectGuide lead>. [[google]] הוא סימון צבעוני.
+  "guide.leadField":
+    "כדי להתחבר צריך סיסמה מיוחדת מ[[google]]. הנה איך מכינים אותה, שלב אחר שלב:",
+  "guide.leadFail":
+    "נראה שהוזנה הסיסמה הרגילה של המייל. צריך סיסמה מיוחדת מ[[google]] — הנה איך מכינים אותה:",
   "guide.onScreen": "מה לחפש על המסך של גוגל:",
   "guide.step1.title": "הפעלת אימות דו-שלבי",
   "guide.step1.body":
@@ -468,7 +501,7 @@ export const he: Messages = {
   "settings.chats.enterToSend": "Enter שולח את ההודעה",
   "settings.chats.enterToSendHint": "עם מקלדת פיזית (מחשב). כשכבוי — Enter יורד שורה, ושולחים בכפתור. במובייל Enter תמיד יורד שורה ושולחים בכפתור",
   "settings.chats.loadImages": "תמיד טען תמונות",
-  "settings.chats.loadImagesHint": "כשכבוי — תמונות חיצוניות נחסמות כדי ששולחים לא יוכלו לעקוב מתי פתחת את המייל; אפשר תמיד להציג אותן לכל הודעה בנפרד",
+  "settings.chats.loadImagesHint": "דלוק כברירת מחדל, כדי שמייל מעוצב ייראה כפי שנשלח. שים לב: תמונה נטענת מהשרת של השולח, ולכן היא מסגירה לו שפתחת את ההודעה, מתי, ומאיזה IP — אותו סוג סימן כמו אישור קריאה. כשכבוי, התמונות נחסמות ואפשר להציג אותן בכל הודעה בנפרד",
   "settings.chats.signature": "חתימה",
   "settings.chats.signatureHint": "מתווספת לסוף שיחות חדשות שאתה פותח",
   "settings.chats.signaturePlaceholder": "למשל: בברכה, דנה",
@@ -780,6 +813,18 @@ export const he: Messages = {
   "chat.loadingOlder": "טוען…",
   "chat.reset": "אפס",
   "chat.addSomeone": "צרף מישהו לשיחה",
+  // ערוץ (ניוזלטר / רשימת תפוצה) — סרגל המנוי במקום תיבת הכתיבה
+  "chat.channel.mute": "השתק",
+  "chat.channel.unmute": "בטל השתקה",
+  "chat.channel.leave": "עזוב את הערוץ",
+  "chat.channel.writeAnyway": "לכתוב בכל זאת",
+  "chat.channel.confirmTitle": "לעזוב את הערוץ?",
+  "chat.channel.confirmBody":
+    "נשלח ל־{name} בקשת הסרה מרשימת התפוצה. ההסרה עצמה בידיהם, ולרוב לוקחת כמה ימים. כדי לחזור תצטרך להירשם אצלם מחדש.",
+  "chat.channel.requested": "בקשת הסרה נשלחה · {date}",
+  "chat.channel.requestedNote": "ההסרה בידי השולח ויכולה לקחת כמה ימים.",
+  "chat.channel.opened": "לשולח הזה אין הסרה אוטומטית — פתחנו את דף ההסרה שלו",
+  "chat.channel.failed": "בקשת ההסרה נכשלה",
   // תצוגת מענה
   "chat.cancelReply": "ביטול",
   "chat.replyOptions": "אפשרויות תגובה",
@@ -873,7 +918,10 @@ export const he: Messages = {
   // פקדי גוף המייל
   "chat.hideImages": "הסתר תמונות",
   "chat.showImages": "הצג תמונות",
-  "chat.showOriginal": "הצג מקור",
+  // Renamed from "הצג מקור": with the body now scaled down to fit the bubble,
+  // this button's job is no longer "show me the source" but "open it big enough
+  // to read" — it is the escape hatch for a mail that got too small.
+  "chat.expand": "הרחב",
   "chat.viewClean": "נקי",
   "chat.viewOriginal": "מקורי",
   "chat.viewToggle": "תצוגת ההודעה",

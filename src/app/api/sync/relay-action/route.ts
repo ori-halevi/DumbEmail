@@ -19,6 +19,7 @@ import { relayAccount, type ClientCredsPayload } from "@/lib/imap/relay-creds";
 import { accountRateLimit } from "@/lib/security/route-limit";
 import { sendUnsubscribeMail, sendCalendarReply, sendMdn } from "@/lib/smtp/send";
 import { buildReplyIcs, icsStamp, type ParsedIcs } from "@/lib/mail/ical";
+import { postOneClickUnsubscribe } from "@/lib/mail/one-click";
 
 const RSVP_STATUS = { accepted: "ACCEPTED", declined: "DECLINED", tentative: "TENTATIVE" } as const;
 const RSVP_PREFIX = { ACCEPTED: "Accepted", DECLINED: "Declined", TENTATIVE: "Tentative" };
@@ -55,6 +56,7 @@ export async function POST(req: NextRequest) {
     threads?: Row[];
     messages?: Row[];
     mailto?: { to: string; subject: string; body: string };
+    oneClick?: string;
     calendarJson?: string;
     status?: "accepted" | "declined" | "tentative";
     creds?: ClientCredsPayload;
@@ -213,6 +215,24 @@ export async function POST(req: NextRequest) {
         });
       }
       case "unsubscribe": {
+        // Preference order is the honesty order: a one-click POST (RFC 8058) is
+        // the sender's own promise that this single request is the whole
+        // unsubscribe; a mailto is a real, verifiable request we send from the
+        // user's address. Both leave the user in the app. Only if neither works
+        // does the client fall back to opening the sender's web page.
+        if (body.oneClick) {
+          try {
+            await postOneClickUnsubscribe(body.oneClick);
+            return NextResponse.json({ ok: true, method: "one-click" });
+          } catch {
+            // The sender advertised one-click and didn't honour it. Fall through
+            // to the mailto if there is one; otherwise report the failure so the
+            // client can offer their page instead of claiming success.
+            if (!body.mailto) {
+              return NextResponse.json({ error: "one-click unsubscribe failed" }, { status: 502 });
+            }
+          }
+        }
         if (!body.mailto) {
           return NextResponse.json({ error: "mailto required" }, { status: 400 });
         }

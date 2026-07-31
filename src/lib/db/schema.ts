@@ -94,6 +94,10 @@ CREATE TABLE IF NOT EXISTS contact_state (
   -- sent over email, so the real header name (the ground truth) stays intact and
   -- is still shown alongside it. NULL = use the real/derived name.
   custom_name   TEXT,
+  -- When we last sent a List-Unsubscribe request for this sender ("leave channel").
+  -- Local memory only: the real world takes days to comply and never tells us it
+  -- did, so this is used to say "request sent on X" — never "you're unsubscribed".
+  unsubscribed_at INTEGER,
   PRIMARY KEY (account_id, contact_id)
 );
 
@@ -187,6 +191,12 @@ CREATE TABLE IF NOT EXISTS messages (
   bcc_json         TEXT,            -- only known for messages we sent
   send_state       TEXT,           -- sending|sent|failed|bounced (NULL for received)
   list_unsubscribe TEXT,           -- raw List-Unsubscribe header (one-tap leave)
+  -- List-Unsubscribe-Post (RFC 8058). Its only legal value is
+  -- "List-Unsubscribe=One-Click", and its presence is the sender's promise that
+  -- POSTing that body to the https target unsubscribes with NO confirmation page.
+  -- Without it an https target is just a link we may open — never something we
+  -- may POST to on the user's behalf.
+  list_unsubscribe_post TEXT,
   list_id          TEXT,           -- List-Id: stable "room" id of a mailing list
   auth_results     TEXT,           -- Authentication-Results (DKIM/SPF/DMARC → ✓)
   gm_thrid         TEXT,           -- Gmail X-GM-THRID: authoritative thread id
@@ -211,6 +221,14 @@ CREATE TABLE IF NOT EXISTS messages (
   -- openThread can enforce the render ceiling without a separate size FETCH on first
   -- open. NULL on rows synced before this column existed (→ size-fetch fallback).
   rfc822_size      INTEGER,
+  -- Does this message's MIME structure carry a text/html part? Read from the
+  -- BODYSTRUCTURE at envelope sync (free — we already fetch it), then overwritten
+  -- with the ground truth of the actual parse when the body is downloaded. It exists
+  -- so a body that landed WITHOUT its html (a partial/aborted fetch) is detectable and
+  -- self-heals: has_body=1 alone can't tell "really a plain-text mail" apart from
+  -- "a rich mail we stored broken", which left such a message stuck as a wall of raw
+  -- text forever. NULL = unknown (rows synced before this column existed).
+  has_html_part    INTEGER,
   UNIQUE(account_id, message_id)
 );
 CREATE INDEX IF NOT EXISTS idx_messages_thread_date

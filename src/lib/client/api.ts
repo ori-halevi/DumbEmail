@@ -698,9 +698,14 @@ export const api = {
   ) => {
     const { messagesLocalFirst } = await import("./local-first");
     // Open/poll failures are shown inline (the chat's "load failed" + retry), so
-    // don't also fire a global toast.
-    const local = await suppressErrorToasts(() =>
-      messagesLocalFirst(threadId, withBodies, markRead, resolveBlobs),
+    // don't also fire a global toast. `notices` on the DISPLAY path (resolveBlobs)
+    // keeps the "still working, just slow" note alive: this is the one call the
+    // user sits and watches ("טוען הודעות…"), and a silent 90s relay stall on it
+    // is indistinguishable from the app having frozen. Warm/commit calls (which
+    // nobody is watching) stay fully silent.
+    const local = await suppressErrorToasts(
+      () => messagesLocalFirst(threadId, withBodies, markRead, resolveBlobs),
+      { notices: resolveBlobs },
     );
     if (local) return local;
     throw new Error("zero-state: thread not found in local store");
