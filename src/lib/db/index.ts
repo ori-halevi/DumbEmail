@@ -198,7 +198,21 @@ function addColumn(
   if (!hasTable(db, table)) return false;
   const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
   if (cols.some((c) => c.name === column)) return false;
-  db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`);
+  try {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`);
+  } catch (e) {
+    // The PRAGMA check above is not atomic across PROCESSES: whenever two of them
+    // open the same file and migrate it at once, both can read "column missing" and
+    // both issue the ALTER — the loser gets "duplicate column name" and, since this
+    // runs at module load, takes the whole process down with it. That is exactly
+    // what `next build` does: its page-data workers each import this module and
+    // race on the freshly-created data/dumbemail.db, failing the production build
+    // at random (seen on `prefs_json`). The column existing is the outcome we
+    // wanted, so treat that one error as "someone else added it" and carry on;
+    // anything else is a real migration failure and still throws.
+    if (!/duplicate column name/i.test(e instanceof Error ? e.message : String(e))) throw e;
+    return false;
+  }
   return true;
 }
 
