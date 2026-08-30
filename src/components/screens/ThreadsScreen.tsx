@@ -40,6 +40,7 @@ import { useLongPress } from "@/components/util/useLongPress";
 import { useBackClose, useScreenBack } from "@/components/util/useBackClose";
 import { useScrollRestore } from "@/components/util/useScrollRestore";
 import { dropContact, dropThread, getThreads, saveThreads } from "@/lib/client/snapshot";
+import { toastPending, resolveToast } from "@/lib/client/toast";
 import { warmThreads } from "@/lib/client/warm";
 import { useAccount } from "@/components/screens/AccountContext";
 import { onUnreadChanged } from "@/lib/client/unread-events";
@@ -93,10 +94,11 @@ export function ThreadsScreen({
   const select = useMultiSelect();
   const selectionMode = select.active;
   const selectedIds = select.selected;
-  // Pending destructive confirmations + a shared busy flag while a purge runs.
+  // Pending destructive confirmations. No busy flag: a confirmed delete closes its
+  // dialog at once and reports through a progress toast, so the user is never pinned
+  // to a spinning modal while the IMAP purge runs.
   const [confirmDeleteTopics, setConfirmDeleteTopics] = useState(false);
   const [confirmDeleteContact, setConfirmDeleteContact] = useState(false);
-  const [busy, setBusy] = useState(false);
 
   // Keep the topic-list scroll position across Back/forward.
   const scrollRef = useScrollRestore<HTMLDivElement>(
@@ -138,27 +140,41 @@ export function ThreadsScreen({
   // stale Back-guard the screen we came from left armed — see useScreenBack).
   useScreenBack();
 
-  // Delete every selected topic: optimistically drop the ones that purge cleanly,
-  // keep the snapshot in step, and report a partial failure honestly. If nothing
-  // is left the contact may be gone, so fall back to the chat list.
+  // Delete every selected topic. The rows leave the list the moment the user
+  // confirms (dialog closed, selection dropped) and a progress toast follows the
+  // purge — the OPFS rows only go once the relay confirms, so a failed topic comes
+  // back on the next read. If nothing is left the contact may be gone, so fall back
+  // to the chat list.
   async function deleteSelectedTopics() {
     const ids = [...selectedIds.keys()];
     if (ids.length === 0) return;
-    setBusy(true);
-    const results = await Promise.allSettled(ids.map((id) => api.deleteThread(id)));
-    const purged = new Set<string>();
-    results.forEach((r, i) => {
-      if (r.status === "fulfilled") purged.add(ids[i]);
-    });
-    for (const id of purged) dropThread(accountEmail, id);
-    const left = threads.filter((t) => !purged.has(t.id));
-    setThreads(left);
-    if (contact) saveThreads(accountEmail, contactId, contact, left);
-    setBusy(false);
+    const picked = new Set(ids);
     setConfirmDeleteTopics(false);
     exitSelect();
-    if (purged.size < ids.length) setError(tr("delete.failed"));
-    else if (left.length === 0) router.replace("/chats");
+    const optimistic = threads.filter((t) => !picked.has(t.id));
+    setThreads(optimistic);
+    for (const id of ids) dropThread(accountEmail, id);
+    if (contact) saveThreads(accountEmail, contactId, contact, optimistic);
+    // Deleting the last topic empties this screen — leave for the chat list now
+    // rather than after the purge, so nobody waits on an empty list. (The contact
+    // itself may be gone with it; /chats is right either way.)
+    if (optimistic.length === 0) router.replace("/chats");
+    const toastId = toastPending(
+      ids.length > 1 ? tr("delete.workingCount", { count: ids.length }) : tr("delete.working"),
+    );
+    const results = await Promise.allSettled(ids.map((id) => api.deleteThread(id)));
+    const failed = ids.filter((_, i) => results[i].status === "rejected");
+    if (failed.length) {
+      resolveToast(toastId, "error", tr("delete.partialFailed"));
+      // Put the survivors back: re-read from OPFS, which still holds them.
+      setReloadKey((k) => k + 1);
+      return;
+    }
+    resolveToast(
+      toastId,
+      "success",
+      ids.length > 1 ? tr("delete.doneTopics", { count: ids.length }) : tr("delete.doneTopic"),
+    );
   }
 
   // Mark every selected topic read/unread together — mirrors \Seen per thread.
@@ -182,18 +198,20 @@ export function ThreadsScreen({
 
   // Delete the whole contact (every 1:1 topic with them): purge on the server,
   // drop the cached snapshots, and leave for the chat list.
-  async function deleteContactNow() {
+  function deleteContactNow() {
     if (!contact) return;
-    setBusy(true);
-    try {
-      await api.deleteContact(contact.id);
-      dropContact(accountEmail, contact.id);
-      router.replace("/chats");
-    } catch (e) {
-      setBusy(false);
-      setConfirmDeleteContact(false);
-      setError(e instanceof Error ? e.message : tr("delete.failed"));
-    }
+    setConfirmDeleteContact(false);
+    dropContact(accountEmail, contact.id);
+    router.replace("/chats");
+    // Unawaited on purpose — we've already left this screen; the toast (global,
+    // above the router) carries the purge to its end.
+    const toastId = toastPending(tr("delete.working"));
+    void api
+      .deleteContact(contact.id)
+      .then(() => resolveToast(toastId, "success", tr("delete.doneContact")))
+      .catch((e: unknown) =>
+        resolveToast(toastId, "error", e instanceof Error ? e.message : tr("delete.failed")),
+      );
   }
 
   // Mute / archive / rename the contact on the local 🟡 layer — optimistic, then
@@ -546,7 +564,6 @@ export function ThreadsScreen({
           }
           body={selectedIds.size > 1 ? tr("delete.topicsBody") : tr("delete.topicBody")}
           confirmLabel={tr("delete.cta")}
-          busy={busy}
           onConfirm={() => void deleteSelectedTopics()}
           onCancel={() => setConfirmDeleteTopics(false)}
         />
@@ -557,8 +574,7 @@ export function ThreadsScreen({
           title={tr("delete.contactTitle")}
           body={tr("delete.contactBody", { name: contact.customName || contact.name || contact.email })}
           confirmLabel={tr("delete.cta")}
-          busy={busy}
-          onConfirm={() => void deleteContactNow()}
+          onConfirm={deleteContactNow}
           onCancel={() => setConfirmDeleteContact(false)}
         />
       )}

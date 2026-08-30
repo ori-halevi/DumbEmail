@@ -72,7 +72,7 @@ import { api } from "@/lib/client/api";
 import { fetchAttachmentBlob } from "@/lib/client/attachments";
 import { getSentAttachment } from "@/lib/client/sent-attachments";
 import { haptic } from "@/lib/client/haptics";
-import { toastSuccess, pushToast } from "@/lib/client/toast";
+import { toastSuccess, pushToast, toastPending, resolveToast } from "@/lib/client/toast";
 import {
   setPendingForward,
   takePendingForwardFor,
@@ -115,6 +115,8 @@ import { dropThread, getMessages, getThreads, pruneMessages, saveMessages } from
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { fontFamilyFor, activeSignatureBody, signatureToAppend, dirFor } from "@/lib/prefs/prefs";
 import { HtmlBody } from "@/components/email/HtmlBody";
+import { LinkedText } from "@/components/email/LinkedText";
+import { firstUrl } from "@/lib/mail/linkify";
 import { BottomSheet, SheetRow } from "@/components/ui/BottomSheet";
 import { ContextMenu, type ContextMenuItem } from "@/components/ui/ContextMenu";
 import { useT, useLocale } from "@/components/prefs/PrefsProvider";
@@ -315,7 +317,6 @@ export function ChatScreen({
   const [shelfDrafts, setShelfDrafts] = useState<ShelfDraftDTO[]>([]);
   const [threadDraftsOpen, setThreadDraftsOpen] = useState(false);
   const [confirmDeleteDraft, setConfirmDeleteDraft] = useState<ShelfDraftDTO | null>(null);
-  const [discardingDraft, setDiscardingDraft] = useState(false);
   // Long-press Send → a small menu ("שלח" / "שמור כטיוטה"). Email lets you keep
   // several drafts per conversation; "save as draft" parks the composer text as a
   // draft (mirrored to the real mailbox) and clears the box for the next one.
@@ -341,16 +342,15 @@ export function ChatScreen({
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [confirmDelete, setConfirmDelete] = useState(false);
-  // Confirm + busy state for deleting the WHOLE open conversation (topic/group),
-  // distinct from the per-message confirmDelete above.
+  // Confirm state for deleting the WHOLE open conversation (topic/group), distinct
+  // from the per-message confirmDelete above. No busy flag: both deletes close their
+  // dialog on confirm and report through a progress toast instead.
   const [confirmDeleteThread, setConfirmDeleteThread] = useState(false);
-  const [deletingThread, setDeletingThread] = useState(false);
   const [forwardOpen, setForwardOpen] = useState(false);
   // When the forward picker was opened via the reply chip's "reply in another chat"
   // it's mechanically a forward, but the picker reads "הגב ב…" not "העבר אל…".
   const [forwardAsReply, setForwardAsReply] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
-  const [deleting, setDeleting] = useState(false);
   // The header overflow (⋮) actions sheet, and the rename sheet it can open.
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuRenaming, setMenuRenaming] = useState(false);
@@ -1223,22 +1223,25 @@ export function ChatScreen({
     }
   }
 
-  // Discard a shelf draft from the real mailbox. On success drop it from the local
-  // list (no refetch); a failure leaves the row and toasts. Close the per-thread
-  // drafts sheet once its last entry is gone (the hint that opens it also hides).
-  async function discardShelfDraft(d: ShelfDraftDTO) {
-    setDiscardingDraft(true);
-    try {
-      await api.discardShelfDraft(d.mailbox, d.uid);
-      const next = shelfDrafts.filter((x) => !(x.mailbox === d.mailbox && x.uid === d.uid));
-      setShelfDrafts(next);
-      setConfirmDeleteDraft(null);
-      if (next.length === 0) setThreadDraftsOpen(false);
-    } catch {
-      pushToast({ kind: "warning", message: t("chat.shelf.deleteFailed") });
-    } finally {
-      setDiscardingDraft(false);
-    }
+  // Discard a shelf draft from the real mailbox: the dialog closes and the row goes
+  // at once, with a progress toast carrying the delete. The per-thread drafts sheet
+  // closes with its last entry (the hint that opens it hides too); a failure re-reads
+  // the shelf, putting the draft back.
+  function discardShelfDraft(d: ShelfDraftDTO) {
+    setConfirmDeleteDraft(null);
+    const next = shelfDrafts.filter((x) => !(x.mailbox === d.mailbox && x.uid === d.uid));
+    setShelfDrafts(next);
+    if (next.length === 0) setThreadDraftsOpen(false);
+    const toastId = toastPending(t("delete.working"));
+    void api
+      .discardShelfDraft(d.mailbox, d.uid)
+      .then(() => resolveToast(toastId, "success", t("chat.deletedOne")))
+      .catch(() => {
+        resolveToast(toastId, "warning", t("chat.shelf.deleteFailed"));
+        // Re-read rather than restoring the captured list — the shelf may have
+        // moved on while the delete was in flight.
+        void api.getShelfDrafts(threadId, true).then(setShelfDrafts).catch(() => {});
+      });
   }
 
   // Pick up a forward staged in another chat and routed here (one-shot, consumed
@@ -1357,56 +1360,70 @@ export function ChatScreen({
   }
 
   // "Delete for me" — drop the selected messages from the timeline optimistically,
-  // then move each to the server-side Trash. A failure re-pulls to reconverge.
+  // then move each to the server-side Trash. The dialog closes the moment the user
+  // confirms (no staring at a spinning modal while IMAP works): the bubbles are
+  // already gone and a progress toast carries the rest. A failure re-pulls to
+  // reconverge.
   async function deleteSelected() {
     const ids = [...selectedIds];
     if (ids.length === 0) return;
-    setDeleting(true);
     for (const id of ids) deletedIdsRef.current.add(id);
     setMessages((prev) => prev.filter((m) => !selectedIds.has(m.id)));
     // Prune the snapshot too, so reopening the chat doesn't flash them back.
     pruneMessages(accountEmail, threadId, new Set(ids));
-    const results = await Promise.allSettled(ids.map((id) => api.deleteMessage(id)));
-    setDeleting(false);
     setConfirmDelete(false);
     exitSelect();
+    haptic(15);
+    const toastId = toastPending(
+      ids.length > 1 ? t("delete.workingCount", { count: ids.length }) : t("delete.working"),
+    );
+    const results = await Promise.allSettled(ids.map((id) => api.deleteMessage(id)));
     if (results.some((r) => r.status === "rejected")) {
       // A failed delete: stop suppressing those ids so a reconverge can show them.
       results.forEach((r, i) => {
         if (r.status === "rejected") deletedIdsRef.current.delete(ids[i]);
       });
-      // Route this through the sticky error state (not the auto-dismissing sync
-      // note) so a partial-delete failure stays visible until acknowledged.
-      setError(t("chat.deletePartialFailed"));
+      resolveToast(toastId, "error", t("chat.deletePartialFailed"));
       void refresh(false);
     } else {
-      haptic(15);
-      toastSuccess(ids.length > 1 ? t("chat.deletedN", { count: ids.length }) : t("chat.deletedOne"));
+      resolveToast(
+        toastId,
+        "success",
+        ids.length > 1 ? t("chat.deletedN", { count: ids.length }) : t("chat.deletedOne"),
+      );
     }
   }
 
   // Delete the entire open conversation (this topic, or this whole group): move
   // the user's copies to Trash and purge it, then leave for the chat list. The
   // other side keeps its copy — same honest "delete for me" as a single message.
-  async function deleteThisThread() {
-    setDeletingThread(true);
-    try {
-      await api.deleteThread(threadId);
-      dropThread(accountEmail, threadId);
-      // Step back up the spine to the contact's topic list when other topics with
-      // them remain — that's where the user expects to land, not two levels up at
-      // the inbox. dropThread already pruned this topic from the cached list, so
-      // its remaining count is the live signal. A group has no topic list of its
-      // own (its parent IS the inbox), and a 1:1 whose last topic this was leaves
-      // the contact gone — both fall back to /chats. (If the list isn't cached we
-      // can't tell, so we keep the safe inbox fallback.)
-      const remaining = isGroup ? 0 : (getThreads(accountEmail, contactId)?.threads.length ?? 0);
-      router.replace(remaining > 0 ? parentHref : "/chats");
-    } catch (e) {
-      setDeletingThread(false);
-      setConfirmDeleteThread(false);
-      setError(e instanceof Error ? e.message : t("delete.failed"));
-    }
+  // Optimistic: we leave the chat immediately and let a progress toast follow the
+  // purge, so the user is back in the app instead of pinned to the modal. A
+  // failure surfaces in that toast; the OPFS rows are only dropped once the relay
+  // confirms, so the next list read brings the conversation back untouched.
+  function deleteThisThread() {
+    setConfirmDeleteThread(false);
+    dropThread(accountEmail, threadId);
+    // Step back up the spine to the contact's topic list when other topics with
+    // them remain — that's where the user expects to land, not two levels up at
+    // the inbox. dropThread already pruned this topic from the cached list, so
+    // its remaining count is the live signal. A group has no topic list of its
+    // own (its parent IS the inbox), and a 1:1 whose last topic this was leaves
+    // the contact gone — both fall back to /chats. (If the list isn't cached we
+    // can't tell, so we keep the safe inbox fallback.)
+    const remaining = isGroup ? 0 : (getThreads(accountEmail, contactId)?.threads.length ?? 0);
+    router.replace(remaining > 0 ? parentHref : "/chats");
+    // Deliberately unawaited by the screen we're leaving — the toast owns the
+    // outcome from here (it lives in the global store, above the router).
+    const toastId = toastPending(t("delete.working"));
+    void api
+      .deleteThread(threadId)
+      .then(() => {
+        resolveToast(toastId, "success", isGroup ? t("delete.doneGroup") : t("delete.doneTopic"));
+      })
+      .catch((e: unknown) => {
+        resolveToast(toastId, "error", e instanceof Error ? e.message : t("delete.failed"));
+      });
   }
 
   // Display-name lookup for everyone who's appeared on the thread — used to label
@@ -2451,8 +2468,7 @@ export function ChatScreen({
           title={t("chat.shelf.deleteTitle")}
           body={t("chat.shelf.deleteBody")}
           confirmLabel={t("chat.delete")}
-          busy={discardingDraft}
-          onConfirm={() => void discardShelfDraft(confirmDeleteDraft)}
+          onConfirm={() => discardShelfDraft(confirmDeleteDraft)}
           onCancel={() => setConfirmDeleteDraft(null)}
         />
       )}
@@ -2616,8 +2632,7 @@ export function ChatScreen({
           title={isGroup ? t("delete.groupTitle") : t("delete.topicTitle")}
           body={isGroup ? t("delete.groupBody") : t("delete.topicBody")}
           confirmLabel={t("delete.cta")}
-          busy={deletingThread}
-          onConfirm={() => void deleteThisThread()}
+          onConfirm={deleteThisThread}
           onCancel={() => setConfirmDeleteThread(false)}
         />
       )}
@@ -2625,7 +2640,6 @@ export function ChatScreen({
       {confirmDelete && (
         <DeleteConfirm
           count={selectedIds.size}
-          busy={deleting}
           onCancel={() => setConfirmDelete(false)}
           onConfirm={() => void deleteSelected()}
         />
@@ -3933,13 +3947,6 @@ function participantSummary(parts: AddressDTO[], t: TFunction): string {
 
 function firstName(name: string): string {
   return name.trim().split(/\s+/)[0] || name;
-}
-
-// The first shareable URL in a message (trailing punctuation trimmed).
-function firstUrl(text: string | null): string | null {
-  if (!text) return null;
-  const m = /(https?:\/\/[^\s<>"')\]]+)/i.exec(text);
-  return m ? m[1].replace(/[.,;:!?]+$/, "") : null;
 }
 
 // The editable recipient list for the next message: chips you can drop (whisper
@@ -5624,7 +5631,7 @@ function QuotedFull({ content, isHtml }: { content: string; isHtml: boolean }) {
       style={{ borderColor: "var(--border)" }}
       dir="auto"
     >
-      {content}
+      <LinkedText text={content} />
     </div>
   );
 }
@@ -5665,7 +5672,7 @@ function QuoteChain({ messages }: { messages: QuoteMessageDTO[] }) {
                 className="whitespace-pre-wrap break-words text-[0.8125rem] leading-relaxed opacity-80"
                 dir="auto"
               >
-                {m.text}
+                <LinkedText text={m.text} />
               </div>
             )}
           </div>
@@ -6171,7 +6178,7 @@ function Bubble({
           <HtmlBody html={message.bodyHtml} messageId={message.id} />
         ) : (
           <div className="whitespace-pre-wrap break-words text-[1rem] leading-relaxed" dir="auto">
-            {text}
+            <LinkedText text={text} />
           </div>
         )}
 
@@ -6507,12 +6514,10 @@ function SelectionBar({
 // the message from YOUR mailbox; the other side still has their copy.
 function DeleteConfirm({
   count,
-  busy,
   onCancel,
   onConfirm,
 }: {
   count: number;
-  busy: boolean;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
@@ -6551,19 +6556,17 @@ function DeleteConfirm({
         <div className="flex justify-end gap-2">
           <button
             onClick={onCancel}
-            disabled={busy}
-            className="rounded-full px-4 py-1.5 text-sm font-medium disabled:opacity-50"
+            className="rounded-full px-4 py-1.5 text-sm font-medium"
             style={{ background: "var(--chat-header)" }}
           >
             {t("common.cancel")}
           </button>
           <button
             onClick={onConfirm}
-            disabled={busy}
-            className="flex items-center gap-1.5 rounded-full px-4 py-1.5 text-sm font-semibold text-white disabled:opacity-60"
+            className="flex items-center gap-1.5 rounded-full px-4 py-1.5 text-sm font-semibold text-white"
             style={{ background: "#dc2626" }}
           >
-            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+            <Trash2 className="h-4 w-4" />
             {t("chat.deleteCta")}
           </button>
         </div>

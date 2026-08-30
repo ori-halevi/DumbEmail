@@ -45,6 +45,12 @@ interface RelayResponse {
 
 export interface SyncResult {
   newCount: number;
+  // Of those, the ones that are actual MAIL FOR THE USER: incoming (not their own
+  // copies out of Sent) and still unread in the mailbox itself. `newCount` counts
+  // every row the round persisted — send five mails from Gmail, then open the app,
+  // and it's five — so anything that announces "you've got mail" must use THIS
+  // number instead (see the arrival flourish in ContactsScreen).
+  unreadArrivals: number;
   changes: { new: number; flags: number; deletes: number };
   accountId: string | null;
   done: boolean; // backfill: true when no older history remains
@@ -226,6 +232,28 @@ async function sourceThreadsToRecompute(messages: Row[]): Promise<string[]> {
     }
   }
   return [...out];
+}
+
+// Count the messages in this delta that are genuinely NEW to the store, came FROM
+// someone else, and are still unread — mail the user hasn't seen anywhere, in this
+// app or any other client. MUST run BEFORE the upsert commits: afterwards every row
+// "already exists" and the count collapses to zero.
+async function countUnreadArrivals(messages: Row[]): Promise<number> {
+  const ids = messages
+    .filter((m) => m.direction === "in" && Number(m.seen ?? 0) === 0)
+    .map((m) => m.id)
+    .filter((id): id is string => typeof id === "string" && !!id);
+  if (!ids.length) return 0;
+  let known = 0;
+  for (let i = 0; i < ids.length; i += 200) {
+    const chunk = ids.slice(i, i + 200);
+    const rows = await clientAll<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM messages WHERE id IN (${chunk.map(() => "?").join(", ")})`,
+      chunk,
+    );
+    known += Number(rows[0]?.n ?? 0);
+  }
+  return Math.max(0, ids.length - known);
 }
 
 // A single in-flight sync, shared by all callers. Two overlapping syncs (a manual
@@ -497,6 +525,9 @@ async function doClientSync(mode: "new" | "older" = "new"): Promise<SyncResult> 
   // Capture (BEFORE the upsert commits) the threads any incoming message is leaving,
   // so they're recomputed below and don't linger as empty ghost topics.
   const movedFromThreadIds = await sourceThreadsToRecompute(resp.delta.messages);
+  // Same timing constraint — "is this row new to us?" is only answerable before the
+  // upsert lands.
+  const unreadArrivals = await countUnreadArrivals(resp.delta.messages);
   // Same for the threads the expunged messages are deleted FROM — captured before
   // the delete commits (afterwards the rows are gone). Without this their
   // count/snippet/last_message_at keep describing a message that no longer exists.
@@ -530,6 +561,7 @@ async function doClientSync(mode: "new" | "older" = "new"): Promise<SyncResult> 
 
   return {
     newCount: resp.newCount,
+    unreadArrivals,
     changes: resp.changes,
     accountId: resp.delta.account ? String(resp.delta.account.id) : null,
     done: resp.backfillDone ?? false,

@@ -328,6 +328,7 @@ export const api = {
       (await suppressErrorToasts(() => syncLocalFirst())) ?? {
         ok: true,
         newCount: 0,
+        unreadArrivals: 0,
         changes: { new: 0, flags: 0, deletes: 0 },
       }
     );
@@ -637,7 +638,9 @@ export const api = {
   // Trash and removes it from the app. The other side keeps their copy.
   deleteThread: async (threadId: string) => {
     const { deleteThreadLocalFirst } = await import("./local-first");
-    const r = await deleteThreadLocalFirst(threadId);
+    // The callers run this behind their own progress toast and resolve it into the
+    // failure themselves — a second, generic error bar would just duplicate it.
+    const r = await suppressErrorToasts(() => deleteThreadLocalFirst(threadId));
     if (r) return r;
     throw new Error("zero-state: delete thread failed");
   },
@@ -646,7 +649,8 @@ export const api = {
   // part in stay; the other side's copies are untouched.
   deleteContact: async (contactId: string) => {
     const { deleteContactLocalFirst } = await import("./local-first");
-    const r = await deleteContactLocalFirst(contactId);
+    // Same as deleteThread: the caller's progress toast owns the failure message.
+    const r = await suppressErrorToasts(() => deleteContactLocalFirst(contactId));
     if (r) return r;
     throw new Error("zero-state: delete contact failed");
   },

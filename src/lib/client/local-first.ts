@@ -706,7 +706,14 @@ async function ensureAccountId(): Promise<string | null> {
 /** Run a sync through the stateless relay (refresh). Returns the API-shaped
  *  result, or null to fall back to the server sync route. */
 export async function syncLocalFirst(): Promise<
-  | { ok: true; newCount: number; changes: { new: number; flags: number; deletes: number } }
+  | {
+      ok: true;
+      newCount: number;
+      // New mail FOR THE USER (incoming + still unread) — what the arrival
+      // flourish counts; see SyncResult.unreadArrivals.
+      unreadArrivals: number;
+      changes: { new: number; flags: number; deletes: number };
+    }
   | null
 > {
   const r = await runClientSync();
@@ -717,7 +724,7 @@ export async function syncLocalFirst(): Promise<
   // Surface `changes` (flag updates / deletes), not just newCount: a read receipt
   // (✓✓) or bounce arrives as a FLAG change with no new message, and the open chat
   // needs to know to re-render it.
-  return { ok: true, newCount: r.newCount, changes: r.changes };
+  return { ok: true, newCount: r.newCount, unreadArrivals: r.unreadArrivals, changes: r.changes };
 }
 
 /** Addresses the user can send "as" (the composer's From picker), from OPFS.
@@ -1760,7 +1767,14 @@ export async function messagesLocalFirst(
   }
   return {
     thread: resp.thread,
-    contact: resp.contact ?? null,
+    // The contact is served from OPFS, not from the relay's echo of the row we
+    // just shipped it. The relay's getContact only SELECTs `c.* + custom_name`
+    // against a :memory: DB holding this one thread — so everything derived from
+    // the wider mailbox or from local-only state (canUnsubscribe, unsubscribedAt,
+    // muted/pinned/archived) comes back false, and the chat screen concludes the
+    // sender is an ordinary person. The local row is a strict superset of the
+    // echo; the echo is only a fallback for a thread whose contact isn't in OPFS.
+    contact: contact ? toContactDTO(contact) : (resp.contact ?? null),
     messages: resp.messages,
     bodiesError: resp.bodiesError,
   };

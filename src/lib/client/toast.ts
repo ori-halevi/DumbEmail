@@ -9,7 +9,9 @@
 import { useSyncExternalStore } from "react";
 import { ApiError } from "./errors";
 
-export type ToastKind = "error" | "warning" | "success" | "info";
+// "progress" is the one non-terminal kind: a spinner bar for an action that runs in
+// the BACKGROUND while the user keeps using the app (see toastPending).
+export type ToastKind = "error" | "warning" | "success" | "info" | "progress";
 
 export interface Toast {
   id: number;
@@ -36,6 +38,14 @@ function armTimer(id: number, ttl: number): void {
   if (ttl > 0) timers.set(id, setTimeout(() => dismissToast(id), ttl));
 }
 
+function addToast(t: Omit<Toast, "id">, ttl: number): number {
+  const id = nextId++;
+  toasts = [...toasts, { ...t, id }];
+  emit();
+  armTimer(id, ttl);
+  return id;
+}
+
 /** Show a toast. A duplicate (same kind+message already up) just refreshes its
  *  timer, so a retried action can't stack five identical bars. */
 export function pushToast(t: Omit<Toast, "id">, ttl: number = DEFAULT_TTL): number {
@@ -44,11 +54,7 @@ export function pushToast(t: Omit<Toast, "id">, ttl: number = DEFAULT_TTL): numb
     armTimer(existing.id, ttl);
     return existing.id;
   }
-  const id = nextId++;
-  toasts = [...toasts, { ...t, id }];
-  emit();
-  armTimer(id, ttl);
-  return id;
+  return addToast(t, ttl);
 }
 
 export function dismissToast(id: number): void {
@@ -116,6 +122,39 @@ export function toastsSuppressed(): boolean {
 /** A green confirmation toast for a completed action ("נמחק", "נשמר"…). Short-lived. */
 export function toastSuccess(message: string, ttl = 3000): number {
   return pushToast({ kind: "success", message }, ttl);
+}
+
+// ── Background progress ───────────────────────────────────────────────────────
+// A destructive action (a delete) must never hold the user hostage in its modal
+// while an IMAP round-trip runs: the dialog closes on confirm, the list updates
+// optimistically, and THIS bar carries the "it's happening" signal — visible,
+// non-blocking, and swapped in place for the outcome by resolveToast.
+
+/** A sticky spinner toast for an op running in the background. Never auto-
+ *  dismisses (only resolveToast / the ✕ ends it), and never dedupes — two
+ *  concurrent deletes each own their bar, so resolving one can't hijack the other. */
+export function toastPending(message: string): number {
+  return addToast({ kind: "progress", message }, 0);
+}
+
+/** End a toastPending bar by swapping it in place for the outcome — same slot, so
+ *  the bar doesn't jump. If the user already dismissed it, the outcome is pushed as
+ *  a fresh toast instead: a failed delete has to be seen either way. Errors stay up
+ *  until acknowledged (ttl 0), like toastError's. */
+export function resolveToast(
+  id: number,
+  kind: ToastKind,
+  message: string,
+  ttl: number = kind === "error" ? 0 : 3000,
+): number {
+  const idx = toasts.findIndex((x) => x.id === id);
+  if (idx === -1) return pushToast({ kind, message }, ttl);
+  const next = toasts.slice();
+  next[idx] = { id, kind, message };
+  toasts = next;
+  emit();
+  armTimer(id, ttl);
+  return id;
 }
 
 // ── Error → toast ─────────────────────────────────────────────────────────────

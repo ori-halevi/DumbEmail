@@ -12,6 +12,7 @@ import { stableId as serverStableId, STABLE_ID_LEN } from "../src/lib/sync/stabl
 import { createMemoryDb, runWithDb } from "../src/lib/db";
 import { getMessagesMissingBody, setMessageBody } from "../src/lib/db/queries";
 import { toReaderHtml } from "../src/lib/mail/reader";
+import { findLinks, firstUrl } from "../src/lib/mail/linkify";
 
 let failures = 0;
 const ok = (name: string) => console.log(`  ✓ ${name}`);
@@ -239,6 +240,51 @@ check("pathological <br>/whitespace body projects in well under a second", () =>
   toReaderHtml(body);
   const ms = Date.now() - t0;
   if (ms > 1000) throw new Error(`took ${ms}ms — a repeat group is backtracking again`);
+});
+
+// ── Plain-text linkifier ──────────────────────────────────────────────────────
+// A text/plain body carries no markup, so its URLs are only clickable because
+// findLinks locates them. Two ways to get this wrong: miss a real link, or swallow
+// text that isn't one (a filename, a version, the period ending the sentence).
+console.log("plain-text linkify:");
+const linksOf = (s: string) => findLinks(s).map((l) => `${l.text}|${l.href}`);
+const linkCase = (name: string, text: string, expected: string[]) =>
+  check(name, () => {
+    const got = linksOf(text);
+    if (got.join(" ") !== expected.join(" ")) {
+      throw new Error(`got [${got.join(", ")}] want [${expected.join(", ")}]`);
+    }
+  });
+
+linkCase("plain https URL", "see https://x.co/a now", ["https://x.co/a|https://x.co/a"]);
+linkCase("bare www gets a scheme", "at www.x.co/a", ["www.x.co/a|https://www.x.co/a"]);
+linkCase("sentence period is not part of the link", "go to https://x.co/a.", [
+  "https://x.co/a|https://x.co/a",
+]);
+linkCase("a bracket the URL never opened is dropped", "(see https://x.co/a)", [
+  "https://x.co/a|https://x.co/a",
+]);
+linkCase("a balanced pair inside the URL is kept", "https://x.co/a_(b)", [
+  "https://x.co/a_(b)|https://x.co/a_(b)",
+]);
+linkCase("two links on one line", "https://a.co and https://b.co/x", [
+  "https://a.co|https://a.co",
+  "https://b.co/x|https://b.co/x",
+]);
+linkCase("filenames and versions are NOT links", "index.js broke in v1.2.3 (see notes.md)", []);
+linkCase("an email address is not linkified", "write to bob@x.co", []);
+check("offsets slice back to the link text", () => {
+  const text = "קישור: https://x.co/a — תודה";
+  const [l] = findLinks(text);
+  if (!l) throw new Error("no link found in an RTL line");
+  if (text.slice(l.start, l.end) !== l.text) throw new Error("start/end don't bound the URL");
+});
+check("firstUrl agrees with the bubble's link", () => {
+  const got = firstUrl("hi www.x.co/a, then https://y.co");
+  if (got !== "https://www.x.co/a") throw new Error(`firstUrl = ${got}`);
+});
+check("firstUrl on a link-free body is null", () => {
+  if (firstUrl("no links here at all") !== null) throw new Error("matched something");
 });
 
 // ── Body self-heal: which rows openThread re-fetches ──────────────────────────

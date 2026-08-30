@@ -9,6 +9,7 @@ import { api } from "@/lib/client/api";
 import type { ContactDTO, FolderMessageBodyDTO, FolderMessageDTO, GroupThreadDTO, SearchResultDTO } from "@/lib/api/dto";
 import { Avatar } from "@/components/Avatar";
 import { HtmlBody } from "@/components/email/HtmlBody";
+import { LinkedText } from "@/components/email/LinkedText";
 import { Header } from "@/components/Header";
 import { ProfileSheet } from "@/components/ProfileSheet";
 import { RenameSheet } from "@/components/RenameSheet";
@@ -36,6 +37,7 @@ import { signatureToAppend, styledBodyHtml, dirFor } from "@/lib/prefs/prefs";
 import type { TFunction } from "@/lib/i18n";
 import { formatListStamp } from "@/lib/client/format";
 import { dropContact, dropThread, getInbox, saveInbox } from "@/lib/client/snapshot";
+import { toastPending, resolveToast } from "@/lib/client/toast";
 import { onUnreadChanged } from "@/lib/client/unread-events";
 import { useSyncHealth, canSyncNow, requestManualRetry } from "@/lib/client/sync-health";
 import { useAccount } from "@/components/screens/AccountContext";
@@ -136,7 +138,6 @@ export function ContactsScreen({
   const [draftsSheetOpen, setDraftsSheetOpen] = useState(false);
   const [draftCompose, setDraftCompose] = useState<DraftsSpaceEntry | null>(null);
   const [confirmDeleteDraft, setConfirmDeleteDraft] = useState<DraftsSpaceEntry | null>(null);
-  const [deletingDraft, setDeletingDraft] = useState(false);
   const reloadDrafts = (force = false) => {
     void api
       .getDraftsSpace(force)
@@ -147,17 +148,19 @@ export function ContactsScreen({
     reloadDrafts();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [accountEmail]);
-  async function deleteSpaceDraft(d: DraftsSpaceEntry) {
-    setDeletingDraft(true);
+  // Discard a draft: dialog closed and row gone at once, a progress toast carries
+  // the mailbox delete, and a failure re-reads to put the draft back.
+  function deleteSpaceDraft(d: DraftsSpaceEntry) {
+    setConfirmDeleteDraft(null);
     setDraftsSpace((prev) => prev.filter((x) => !(x.mailbox === d.mailbox && x.uid === d.uid)));
-    try {
-      await api.discardShelfDraft(d.mailbox, d.uid);
-      setConfirmDeleteDraft(null);
-    } catch {
-      reloadDrafts(true); // restore the row if the delete didn't take
-    } finally {
-      setDeletingDraft(false);
-    }
+    const toastId = toastPending(t("delete.working"));
+    void api
+      .discardShelfDraft(d.mailbox, d.uid)
+      .then(() => resolveToast(toastId, "success", t("chat.deletedOne")))
+      .catch(() => {
+        resolveToast(toastId, "warning", t("chat.shelf.deleteFailed"));
+        reloadDrafts(true); // restore the row if the delete didn't take
+      });
   }
 
   // Set while we're waiting for the history pop that selectTab fires to leave a
@@ -237,11 +240,11 @@ export function ContactsScreen({
   // edited — the group-row counterparts to the contact state above.
   const [menuGroup, setMenuGroup] = useState<GroupThreadDTO | null>(null);
   const [renameGroup, setRenameGroup] = useState<GroupThreadDTO | null>(null);
-  // The contact / group pending a delete-confirmation (null = no dialog), plus a
-  // busy flag while the server purge is in flight.
+  // The contact / group pending a delete-confirmation (null = no dialog). There's no
+  // busy flag: confirming closes the dialog at once, drops the row optimistically and
+  // hands the purge to a progress toast, so the app stays usable meanwhile.
   const [deleteContactTarget, setDeleteContactTarget] = useState<ContactDTO | null>(null);
   const [deleteGroupTarget, setDeleteGroupTarget] = useState<GroupThreadDTO | null>(null);
-  const [deleteBusy, setDeleteBusy] = useState(false);
 
   // Telegram-style multi-select over the chat list: long-press a row to enter,
   // tap to add/remove, then act on the whole selection (mark read/unread, mute,
@@ -595,6 +598,12 @@ export function ContactsScreen({
   // mail actually arrived (scaled to how much); a quiet light-sweep when a manual
   // refresh found nothing. Background polls with nothing new stay silent, and the
   // whole thing is opt-out via prefs — the status pill is the honest signal.
+  //
+  // `count` is ALWAYS the unread-arrivals number, never the sync's raw newCount:
+  // rows also land for mail the user SENT from another client (their Sent copies)
+  // and for mail they already read elsewhere, and raining envelopes at someone for
+  // their own outgoing mail is just wrong. The pill keeps reporting the honest
+  // "N messages added to the app".
   function fireBurst(count: number, manual: boolean) {
     if (!prefs.syncBurst) return;
     if (count <= 0 && !manual) return;
@@ -607,10 +616,10 @@ export function ContactsScreen({
     setStatusError(false);
     setStatus(label);
     try {
-      const { newCount } = await api.sync();
+      const { newCount, unreadArrivals } = await api.sync();
       await reload();
       setStatus(newCount > 0 ? t("chats.added", { count: newCount }) : t("chats.allUpToDate"));
-      fireBurst(newCount, opts?.manual ?? false);
+      fireBurst(unreadArrivals, opts?.manual ?? false);
     } catch (e) {
       setStatusError(true);
       setStatus(e instanceof Error ? e.message : t("chats.syncFailed"));
@@ -642,12 +651,12 @@ export function ContactsScreen({
   const pollingRef = useCallbackRef(async () => {
     if (syncing || loadingOlder || document.visibilityState !== "visible" || !canSyncNow()) return;
     try {
-      const { newCount } = await api.sync();
+      const { newCount, unreadArrivals } = await api.sync();
       await reload();
       if (newCount > 0) {
         setStatusError(false);
         setStatus(t("chats.added", { count: newCount }));
-        fireBurst(newCount, false);
+        fireBurst(unreadArrivals, false);
       }
     } catch {
       /* transient — next tick retries */
@@ -1211,70 +1220,73 @@ export function ContactsScreen({
     }
   }
 
-  // Delete every selected chat/group: purge on the server, drop the ones that
-  // succeeded, and report a partial failure honestly.
+  // Delete every selected chat/group: the rows leave the list the moment the user
+  // confirms, and a progress toast follows the purge. A partial failure is reported
+  // honestly and reconciled by a reload (the local rows survive a failed purge).
   async function bulkDelete() {
     const entries = [...selectedIds]; // [id, kind][] — may mix both kinds on "all"
     if (entries.length === 0) return;
-    setDeleteBusy(true);
+    const pickedGroups = new Set(entries.filter(([, k]) => k === "group").map(([id]) => id));
+    const pickedContacts = new Set(entries.filter(([, k]) => k !== "group").map(([id]) => id));
+    setConfirmBulkDelete(false);
+    exitSelect();
+    for (const id of pickedGroups) dropThread(accountEmail, id);
+    for (const id of pickedContacts) dropContact(accountEmail, id);
+    if (pickedGroups.size) setGroups((prev) => prev.filter((g) => !pickedGroups.has(g.threadId)));
+    if (pickedContacts.size) setContacts((prev) => prev.filter((c) => !pickedContacts.has(c.id)));
+    const toastId = toastPending(
+      entries.length > 1 ? t("delete.workingCount", { count: entries.length }) : t("delete.working"),
+    );
     const results = await Promise.allSettled(
       entries.map(([id, kind]) => (kind === "group" ? api.deleteThread(id) : api.deleteContact(id))),
     );
-    const purgedGroups = new Set<string>();
-    const purgedContacts = new Set<string>();
-    results.forEach((r, i) => {
-      if (r.status !== "fulfilled") return;
-      const [id, kind] = entries[i];
-      if (kind === "group") purgedGroups.add(id);
-      else purgedContacts.add(id);
-    });
-    for (const id of purgedGroups) dropThread(accountEmail, id);
-    for (const id of purgedContacts) dropContact(accountEmail, id);
-    if (purgedGroups.size) setGroups((prev) => prev.filter((g) => !purgedGroups.has(g.threadId)));
-    if (purgedContacts.size) setContacts((prev) => prev.filter((c) => !purgedContacts.has(c.id)));
-    setDeleteBusy(false);
-    setConfirmBulkDelete(false);
-    exitSelect();
-    if (purgedGroups.size + purgedContacts.size < entries.length) {
-      setStatusError(true);
-      setStatus(t("delete.failed"));
+    const failed = results.filter((r) => r.status !== "fulfilled").length;
+    if (failed) {
+      resolveToast(toastId, "error", t("delete.partialFailed"));
+      // Bring the ones that didn't purge back into the list.
+      try {
+        await reload();
+      } catch {
+        /* the next sync reconciles */
+      }
+      return;
     }
+    resolveToast(
+      toastId,
+      "success",
+      entries.length > 1 ? t("delete.doneChats", { count: entries.length }) : t("delete.doneContact"),
+    );
   }
 
-  // Delete a whole contact (every 1:1 topic with them) — optimistically drop it
-  // from the list, then purge on the server. A failure restores it via reload.
+  // Delete a whole contact (every 1:1 topic with them) — the dialog closes and the
+  // row disappears right away; the purge runs behind a progress toast. A failure
+  // restores it via reload.
   async function doDeleteContact(contact: ContactDTO) {
-    setDeleteBusy(true);
+    setDeleteContactTarget(null);
+    dropContact(accountEmail, contact.id);
+    setContacts((prev) => prev.filter((c) => c.id !== contact.id));
+    const toastId = toastPending(t("delete.working"));
     try {
       await api.deleteContact(contact.id);
-      dropContact(accountEmail, contact.id);
-      setContacts((prev) => prev.filter((c) => c.id !== contact.id));
-      setDeleteContactTarget(null);
+      resolveToast(toastId, "success", t("delete.doneContact"));
     } catch (e) {
-      setStatusError(true);
-      setStatus(e instanceof Error ? e.message : t("delete.failed"));
-      setDeleteContactTarget(null);
+      resolveToast(toastId, "error", e instanceof Error ? e.message : t("delete.failed"));
       await reload();
-    } finally {
-      setDeleteBusy(false);
     }
   }
 
   // Delete a whole group (it's a single thread) — same optimistic-then-purge.
   async function doDeleteGroup(group: GroupThreadDTO) {
-    setDeleteBusy(true);
+    setDeleteGroupTarget(null);
+    dropThread(accountEmail, group.threadId);
+    setGroups((prev) => prev.filter((g) => g.threadId !== group.threadId));
+    const toastId = toastPending(t("delete.working"));
     try {
       await api.deleteThread(group.threadId);
-      dropThread(accountEmail, group.threadId);
-      setGroups((prev) => prev.filter((g) => g.threadId !== group.threadId));
-      setDeleteGroupTarget(null);
+      resolveToast(toastId, "success", t("delete.doneGroup"));
     } catch (e) {
-      setStatusError(true);
-      setStatus(e instanceof Error ? e.message : t("delete.failed"));
-      setDeleteGroupTarget(null);
+      resolveToast(toastId, "error", e instanceof Error ? e.message : t("delete.failed"));
       await reload();
-    } finally {
-      setDeleteBusy(false);
     }
   }
 
@@ -2024,7 +2036,6 @@ export function ContactsScreen({
             name: deleteContactTarget.customName || deleteContactTarget.name || deleteContactTarget.email,
           })}
           confirmLabel={t("delete.cta")}
-          busy={deleteBusy}
           onConfirm={() => void doDeleteContact(deleteContactTarget)}
           onCancel={() => setDeleteContactTarget(null)}
         />
@@ -2045,7 +2056,6 @@ export function ContactsScreen({
           }
           body={allGroups ? t("delete.groupsBody") : t("delete.contactsBody")}
           confirmLabel={t("delete.cta")}
-          busy={deleteBusy}
           onConfirm={() => void bulkDelete()}
           onCancel={() => setConfirmBulkDelete(false)}
         />
@@ -2083,7 +2093,6 @@ export function ContactsScreen({
           title={t("delete.groupTitle")}
           body={t("delete.groupBody")}
           confirmLabel={t("delete.cta")}
-          busy={deleteBusy}
           onConfirm={() => void doDeleteGroup(deleteGroupTarget)}
           onCancel={() => setDeleteGroupTarget(null)}
         />
@@ -2237,8 +2246,7 @@ export function ContactsScreen({
           title={t("chat.shelf.deleteTitle")}
           body={t("chat.shelf.deleteBody")}
           confirmLabel={t("chat.delete")}
-          busy={deletingDraft}
-          onConfirm={() => void deleteSpaceDraft(confirmDeleteDraft)}
+          onConfirm={() => deleteSpaceDraft(confirmDeleteDraft)}
           onCancel={() => setConfirmDeleteDraft(null)}
         />
       )}
@@ -2424,9 +2432,10 @@ function FolderOverlay({
     };
   }, [kind, reloadKey]);
 
-  // Run a faithful IMAP action, then drop the row optimistically (a re-open or the
-  // next account sync reconciles). On failure keep the reader open with a note.
-  async function act(msg: FolderMessageDTO, action: "inbox" | "delete") {
+  // Restore the message to the Inbox (un-junk / un-trash). The reader stays open
+  // behind its spinner — it's one quick move and the user is still reading — and a
+  // failure keeps it there with a note.
+  async function act(msg: FolderMessageDTO, action: "inbox") {
     setBusy(true);
     setActionError(false);
     try {
@@ -2435,7 +2444,6 @@ function FolderOverlay({
         s.phase === "ready" ? { ...s, messages: s.messages.filter((m) => m.uid !== msg.uid) } : s,
       );
       setReading(null);
-      setConfirmPurge(null);
     } catch {
       setActionError(true);
     } finally {
@@ -2443,10 +2451,30 @@ function FolderOverlay({
     }
   }
 
+  // Delete: close the reader (and the confirm) at once, drop the row, and let a
+  // progress toast carry the IMAP delete — the same non-blocking shape as every
+  // other delete in the app. A failure re-reads the folder, restoring the row.
+  function deleteMsg(msg: FolderMessageDTO) {
+    setConfirmPurge(null);
+    setReading(null);
+    setActionError(false);
+    setState((s) =>
+      s.phase === "ready" ? { ...s, messages: s.messages.filter((m) => m.uid !== msg.uid) } : s,
+    );
+    const toastId = toastPending(t("delete.working"));
+    void api
+      .folderAction(kind, msg.uid, "delete")
+      .then(() => resolveToast(toastId, "success", t("chat.deletedOne")))
+      .catch(() => {
+        resolveToast(toastId, "error", t("delete.failed"));
+        setReloadKey((k) => k + 1);
+      });
+  }
+
   // The reader's delete button: Spam deletes straight to Trash (recoverable);
   // Trash asks to confirm the irreversible purge.
   function requestDelete(msg: FolderMessageDTO) {
-    if (kind === "spam") void act(msg, "delete");
+    if (kind === "spam") deleteMsg(msg);
     else setConfirmPurge(msg);
   }
 
@@ -2564,8 +2592,7 @@ function FolderOverlay({
           title={t("folders.purgeTitle")}
           body={t("folders.purgeBody")}
           confirmLabel={t("folders.deleteForever")}
-          busy={busy}
-          onConfirm={() => void act(confirmPurge, "delete")}
+          onConfirm={() => deleteMsg(confirmPurge)}
           onCancel={() => setConfirmPurge(null)}
         />
       )}
@@ -2695,7 +2722,7 @@ function FolderReader({
               />
             ) : body.text ? (
               <pre className="whitespace-pre-wrap break-words font-sans text-[0.9375rem] leading-relaxed" dir="auto">
-                {body.text}
+                <LinkedText text={body.text} />
               </pre>
             ) : (
               <CenterMsg icon={<Mail className="h-10 w-10" />} text={t("folders.noBody")} />

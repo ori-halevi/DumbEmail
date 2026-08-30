@@ -17,6 +17,13 @@ export type Burst = { id: number; kind: "rain" | "shimmer"; count: number };
 // number ("נוספו N הודעות"); past a heap this size more letters add nothing.
 const CAP = 14;
 
+// How much of the list the frosted shelf (and the heap resting on it) may cover,
+// as a fraction of its height. Kept LOW on purpose: the flourish is a garnish over
+// the user's chats, not a curtain across them — at ~half the screen it hid the rows
+// people came to read, gradient or no gradient. Both the glass and the pile's
+// ceiling use this, so they always agree.
+const SHELF = 0.3;
+
 export function SyncBurst({ burst, onDone }: { burst: Burst | null; onDone: () => void }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -99,7 +106,7 @@ export function SyncBurst({ burst, onDone }: { burst: Burst | null; onDone: () =
       const floorY = h - 8; // the shelf the heap rests on
       const bins = Math.max(5, Math.floor(w / (EW * 0.8)));
       const binTop = new Array<number>(bins).fill(floorY); // current heap top per column
-      const heapCap = floorY - h * 0.46; // don't let the pile climb past ~46%
+      const heapCap = floorY - h * SHELF; // the pile stops at the shelf's top edge
 
       interface P {
         x: number;
@@ -207,8 +214,9 @@ export function SyncBurst({ burst, onDone }: { burst: Burst | null; onDone: () =
       {burst.kind === "rain" && (
         <div
           ref={glassRef}
-          className="absolute inset-x-0 bottom-0 h-[46%]"
+          className="absolute inset-x-0 bottom-0"
           style={{
+            height: `${SHELF * 100}%`,
             opacity: 0,
             backdropFilter: "blur(2px)",
             WebkitBackdropFilter: "blur(2px)",
