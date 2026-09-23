@@ -52,10 +52,6 @@ export const metadata: Metadata = {
   applicationName: "DumbEmail",
   appleWebApp: { capable: true, title: "DumbEmail", statusBarStyle: "default" },
   icons: { icon: "/icon.svg?v=2", apple: "/icons/apple-touch-icon.png?v=2" },
-  // The app has its own language picker; Chrome's "translate this page?" prompt on
-  // every launch is noise here — and translating would mangle names, addresses and
-  // mail bodies. <meta name="google" content="notranslate"> silences it.
-  other: { google: "notranslate" },
 };
 
 // Resolve the mobile browser-chrome colour from the saved theme on the SERVER, so
@@ -114,6 +110,12 @@ export default async function RootLayout({ children }: { children: React.ReactNo
       suppressHydrationWarning
     >
       <head>
+        {/* The app has its own language picker; Chrome's "Translate page? Hebrew to
+            Hebrew" bar on every launch is noise — and translating would mangle names,
+            addresses and mail bodies. Chrome only reads this meta from <head>, so it
+            lives HERE, not in `metadata`: Next streams metadata into <body> for
+            dynamic pages, where Chrome never sees it (verified on the phone). */}
+        <meta name="google" content="notranslate" />
         {/* Browsers wipe the `nonce` attribute from the DOM after applying the CSP
             (anti-exfiltration), so React reads it back as "" during hydration and
             flags a mismatch against the real nonce in the payload. Benign — the
