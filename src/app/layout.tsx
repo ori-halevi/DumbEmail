@@ -52,6 +52,10 @@ export const metadata: Metadata = {
   applicationName: "DumbEmail",
   appleWebApp: { capable: true, title: "DumbEmail", statusBarStyle: "default" },
   icons: { icon: "/icon.svg?v=2", apple: "/icons/apple-touch-icon.png?v=2" },
+  // The app has its own language picker; Chrome's "translate this page?" prompt on
+  // every launch is noise here — and translating would mangle names, addresses and
+  // mail bodies. <meta name="google" content="notranslate"> silences it.
+  other: { google: "notranslate" },
 };
 
 // Resolve the mobile browser-chrome colour from the saved theme on the SERVER, so
@@ -105,6 +109,8 @@ export default async function RootLayout({ children }: { children: React.ReactNo
       data-theme={initialPrefs.theme}
       data-wallpaper={initialPrefs.chatWallpaper}
       data-vw={initialVw}
+      // With the meta above: never offer or apply machine translation to the app.
+      translate="no"
       suppressHydrationWarning
     >
       <head>

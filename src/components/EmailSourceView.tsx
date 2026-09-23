@@ -15,7 +15,6 @@ import { useBackClose } from "@/components/util/useBackClose";
 import { usePrefs } from "@/components/prefs/PrefsProvider";
 import { api } from "@/lib/client/api";
 import { linkifyHtml } from "@/lib/mail/linkify";
-import { installExternalLinks } from "@/lib/client/external-links";
 
 // Wrap the fidelity-sanitized body in a self-contained white-page document for a
 // sandboxed iframe. Remote images stay hidden until the reader opts in; when they
@@ -120,11 +119,6 @@ export function EmailSourceView({
 
   const onIframeLoad = useCallback(() => {
     refit();
-    // The iframe's link taps never bubble out to the app's document-level handler,
-    // so route them to the device browser from inside (a fresh document per load,
-    // so the listener goes with it — nothing to uninstall).
-    const doc = iframeRef.current?.contentDocument;
-    if (doc) installExternalLinks(doc);
     // Images finish loading after the document does, changing the content width —
     // re-fit as each lands so the default view still shows the whole email.
     const body = getBody();

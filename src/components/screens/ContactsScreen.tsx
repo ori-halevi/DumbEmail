@@ -10,7 +10,6 @@ import type { ContactDTO, FolderMessageBodyDTO, FolderMessageDTO, GroupThreadDTO
 import { Avatar } from "@/components/Avatar";
 import { HtmlBody } from "@/components/email/HtmlBody";
 import { LinkedText } from "@/components/email/LinkedText";
-import { openExternal } from "@/lib/client/external-links";
 import { Header } from "@/components/Header";
 import { ProfileSheet } from "@/components/ProfileSheet";
 import { RenameSheet } from "@/components/RenameSheet";
@@ -1298,7 +1297,7 @@ export function ContactsScreen({
     try {
       const res = await api.unsubscribe(contactId);
       if (res.method === "http" && res.url) {
-        openExternal(res.url);
+        window.open(res.url, "_blank", "noopener");
         setStatus(t("chats.unsubOpened"));
       } else {
         setStatus(t("chats.unsubSent"));

@@ -117,7 +117,6 @@ import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { fontFamilyFor, activeSignatureBody, signatureToAppend, dirFor } from "@/lib/prefs/prefs";
 import { HtmlBody } from "@/components/email/HtmlBody";
 import { LinkedText } from "@/components/email/LinkedText";
-import { openExternal } from "@/lib/client/external-links";
 import { firstUrl } from "@/lib/mail/linkify";
 import { BottomSheet, SheetRow } from "@/components/ui/BottomSheet";
 import { ContextMenu, type ContextMenuItem } from "@/components/ui/ContextMenu";
@@ -2220,7 +2219,7 @@ export function ChatScreen({
       if (res.method === "http" && res.url) {
         // Only a link: the sender wants a human on their page, so say so plainly
         // rather than pretending the request is done.
-        openExternal(res.url);
+        window.open(res.url, "_blank", "noopener");
         setLeaveConfirm(false);
         // Info, not an error — nothing went wrong, the sender simply insists on
         // a page. (The red in-chat bar would read as a failure.)
