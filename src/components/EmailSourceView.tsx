@@ -15,6 +15,7 @@ import { useBackClose } from "@/components/util/useBackClose";
 import { usePrefs } from "@/components/prefs/PrefsProvider";
 import { api } from "@/lib/client/api";
 import { linkifyHtml } from "@/lib/mail/linkify";
+import { installInAppLinks } from "@/lib/client/in-app-links";
 
 // Wrap the fidelity-sanitized body in a self-contained white-page document for a
 // sandboxed iframe. Remote images stay hidden until the reader opts in; when they
@@ -119,6 +120,11 @@ export function EmailSourceView({
 
   const onIframeLoad = useCallback(() => {
     refit();
+    // A link to DumbEmail itself must navigate the app, not open a second instance;
+    // the iframe's clicks never reach the app's document-level handler, so hook its
+    // own document (fresh per load — the listener goes with it).
+    const frameDoc = iframeRef.current?.contentDocument;
+    if (frameDoc) installInAppLinks(frameDoc);
     // Images finish loading after the document does, changing the content width —
     // re-fit as each lands so the default view still shows the whole email.
     const body = getBody();
