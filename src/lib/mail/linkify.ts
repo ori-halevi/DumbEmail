@@ -81,3 +81,56 @@ export function firstUrl(text: string | null): string | null {
   if (!text) return null;
   return findLinks(text)[0]?.href ?? null;
 }
+
+// An HTML entity that closes a URL typed into rich text. The composer escapes what
+// the user typed, so "<https://x.co>" arrives as "&lt;https://x.co&gt;" — and the
+// raw matcher would otherwise run the link on through the "&gt;".
+const URL_STOP_ENTITY = /&(?:lt|gt|quot|apos|nbsp|#0*(?:34|39|60|62|160)|#x0*(?:22|27|3c|3e|a0));/i;
+
+// Tags whose text is never linkified: an existing link (don't nest anchors), and
+// blocks that aren't prose at all.
+const SKIP_TAGS = new Set(["a", "style", "script", "title", "textarea", "button", "code", "pre"]);
+
+/**
+ * Make the bare URLs inside an HTML body clickable — the rich-text twin of
+ * findLinks. A message typed in our own composer is sent as HTML (the editor's
+ * markup), and a URL typed there is just text inside it: without this it renders
+ * dead, while the very same text sent plain would be a link.
+ *
+ * Only TEXT outside an existing <a> (and outside non-prose blocks) is touched;
+ * tags and attributes pass through byte for byte. Entities are left encoded, which
+ * is exactly right for the href too: "?a=1&amp;b=2" in an attribute decodes back
+ * to "?a=1&b=2". The anchors match what sanitizeEmailHtml emits for rich mail.
+ */
+export function linkifyHtml(html: string): string {
+  if (!html || !/https?:\/\/|www\./i.test(html)) return html;
+  let skipDepth = 0;
+  // Tag or text, in document order. Comments are consumed whole as "tags".
+  return html.replace(/<!--[\s\S]*?-->|<\/?([a-zA-Z][a-zA-Z0-9]*)\b[^>]*>|[^<]+|</g, (chunk, tag) => {
+    if (tag !== undefined) {
+      const name = tag.toLowerCase();
+      if (SKIP_TAGS.has(name)) {
+        if (chunk[1] === "/") skipDepth = Math.max(0, skipDepth - 1);
+        else if (!chunk.endsWith("/>")) skipDepth++;
+      }
+      return chunk;
+    }
+    if (chunk[0] === "<" || skipDepth > 0) return chunk;
+    const links = findLinks(chunk);
+    if (links.length === 0) return chunk;
+    let out = "";
+    let last = 0;
+    for (const link of links) {
+      // Search one char past the link: findLinks already trimmed the entity's own
+      // closing ";" as sentence punctuation, leaving a bare "&gt" behind.
+      const stop = chunk.slice(link.start, link.end + 1).search(URL_STOP_ENTITY);
+      const text = stop >= 0 ? trimTrailing(link.text.slice(0, stop)) : link.text;
+      if (!text || /^www\.$/i.test(text)) continue;
+      const end = link.start + text.length;
+      out += chunk.slice(last, link.start);
+      out += `<a href="${absolute(text)}" target="_blank" rel="noopener noreferrer nofollow">${text}</a>`;
+      last = end;
+    }
+    return out + chunk.slice(last);
+  });
+}

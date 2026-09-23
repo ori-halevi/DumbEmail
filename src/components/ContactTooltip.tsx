@@ -139,7 +139,7 @@ export function ContactTooltip({ email, name, senderType, className, dir, childr
           <div
             ref={bubbleRef}
             role="tooltip"
-            className="fixed z-[100] max-w-[min(20rem,90vw)] rounded-lg px-3 py-2 text-xs shadow-lg"
+            className="m-pop fixed z-[100] max-w-[min(20rem,90vw)] rounded-lg px-3 py-2 text-xs shadow-lg"
             style={{
               top: coords?.top ?? 0,
               left: coords?.left ?? 0,

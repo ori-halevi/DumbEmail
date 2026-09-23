@@ -105,6 +105,7 @@ import { usePrefs } from "@/components/prefs/PrefsProvider";
 import { useCallbackRef } from "@/components/util/useCallbackRef";
 import { useOnEscape } from "@/components/util/useOnEscape";
 import { useBackClose, useScreenBack } from "@/components/util/useBackClose";
+import { useAnimatedClose } from "@/components/util/useAnimatedClose";
 import { useHasFinePointer } from "@/components/util/useIsDesktop";
 import { useKeyboardViewport } from "@/components/util/useKeyboardViewport";
 import { handleComposerSendKey } from "@/components/util/composerSendKeys";
@@ -116,6 +117,7 @@ import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { fontFamilyFor, activeSignatureBody, signatureToAppend, dirFor } from "@/lib/prefs/prefs";
 import { HtmlBody } from "@/components/email/HtmlBody";
 import { LinkedText } from "@/components/email/LinkedText";
+import { openExternal } from "@/lib/client/external-links";
 import { firstUrl } from "@/lib/mail/linkify";
 import { BottomSheet, SheetRow } from "@/components/ui/BottomSheet";
 import { ContextMenu, type ContextMenuItem } from "@/components/ui/ContextMenu";
@@ -2218,7 +2220,7 @@ export function ChatScreen({
       if (res.method === "http" && res.url) {
         // Only a link: the sender wants a human on their page, so say so plainly
         // rather than pretending the request is done.
-        window.open(res.url, "_blank", "noopener");
+        openExternal(res.url);
         setLeaveConfirm(false);
         // Info, not an error — nothing went wrong, the sender simply insists on
         // a page. (The red in-chat bar would read as a failure.)
@@ -3185,7 +3187,7 @@ export function ChatScreen({
               />
               <div
                 role="menu"
-                className="absolute bottom-full end-2 z-30 mb-2 w-64 overflow-hidden rounded-xl py-1 shadow-lg"
+                className="m-pop absolute bottom-full end-2 z-30 mb-2 w-64 origin-bottom overflow-hidden rounded-xl py-1 shadow-lg"
                 style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
               >
                 <div
@@ -3417,7 +3419,7 @@ export function ChatScreen({
               />
               <div
                 role="menu"
-                className="absolute bottom-full end-2 z-30 mb-2 w-64 overflow-hidden rounded-xl py-1 shadow-lg"
+                className="m-pop absolute bottom-full end-2 z-30 mb-2 w-64 origin-bottom overflow-hidden rounded-xl py-1 shadow-lg"
                 style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
               >
                 {/* Reply in another chat — email can't carry a real cross-thread
@@ -3718,7 +3720,7 @@ export function ChatScreen({
               />
               <div
                 role="menu"
-                className="absolute bottom-full end-0 z-30 mb-2 w-48 overflow-hidden rounded-xl py-1 shadow-lg"
+                className="m-pop absolute bottom-full end-0 z-30 mb-2 w-48 origin-bottom overflow-hidden rounded-xl py-1 shadow-lg"
                 style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
               >
                 <button
@@ -5220,7 +5222,7 @@ function MessageRecipientsSheet({
   // `position: fixed` overlay inside that one bubble instead of the viewport.
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-2 p-4"
+      className="m-backdrop fixed inset-0 z-50 flex flex-col items-center justify-center gap-2 p-4"
       style={{
         background: "rgba(0,0,0,0.35)",
         backdropFilter: "blur(7px)",
@@ -5399,12 +5401,12 @@ function DetailsOverlay({
   const [renaming, setRenaming] = useState(false);
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col"
+      className="m-backdrop fixed inset-0 z-50 flex flex-col"
       style={{ background: "rgba(0,0,0,0.4)" }}
       onClick={onClose}
     >
       <div
-        className="scroll-area mt-auto max-h-[85%] overflow-y-auto rounded-t-2xl"
+        className="m-sheet scroll-area mt-auto max-h-[85%] overflow-y-auto rounded-t-2xl"
         style={{ background: "var(--chat-panel)" }}
         onClick={(e) => e.stopPropagation()}
         dir="rtl"
@@ -5947,6 +5949,10 @@ function Bubble({
   const onTouchStart = (e: React.TouchEvent) => {
     if (pending) return;
     lastTouchRef.current = Date.now();
+    // A fresh gesture. A swipe or long-press usually ends WITHOUT a synthesized
+    // click, so the suppress flag it armed would otherwise linger and eat the next
+    // genuine tap — typically on a link, which then silently did nothing.
+    suppressClickRef.current = false;
     const t = e.touches[0];
     touchRef.current = { x: t.clientX, y: t.clientY, mode: "none" };
     if (!selectionMode) {
@@ -6522,16 +6528,18 @@ function DeleteConfirm({
   onConfirm: () => void;
 }) {
   const t = useT();
-  useOnEscape(onCancel);
-  useBackClose(onCancel);
+  const { closing, requestClose: cancel } = useAnimatedClose(onCancel);
+  useOnEscape(cancel);
+  useBackClose(cancel);
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center p-6"
+      className="m-backdrop fixed inset-0 z-[60] flex items-center justify-center p-6"
       style={{ background: "rgba(0,0,0,0.45)" }}
-      onClick={onCancel}
+      onClick={cancel}
+      data-closing={closing || undefined}
     >
       <div
-        className="w-full max-w-xs rounded-2xl p-4"
+        className="m-pop w-full max-w-xs rounded-2xl p-4"
         style={{ background: "var(--chat-panel)" }}
         onClick={(e) => e.stopPropagation()}
         dir="rtl"
@@ -6555,7 +6563,7 @@ function DeleteConfirm({
         </p>
         <div className="flex justify-end gap-2">
           <button
-            onClick={onCancel}
+            onClick={cancel}
             className="rounded-full px-4 py-1.5 text-sm font-medium"
             style={{ background: "var(--chat-header)" }}
           >

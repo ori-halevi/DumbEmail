@@ -32,7 +32,7 @@ export function ContextMenu({
     <div
       ref={floatingRef}
       role="menu"
-      className="fixed z-[100] min-w-44 overflow-hidden rounded-xl py-1 shadow-lg"
+      className="m-pop fixed z-[100] min-w-44 overflow-hidden rounded-xl py-1 shadow-lg"
       style={{
         top: coords?.top ?? 0,
         left: coords?.left ?? 0,

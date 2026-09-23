@@ -12,7 +12,7 @@ import { stableId as serverStableId, STABLE_ID_LEN } from "../src/lib/sync/stabl
 import { createMemoryDb, runWithDb } from "../src/lib/db";
 import { getMessagesMissingBody, setMessageBody } from "../src/lib/db/queries";
 import { toReaderHtml } from "../src/lib/mail/reader";
-import { findLinks, firstUrl } from "../src/lib/mail/linkify";
+import { findLinks, firstUrl, linkifyHtml } from "../src/lib/mail/linkify";
 
 let failures = 0;
 const ok = (name: string) => console.log(`  ✓ ${name}`);
@@ -286,6 +286,47 @@ check("firstUrl agrees with the bubble's link", () => {
 check("firstUrl on a link-free body is null", () => {
   if (firstUrl("no links here at all") !== null) throw new Error("matched something");
 });
+
+// ── Rich-text linkifier ───────────────────────────────────────────────────────
+// A message typed in our composer is sent as HTML, so a URL in it is text inside
+// markup — dead unless linkifyHtml wraps it. It must never touch markup, never
+// nest an anchor inside an existing one, and stop a link at an escaped bracket.
+console.log("rich-text linkify:");
+const anchorOf = (u: string, text = u) =>
+  `<a href="${u}" target="_blank" rel="noopener noreferrer nofollow">${text}</a>`;
+const htmlCase = (name: string, html: string, expected: string) =>
+  check(name, () => {
+    const got = linkifyHtml(html);
+    if (got !== expected) throw new Error(`got ${got}
+      want ${expected}`);
+  });
+htmlCase(
+  "a URL typed in the composer becomes a link",
+  '<div dir="auto">ראה https://x.co/a.</div>',
+  `<div dir="auto">ראה ${anchorOf("https://x.co/a")}.</div>`,
+);
+htmlCase("bare www gets a scheme", "<p>www.x.co</p>", `<p>${anchorOf("https://www.x.co", "www.x.co")}</p>`);
+htmlCase(
+  "an existing anchor is left alone (no nesting)",
+  '<a href="https://x.co">https://x.co</a> and https://y.co',
+  `<a href="https://x.co">https://x.co</a> and ${anchorOf("https://y.co")}`,
+);
+htmlCase(
+  "attributes are never rewritten",
+  '<img alt="https://x.co" src="data:,"><span style="color:red">hi</span>',
+  '<img alt="https://x.co" src="data:,"><span style="color:red">hi</span>',
+);
+htmlCase(
+  "an escaped closing bracket ends the link",
+  "&lt;https://x.co/a&gt;",
+  `&lt;${anchorOf("https://x.co/a")}&gt;`,
+);
+htmlCase(
+  "an encoded ampersand stays encoded in href and text",
+  "https://x.co/?a=1&amp;b=2",
+  anchorOf("https://x.co/?a=1&amp;b=2"),
+);
+htmlCase("link-free html is returned untouched", "<b>no links</b>", "<b>no links</b>");
 
 // ── Body self-heal: which rows openThread re-fetches ──────────────────────────
 // getMessagesMissingBody decides when a STORED body is re-downloaded. Besides "no

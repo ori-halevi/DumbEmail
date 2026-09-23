@@ -3,6 +3,7 @@
 import { AlertTriangle, Loader2, Trash2 } from "lucide-react";
 import { useOnEscape } from "@/components/util/useOnEscape";
 import { useBackClose } from "@/components/util/useBackClose";
+import { useAnimatedClose } from "@/components/util/useAnimatedClose";
 import { useT } from "@/components/prefs/PrefsProvider";
 
 // A small destructive-confirmation dialog, shared by the topic / group / contact
@@ -32,17 +33,19 @@ export function ConfirmDialog({
   // While the destructive op is in flight, dismissals must be inert — a backdrop
   // tap / Esc / Back mid-delete would unmount the dialog while the request keeps
   // running, desyncing the UI from the server. Buttons are already disabled.
-  const cancel = busy ? () => {} : onCancel;
+  const { closing, requestClose } = useAnimatedClose(onCancel);
+  const cancel = busy ? () => {} : requestClose;
   useOnEscape(cancel);
   useBackClose(cancel);
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center p-6"
+      className="m-backdrop fixed inset-0 z-[60] flex items-center justify-center p-6"
       style={{ background: "rgba(0,0,0,0.45)" }}
       onClick={cancel}
+      data-closing={closing || undefined}
     >
       <div
-        className="w-full max-w-xs rounded-2xl p-4"
+        className="m-pop w-full max-w-xs rounded-2xl p-4"
         style={{ background: "var(--chat-panel)" }}
         onClick={(e) => e.stopPropagation()}
         dir="auto"
@@ -61,7 +64,7 @@ export function ConfirmDialog({
         </p>
         <div className="flex justify-end gap-2">
           <button
-            onClick={onCancel}
+            onClick={cancel}
             disabled={busy}
             className="rounded-full px-4 py-1.5 text-sm font-medium disabled:opacity-50"
             style={{ background: "var(--chat-header)" }}

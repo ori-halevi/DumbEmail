@@ -13,6 +13,7 @@ import { makeSnippet, normalizeEmail } from "../utils";
 import { sanitizePrefs, DEFAULT_PREFS } from "../prefs/prefs";
 import { textToHtml } from "../mail/quote";
 import { sanitizeEmailHtml } from "../mail/html";
+import { linkifyHtml } from "../mail/linkify";
 import {
   connectForAccount,
   appendToSentMailbox,
@@ -562,12 +563,12 @@ export async function sendReply(account: AccountRow, input: SendInput): Promise<
     : cleanRecipients([...(input.bcc ?? []), ...silentMembers], bccSeen);
   const asField = (r: Recipient) => (r.name ? { name: r.name, address: r.address } : r.address);
 
-  // The HTML part: a sanitized version of the composed rich text (with its RTL
+  // The HTML part: a sanitized, linkified version of the composed rich text (with its RTL
   // wrapper kept), or a linkified projection of the plain text. Sent as
   // multipart/alternative so recipients get proper rich text.
   const bodyHtml =
     input.bodyHtml && input.bodyHtml.trim()
-      ? `<div dir="auto">${sanitizeEmailHtml(input.bodyHtml)}</div>`
+      ? `<div dir="auto">${linkifyHtml(sanitizeEmailHtml(input.bodyHtml))}</div>`
       : textToHtml(input.body);
 
   // Quote the answered message into the reply by default (real-email behavior) — this
@@ -737,7 +738,7 @@ export async function saveDraft(
 
   const bodyHtml =
     input.bodyHtml && input.bodyHtml.trim()
-      ? `<div dir="auto">${sanitizeEmailHtml(input.bodyHtml)}</div>`
+      ? `<div dir="auto">${linkifyHtml(sanitizeEmailHtml(input.bodyHtml))}</div>`
       : textToHtml(input.body);
   // A reply draft stores only the TYPED text — deliberately NOT the quote. The quote is
   // send-time boilerplate that sendReply appends; baking it into the draft body would
@@ -799,7 +800,7 @@ export async function saveNewDraft(
   const messageId = `<${crypto.randomUUID()}@${domain}>`;
   const bodyHtml =
     input.bodyHtml && input.bodyHtml.trim()
-      ? `<div dir="auto">${sanitizeEmailHtml(input.bodyHtml)}</div>`
+      ? `<div dir="auto">${linkifyHtml(sanitizeEmailHtml(input.bodyHtml))}</div>`
       : textToHtml(input.body);
   const fromAddr = resolveFrom(account, input.fromAddress, input.sendAsAddresses);
   const asField = (r: Recipient) => (r.name ? { name: r.name, address: r.address } : r.address);
@@ -909,10 +910,10 @@ export async function composeNew(
   const transport = buildTransport(account);
   const asField = (r: Recipient) => (r.name ? { name: r.name, address: r.address } : r.address);
 
-  // Rich HTML from the composer (sanitized), else a linkified text projection.
+  // Rich HTML from the composer (sanitized + URLs linked), else a linkified text projection.
   const bodyHtml =
     input.bodyHtml && input.bodyHtml.trim()
-      ? `<div dir="auto">${sanitizeEmailHtml(input.bodyHtml)}</div>`
+      ? `<div dir="auto">${linkifyHtml(sanitizeEmailHtml(input.bodyHtml))}</div>`
       : textToHtml(input.body);
 
   const fromAddr = resolveFrom(account, input.fromAddress, input.sendAsAddresses);

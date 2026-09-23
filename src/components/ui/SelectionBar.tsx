@@ -18,7 +18,7 @@ export function SelectionBar({
   const t = useT();
   return (
     <div
-      className="flex items-center gap-1 px-2 py-2"
+      className="m-fade flex items-center gap-1 px-2 py-2"
       style={{ background: "var(--chat-header)", borderBottom: "1px solid var(--border)" }}
     >
       <SelectionAction onClick={onCancel} label={t("chat.cancelSelection")} icon={<X className="h-5 w-5" />} />

@@ -687,3 +687,143 @@ body.dragging-x * {
     opacity: 0.55;
   }
 }
+
+/* ── Motion ──────────────────────────────────────────────────────────────────
+   One vocabulary for everything that appears, leaves or changes place, so the
+   whole app moves the same way (Telegram-like: quick, decelerating, never
+   bouncy). Use the classes; don't hand-roll new keyframes per component.
+
+     .m-backdrop  a dimmed scrim fading in behind an overlay
+     .m-sheet     a bottom sheet rising (a centered modal popping on desktop)
+     .m-pop       a dialog / menu / popover scaling in from its anchor
+     .m-screen    a full-screen overlay entering like a pushed screen
+     .m-pane      a desktop pane's content settling in when it changes
+     .m-fade      a plain fade (content swapping in place)
+   An overlay that animates its EXIT sets data-closing on its root; the same
+   classes then play in reverse (see BottomSheet / ConfirmDialog).
+
+   Fill mode is `backwards`, never `both`: a transform left applied after the
+   animation turns the element into the containing block for every
+   position:fixed descendant — a sheet opened from inside would then be trapped
+   in the panel instead of covering the viewport. */
+:root {
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in: cubic-bezier(0.4, 0, 1, 1);
+  --dur-fast: 160ms;
+  --dur: 240ms;
+  /* The side a pushed screen comes in from: the inline END (right in LTR, left
+     in RTL), like the platform navigation stacks. */
+  --push-from: 28px;
+}
+:root[dir="rtl"] {
+  --push-from: -28px;
+}
+@keyframes m-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes m-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes m-rise-in {
+  from {
+    transform: translateY(100%);
+  }
+}
+@keyframes m-sink-out {
+  to {
+    transform: translateY(100%);
+  }
+}
+@keyframes m-pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+}
+@keyframes m-pop-out {
+  to {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+@keyframes m-push-in {
+  from {
+    opacity: 0;
+    transform: translateX(var(--push-from));
+  }
+}
+@keyframes m-push-out {
+  to {
+    opacity: 0;
+    transform: translateX(var(--push-from));
+  }
+}
+@keyframes m-settle-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+.m-backdrop,
+.m-fade {
+  animation: m-fade-in var(--dur-fast) ease-out backwards;
+}
+.m-sheet {
+  animation: m-rise-in var(--dur) var(--ease-out) backwards;
+}
+/* ≥640px (Tailwind sm:) the sheet is a centered modal — it pops, not rises. */
+@media (min-width: 640px) {
+  .m-sheet {
+    animation-name: m-pop-in;
+  }
+}
+.m-pop {
+  animation: m-pop-in var(--dur-fast) var(--ease-out) backwards;
+}
+.m-screen {
+  animation: m-push-in var(--dur) var(--ease-out) backwards;
+}
+.m-pane {
+  animation: m-settle-in var(--dur) var(--ease-out) backwards;
+}
+[data-closing] {
+  pointer-events: none;
+}
+[data-closing] .m-backdrop,
+[data-closing].m-backdrop {
+  animation: m-fade-out var(--dur-fast) var(--ease-in) forwards;
+}
+[data-closing] .m-sheet {
+  animation: m-sink-out var(--dur-fast) var(--ease-in) forwards;
+}
+@media (min-width: 640px) {
+  [data-closing] .m-sheet {
+    animation-name: m-pop-out;
+  }
+}
+[data-closing] .m-pop {
+  animation: m-pop-out var(--dur-fast) var(--ease-in) forwards;
+}
+[data-closing] .m-screen,
+[data-closing].m-screen {
+  animation: m-push-out var(--dur-fast) var(--ease-in) forwards;
+}
+/* Reduced motion: things still appear and leave softly, but nothing travels. */
+@media (prefers-reduced-motion: reduce) {
+  .m-sheet,
+  .m-pop,
+  .m-screen,
+  .m-pane {
+    animation-name: m-fade-in;
+  }
+  [data-closing] .m-sheet,
+  [data-closing] .m-pop,
+  [data-closing] .m-screen,
+  [data-closing].m-screen {
+    animation-name: m-fade-out;
+  }
+}

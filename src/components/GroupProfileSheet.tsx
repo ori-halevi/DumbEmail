@@ -176,7 +176,7 @@ export function GroupProfileSheet({
   ];
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col" style={{ background: "var(--chat-panel)" }}>
+    <div className="m-screen fixed inset-0 z-50 flex flex-col" style={{ background: "var(--chat-panel)" }}>
       {/* Top bar */}
       <div
         className="flex items-center gap-3 px-3 py-3"

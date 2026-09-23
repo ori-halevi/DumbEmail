@@ -6,13 +6,15 @@ import { useT } from "@/components/prefs/PrefsProvider";
 import { useOnEscape } from "@/components/util/useOnEscape";
 import { useBackClose } from "@/components/util/useBackClose";
 import { useKeyboardViewport } from "@/components/util/useKeyboardViewport";
+import { useAnimatedClose } from "@/components/util/useAnimatedClose";
 
 // How far the sheet must be dragged down before release dismisses it.
 const SWIPE_DISMISS_PX = 90;
 
 // The app's standard modal idiom: a dimmed backdrop with a panel that slides up
 // from the bottom (WhatsApp/Telegram-style). Dismiss by tapping outside, Esc,
-// the device Back button, or dragging the grabber down.
+// the device Back button, or dragging the grabber down — each of which slides it
+// back down (the .m-backdrop / .m-sheet motion classes).
 export function BottomSheet({
   onClose,
   title,
@@ -28,8 +30,11 @@ export function BottomSheet({
   tall?: boolean;
 }) {
   const t = useT();
-  useOnEscape(onClose);
-  useBackClose(onClose);
+  // Dismissals the sheet itself owns slide it back down first; a close the
+  // parent decides (a row picked) unmounts at once.
+  const { closing, requestClose } = useAnimatedClose(onClose);
+  useOnEscape(requestClose);
+  useBackClose(requestClose);
   // Clamp the whole overlay to the visual viewport so an input inside the sheet
   // (rename, etc.) stays above the on-screen keyboard instead of behind it.
   const containerRef = useRef<HTMLDivElement>(null);
@@ -63,24 +68,36 @@ export function BottomSheet({
   function onGrabEnd(e: React.TouchEvent) {
     if (dragStart.current == null || !panelRef.current) return;
     const dy = Math.max(0, e.changedTouches[0].clientY - dragStart.current);
-    panelRef.current.style.transform = "";
     dragStart.current = null;
-    if (dy > SWIPE_DISMISS_PX) onClose();
+    if (dy > SWIPE_DISMISS_PX) {
+      // Leave the panel where the finger let go: the exit animation carries it
+      // the rest of the way down from there, instead of snapping up first.
+      requestClose();
+      return;
+    }
+    // Released short: glide back up rather than jump.
+    const panel = panelRef.current;
+    panel.style.transition = "transform var(--dur-fast) var(--ease-out)";
+    panel.style.transform = "";
+    setTimeout(() => {
+      panel.style.transition = "";
+    }, 200);
   }
 
   return (
     <div
       ref={containerRef}
       className="fixed inset-0 z-50 flex flex-col justify-end sm:justify-center"
-      onClick={onClose}
+      onClick={requestClose}
+      data-closing={closing || undefined}
     >
-      <div className="absolute inset-0 bg-black/40" />
+      <div className="m-backdrop absolute inset-0 bg-black/40" />
       <div
         ref={panelRef}
         // Mobile: a bottom sheet (rounded top, safe-area inset, drag-to-dismiss).
         // Desktop (sm:): a centered, fully-rounded modal with a ✕ — a mouse can't
         // grab-drag and a sheet sliding from the bottom reads wrong on a big screen.
-        className={`relative z-10 mx-auto flex max-h-full w-full max-w-2xl flex-col rounded-t-2xl pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:max-w-md sm:rounded-2xl sm:pb-3 ${tall ? "h-[92vh] sm:h-[85vh]" : ""}`}
+        className={`m-sheet relative z-10 mx-auto flex max-h-full w-full max-w-2xl flex-col rounded-t-2xl pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:max-w-md sm:rounded-2xl sm:pb-3 ${tall ? "h-[92vh] sm:h-[85vh]" : ""}`}
         style={{ background: "var(--chat-panel)" }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -95,7 +112,7 @@ export function BottomSheet({
         </div>
         {/* Desktop close button (the grabber's mouse-friendly counterpart). */}
         <button
-          onClick={onClose}
+          onClick={requestClose}
           aria-label={t("common.close")}
           className="absolute end-2 top-2 hidden h-8 w-8 items-center justify-center rounded-full transition-colors hover:bg-black/5 sm:flex"
           style={{ color: "var(--muted)" }}

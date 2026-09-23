@@ -174,7 +174,14 @@ export function ChatsShell({
         {navPane}
         {showTopics ? (
           <>
-            <div ref={topicsPaneRef} className="h-full shrink-0" style={{ width: layout.topicsW }}>
+            {/* Keyed per contact so a newly picked contact's topics settle in
+                (.m-pane) — the rest of the shell stays perfectly still. */}
+            <div
+              key={contactId}
+              ref={topicsPaneRef}
+              className="m-pane h-full shrink-0"
+              style={{ width: layout.topicsW }}
+            >
               <ThreadsScreen
                 key={contactId}
                 contactId={contactId}
@@ -198,7 +205,8 @@ export function ChatsShell({
         ) : !isGroup && topicsCollapsed ? (
           <TopicsReopenStrip onClick={() => update({ topicsCollapsed: false })} />
         ) : null}
-        <div className="h-full min-w-0 flex-1">
+        {/* Keyed per conversation: opening one settles it in (.m-pane). */}
+        <div key={threadId ? `${contactId}/${threadId}` : "empty"} className="m-pane h-full min-w-0 flex-1">
           {threadId ? (
             <ChatScreen
               key={`${contactId}/${threadId}`}

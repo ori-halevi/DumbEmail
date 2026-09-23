@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { EyeOff, Image as ImageIcon, Maximize2 } from "lucide-react";
 import { usePrefs, useT } from "@/components/prefs/PrefsProvider";
 import { toReaderHtml } from "@/lib/mail/reader";
+import { linkifyHtml } from "@/lib/mail/linkify";
 import { EmailSourceView } from "@/components/EmailSourceView";
 
 // Shared rich-email renderer — used by the chat bubbles AND the Spam/Trash reader.
@@ -114,7 +115,7 @@ function EmailControls({
 // Renders sanitized email HTML with a toolbar: a clean/original view toggle, a
 // reversible show/hide for held-back remote images, and "show original".
 export function HtmlBody({
-  html,
+  html: sanitizedHtml,
   className,
   style,
   messageId,
@@ -130,6 +131,9 @@ export function HtmlBody({
   loadSource?: () => Promise<string>;
 }) {
   const { prefs } = usePrefs();
+  // A URL that's only TEXT inside the markup (anything typed in a composer that
+  // sends HTML — ours included) becomes a link, like it does in a plain-text body.
+  const html = useMemo(() => linkifyHtml(sanitizedHtml), [sanitizedHtml]);
   const ref = useRef<HTMLDivElement>(null);
   const [sourceOpen, setSourceOpen] = useState(false);
   // Whether held-back remote images are currently shown — seeded from the global

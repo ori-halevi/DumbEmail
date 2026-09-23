@@ -114,7 +114,7 @@ export function ContactProfileSheet({
   const more = (key: Tab) => setShown((s) => ({ ...s, [key]: s[key] + PAGE }));
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col" style={{ background: "var(--chat-panel)" }}>
+    <div className="m-screen fixed inset-0 z-50 flex flex-col" style={{ background: "var(--chat-panel)" }}>
       <div
         className="flex items-center gap-3 px-3 py-3"
         style={{ background: "var(--chat-header)", borderBottom: "1px solid var(--border)" }}

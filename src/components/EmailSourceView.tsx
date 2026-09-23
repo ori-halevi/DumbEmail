@@ -14,13 +14,17 @@ import { useOnEscape } from "@/components/util/useOnEscape";
 import { useBackClose } from "@/components/util/useBackClose";
 import { usePrefs } from "@/components/prefs/PrefsProvider";
 import { api } from "@/lib/client/api";
+import { linkifyHtml } from "@/lib/mail/linkify";
+import { installExternalLinks } from "@/lib/client/external-links";
 
 // Wrap the fidelity-sanitized body in a self-contained white-page document for a
 // sandboxed iframe. Remote images stay hidden until the reader opts in; when they
 // do, we swap the held-back URLs into real src. No scripts run (the iframe has no
 // allow-scripts), and `referrer: no-referrer` keeps image loads from leaking.
 function buildDoc(body: string, showImages: boolean): string {
-  const shown = showImages ? body.replace(/data-blocked-src=/g, "src=") : body;
+  // Bare URLs typed as text become links here too, like in the bubble.
+  const linked = linkifyHtml(body);
+  const shown = showImages ? linked.replace(/data-blocked-src=/g, "src=") : linked;
   const hideBlocked = showImages ? "" : "img[data-blocked-src]{display:none}";
   return `<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -116,6 +120,11 @@ export function EmailSourceView({
 
   const onIframeLoad = useCallback(() => {
     refit();
+    // The iframe's link taps never bubble out to the app's document-level handler,
+    // so route them to the device browser from inside (a fresh document per load,
+    // so the listener goes with it — nothing to uninstall).
+    const doc = iframeRef.current?.contentDocument;
+    if (doc) installExternalLinks(doc);
     // Images finish loading after the document does, changing the content width —
     // re-fit as each lands so the default view still shows the whole email.
     const body = getBody();
@@ -229,7 +238,7 @@ export function EmailSourceView({
   return createPortal(
     <div
       ref={rootRef}
-      className="fixed inset-0 z-[60] flex flex-col"
+      className="m-backdrop fixed inset-0 z-[60] flex flex-col"
       style={{ background: "rgba(0,0,0,0.55)" }}
       onClick={onClose}
     >

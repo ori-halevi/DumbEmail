@@ -154,9 +154,9 @@ export function ComposeSheet({
       className="fixed inset-0 z-50 flex items-end justify-center sm:items-center"
       onClick={attemptClose}
     >
-      <div className="absolute inset-0" style={{ background: "rgba(0,0,0,0.4)" }} />
+      <div className="m-backdrop absolute inset-0" style={{ background: "rgba(0,0,0,0.4)" }} />
       <div
-        className="relative z-10 w-full max-w-md rounded-t-2xl p-4 sm:rounded-2xl"
+        className="m-sheet relative z-10 w-full max-w-md rounded-t-2xl p-4 sm:rounded-2xl"
         style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
         onClick={(e) => e.stopPropagation()}
       >

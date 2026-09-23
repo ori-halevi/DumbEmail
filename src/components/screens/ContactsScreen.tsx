@@ -10,6 +10,7 @@ import type { ContactDTO, FolderMessageBodyDTO, FolderMessageDTO, GroupThreadDTO
 import { Avatar } from "@/components/Avatar";
 import { HtmlBody } from "@/components/email/HtmlBody";
 import { LinkedText } from "@/components/email/LinkedText";
+import { openExternal } from "@/lib/client/external-links";
 import { Header } from "@/components/Header";
 import { ProfileSheet } from "@/components/ProfileSheet";
 import { RenameSheet } from "@/components/RenameSheet";
@@ -1297,7 +1298,7 @@ export function ContactsScreen({
     try {
       const res = await api.unsubscribe(contactId);
       if (res.method === "http" && res.url) {
-        window.open(res.url, "_blank", "noopener");
+        openExternal(res.url);
         setStatus(t("chats.unsubOpened"));
       } else {
         setStatus(t("chats.unsubSent"));
@@ -2496,7 +2497,7 @@ function FolderOverlay({
   const visible = activeTab === "all" ? messages : messages.filter((m) => m.senderType === activeTab);
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col" style={{ background: "var(--chat-panel)" }}>
+    <div className="m-screen fixed inset-0 z-50 flex flex-col" style={{ background: "var(--chat-panel)" }}>
       <div
         className="flex items-center gap-3 px-3 py-3"
         style={{ background: "var(--chat-header)", borderBottom: "1px solid var(--border)" }}
@@ -2671,7 +2672,7 @@ function FolderReader({
   const who = msg.fromName || msg.fromEmail || t("common.unknown");
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col" style={{ background: "var(--chat-panel)" }}>
+    <div className="m-screen fixed inset-0 z-50 flex flex-col" style={{ background: "var(--chat-panel)" }}>
       <div
         className="flex items-center gap-3 px-3 py-3"
         style={{ background: "var(--chat-header)", borderBottom: "1px solid var(--border)" }}
@@ -2882,7 +2883,7 @@ function ArchivedOverlay({
             : people.map(contactRow);
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col" style={{ background: "var(--chat-panel)" }}>
+    <div className="m-screen fixed inset-0 z-50 flex flex-col" style={{ background: "var(--chat-panel)" }}>
       <div
         className="flex items-center gap-3 px-3 py-3"
         style={{ background: "var(--chat-header)", borderBottom: "1px solid var(--border)" }}
@@ -3391,9 +3392,9 @@ function ActionSheet({
   const snoozed = contact.snoozedUntil != null && contact.snoozedUntil > Date.now();
   return (
     <div className="fixed inset-0 z-50 flex flex-col justify-end" onClick={onClose}>
-      <div className="absolute inset-0 bg-black/40" />
+      <div className="m-backdrop absolute inset-0 bg-black/40" />
       <div
-        className="relative z-10 mx-auto w-full max-w-2xl rounded-t-2xl pb-2"
+        className="m-sheet relative z-10 mx-auto w-full max-w-2xl rounded-t-2xl pb-2"
         style={{ background: "var(--chat-panel)" }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -3522,9 +3523,9 @@ function GroupActionSheet({
   const subject = group.subject?.trim() || t("chats.groupChat");
   return (
     <div className="fixed inset-0 z-50 flex flex-col justify-end" onClick={onClose}>
-      <div className="absolute inset-0 bg-black/40" />
+      <div className="m-backdrop absolute inset-0 bg-black/40" />
       <div
-        className="relative z-10 mx-auto w-full max-w-2xl rounded-t-2xl pb-2"
+        className="m-sheet relative z-10 mx-auto w-full max-w-2xl rounded-t-2xl pb-2"
         style={{ background: "var(--chat-panel)" }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -3632,7 +3633,7 @@ function StarredOverlay({
     };
   }, []);
   return (
-    <div className="fixed inset-0 z-50 flex flex-col" style={{ background: "var(--chat-panel)" }}>
+    <div className="m-screen fixed inset-0 z-50 flex flex-col" style={{ background: "var(--chat-panel)" }}>
       <div
         className="flex items-center gap-3 px-3 py-3"
         style={{ background: "var(--chat-header)", borderBottom: "1px solid var(--border)" }}
@@ -3984,7 +3985,7 @@ function ComposeOverlay({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col" style={{ background: "var(--chat-panel)" }}>
+    <div className="m-screen fixed inset-0 z-50 flex flex-col" style={{ background: "var(--chat-panel)" }}>
       <div
         className="flex items-center gap-3 px-3 py-3"
         style={{ background: "var(--chat-header)", borderBottom: "1px solid var(--border)" }}
