@@ -26,7 +26,19 @@ android {
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
              // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
-            ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+             //
+             // The bare `.*` from Capacitor's default is REMOVED: it drops every
+             // dot-prefixed file and directory, which silently excluded the Next
+             // server's own `.next/` build output from the APK. The app then
+             // booted, printed its banner, and died on "Could not find a
+             // production build in the './.next' directory" — with nothing in the
+             // packaging step to suggest why.
+             //
+             // Dotfiles are therefore packaged now, so the payload must not
+             // contain secrets: scripts/pack-next.mjs FAILS the build if any
+             // .env file (or a baked secret) is present, rather than relying on
+             // this pattern to hide one.
+            ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
     buildTypes {

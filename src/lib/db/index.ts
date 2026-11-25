@@ -1,6 +1,12 @@
-// better-sqlite3 singleton. Survives Next.js dev hot-reloads via globalThis so
-// we never open the database file twice.
-import Database from "better-sqlite3";
+// SQLite singleton. Survives Next.js dev hot-reloads via globalThis so we never
+// open the database file twice.
+//
+// The engine behind `openDatabase` is chosen at runtime — Node's built-in
+// `node:sqlite` where it exists (the Android build), better-sqlite3 otherwise
+// (dev and Docker, both still on Node 22). See [./sqlite-engine] for why. The
+// `Database` import is now TYPES ONLY, so nothing here pulls in a native module.
+import type Database from "better-sqlite3";
+import { openDatabase } from "./sqlite-engine";
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -12,7 +18,7 @@ function createDb(): Database.Database {
   const path = resolve(process.cwd(), env.databasePath);
   mkdirSync(dirname(path), { recursive: true });
 
-  const db = new Database(path);
+  const db = openDatabase(path);
   db.pragma("journal_mode = WAL");
   // WAL + NORMAL is the durable-yet-fast combo: a committed write survives an app
   // crash, and a power cut at worst loses the last in-flight transaction without
@@ -247,7 +253,7 @@ export function runWithDb<T>(scoped: Database.Database, fn: () => T): T {
  *  owns its lifecycle and MUST call `.close()` when the request ends to free it
  *  (and to keep the "nothing persisted" guarantee — :memory: dies with close). */
 export function createMemoryDb(): Database.Database {
-  const mem = new Database(":memory:");
+  const mem = openDatabase(":memory:");
   // FK OFF on purpose: the relay hydrates partial "reconcile stubs" (message rows
   // whose parent thread/contact aren't loaded) so the sync engine can detect flag
   // changes + expunges. The engine never relies on cascade during syncAccount, and

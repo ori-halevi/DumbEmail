@@ -2,6 +2,7 @@ package com.dumbemail.app;
 
 import android.content.Context;
 import android.content.res.AssetManager;
+import android.util.Base64;
 import android.util.Log;
 
 import java.io.File;
@@ -9,32 +10,38 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
- * Starts the in-process Node.js runtime that replaces the server.
+ * Starts the Next.js server in-process, replacing the remote server entirely.
  *
  * <p>The directory choices here are load-bearing, not cosmetic:
  *
  * <ul>
- *   <li><b>{@code getNoBackupFilesDir()}</b> holds the database. It is persistent but
- *       <em>excluded from Android's auto-backup</em>. {@code getFilesDir()} is also
- *       persistent but IS swept into the user's Google backup and restored onto a
- *       different device — which would quietly ship a user's cached mail off the
- *       device and defeat the reason this app has no server at all.
- *   <li><b>{@code getCacheDir()}</b> becomes {@code TMPDIR}. Android has no {@code /tmp}
- *       and an app process starts with no {@code TMPDIR}, so {@code os.tmpdir()} would
- *       name a path that does not exist and anything writing there would fail with
- *       ENOENT. The OS may purge this directory under storage pressure, which is the
- *       correct semantics for scratch data.
- *   <li><b>{@code getFilesDir()}</b> becomes {@code HOME}, because a good deal of npm
- *       code calls {@code os.homedir()} unconditionally and on Android it is unset.
+ *   <li><b>{@code getNoBackupFilesDir()}</b> holds the database and the device's
+ *       secrets. It is persistent but <em>excluded from Android's auto-backup</em>.
+ *       {@code getFilesDir()} is also persistent but IS swept into the user's Google
+ *       backup and restored onto a different device — which would quietly ship a
+ *       user's cached mail and their key off the device and defeat the reason this
+ *       app has no server at all.
+ *   <li><b>{@code getCacheDir()}</b> becomes {@code TMPDIR}. Android has no
+ *       {@code /tmp} and an app process starts with no {@code TMPDIR}, so
+ *       {@code os.tmpdir()} would name a path that does not exist and anything
+ *       writing there would fail with ENOENT. The OS may purge this directory under
+ *       storage pressure, which is the right semantics for scratch data.
+ *   <li><b>{@code getFilesDir()}</b> holds the extracted server and doubles as
+ *       {@code HOME}, because plenty of npm code calls {@code os.homedir()}
+ *       unconditionally and on Android it is unset.
  * </ul>
  */
 public final class NodeRuntime {
     private static final String TAG = "DumbEmailNode";
 
-    /** Must match PORT in www/index.html. Loopback only — nothing off-device can reach it. */
+    /** Loopback only — nothing off-device can reach it. Must match www/index.html. */
     public static final int PORT = 48291;
+    public static final String ORIGIN = "http://127.0.0.1:" + PORT;
 
     private static final String ASSET_DIR = "nodeapp";
     private static final String STAMP = ".extracted";
@@ -43,18 +50,17 @@ public final class NodeRuntime {
 
     static {
         // libnode.so first: node-bridge.so links against it. Both ship in
-        // jniLibs/<abi>/, so the dynamic loader finds them in the APK.
+        // jniLibs/<abi>/, so the dynamic loader finds them inside the APK.
         System.loadLibrary("node");
         System.loadLibrary("node-bridge");
     }
 
     private NodeRuntime() {}
 
-    private static native String nativeStart(
-            String mainScript, String cacheDir, String noBackupDir,
-            String filesDir, String dbPath, int port);
+    /** @param env flattened KEY, VALUE, KEY, VALUE … applied with setenv() before node boots. */
+    private static native String nativeStart(String mainScript, String[] env);
 
-    /** Idempotent; returns immediately and brings the runtime up on its own thread. */
+    /** Idempotent; returns immediately and brings the server up on its own thread. */
     public static synchronized void start(final Context ctx) {
         if (started) {
             Log.i(TAG, "already started");
@@ -66,23 +72,41 @@ public final class NodeRuntime {
         new Thread(new Runnable() {
             @Override public void run() {
                 try {
+                    long t0 = System.currentTimeMillis();
                     File root = new File(app.getFilesDir(), ASSET_DIR);
                     extractIfStale(app, root);
+                    Log.i(TAG, "assets ready in " + (System.currentTimeMillis() - t0) + "ms");
 
                     File noBackup = app.getNoBackupFilesDir();
-                    File db = new File(noBackup, "dumbemail.db");
+                    File server = new File(root, "server.js");
+                    if (!server.isFile()) throw new IOException("missing " + server);
 
-                    Log.i(TAG, "main:      " + new File(root, "main.js").getAbsolutePath());
-                    Log.i(TAG, "no-backup: " + noBackup.getAbsolutePath());
-                    Log.i(TAG, "cache:     " + app.getCacheDir().getAbsolutePath());
+                    List<String> env = new ArrayList<>();
+                    // Where node's stdout/stderr land. Read by the bridge BEFORE
+                    // node boots, because a boot failure ends in process.exit()
+                    // and anything still sitting in a pipe dies with the process.
+                    File log = new File(app.getCacheDir(), "node.log");
+                    add(env, "DE_LOG_PATH", log.getAbsolutePath());
+                    // --- the Android environment contract -------------------
+                    add(env, "TMPDIR", app.getCacheDir().getAbsolutePath());
+                    add(env, "HOME", app.getFilesDir().getAbsolutePath());
+                    // --- what Next's standalone server reads ----------------
+                    add(env, "NODE_ENV", "production");
+                    add(env, "PORT", String.valueOf(PORT));
+                    // Bind loopback explicitly: the default is 0.0.0.0, which would
+                    // expose the user's whole mailbox to anyone on the same Wi-Fi.
+                    add(env, "HOSTNAME", "127.0.0.1");
+                    // Absolute, so it does not depend on the server's cwd.
+                    add(env, "DATABASE_PATH", new File(noBackup, "dumbemail.db").getAbsolutePath());
+                    // --- secrets, generated HERE and never shipped ----------
+                    // The APK is a zip anyone can open, so the build must not carry
+                    // these (scripts/pack-next.mjs fails the build if a .env slips
+                    // in). Each install mints its own on first launch.
+                    add(env, "AUTH_SECRET", deviceSecret(noBackup, "auth_secret"));
+                    add(env, "FIELD_ENCRYPTION_KEY", deviceSecret(noBackup, "field_key"));
 
-                    String r = nativeStart(
-                            new File(root, "main.js").getAbsolutePath(),
-                            app.getCacheDir().getAbsolutePath(),
-                            noBackup.getAbsolutePath(),
-                            app.getFilesDir().getAbsolutePath(),
-                            db.getAbsolutePath(),
-                            PORT);
+                    Log.i(TAG, "server: " + server.getAbsolutePath());
+                    String r = nativeStart(server.getAbsolutePath(), env.toArray(new String[0]));
                     Log.i(TAG, "nativeStart -> " + r);
                 } catch (Throwable t) {
                     Log.e(TAG, "failed to start the node runtime", t);
@@ -91,11 +115,55 @@ public final class NodeRuntime {
         }, "node-boot").start();
     }
 
+    private static void add(List<String> out, String k, String v) {
+        out.add(k);
+        out.add(v == null ? "" : v);
+    }
+
+    // --------------------------------------------------------------- secrets
+    /**
+     * A per-install secret, minted once and kept in the no-backup directory.
+     *
+     * <p>Generating on device rather than shipping a build-time value means every
+     * install has its own, a leaked APK reveals nothing, and a restored backup
+     * cannot carry one device's key onto another. 32 bytes from
+     * {@link SecureRandom}, base64 — the shape {@code FIELD_ENCRYPTION_KEY}
+     * requires (AES-256-GCM).
+     *
+     * <p>A file in the app sandbox, not the Android Keystore: good enough while the
+     * threat model is "the APK is public", not "the device is rooted". Moving these
+     * into the Keystore (and the mailbox credentials with them) is its own step.
+     */
+    private static String deviceSecret(File dir, String name) throws IOException {
+        File f = new File(dir, name);
+        if (f.isFile()) {
+            String existing = readSmall(f).trim();
+            if (!existing.isEmpty()) return existing;
+        }
+        byte[] raw = new byte[32];
+        new SecureRandom().nextBytes(raw);
+        String value = Base64.encodeToString(raw, Base64.NO_WRAP);
+        try (OutputStream os = new FileOutputStream(f)) {
+            os.write(value.getBytes("UTF-8"));
+        }
+        // Belt and braces: the sandbox already hides this from other apps.
+        //noinspection ResultOfMethodCallIgnored
+        f.setReadable(false, false);
+        //noinspection ResultOfMethodCallIgnored
+        f.setReadable(true, true);
+        //noinspection ResultOfMethodCallIgnored
+        f.setWritable(false, false);
+        //noinspection ResultOfMethodCallIgnored
+        f.setWritable(true, true);
+        Log.i(TAG, "minted a new device secret: " + name);
+        return value;
+    }
+
     // ---------------------------------------------------------------- assets
-    // Node reads plain files, so the JS has to leave the APK. Re-extract only
+    // Node reads plain files, so the server has to leave the APK. Re-extract only
     // when the installed build changed: doing it on every launch would add
-    // avoidable startup latency, and never doing it would serve stale JS after
-    // an app update.
+    // avoidable startup latency to ~1800 files, and never doing it would serve
+    // stale JS after an app update.
     private static void extractIfStale(Context ctx, File root) throws IOException {
         String want = buildTag(ctx);
         File stamp = new File(root, STAMP);
@@ -104,9 +172,7 @@ public final class NodeRuntime {
             return;
         }
         deleteRecursively(root);
-        if (!root.mkdirs() && !root.isDirectory()) {
-            throw new IOException("cannot create " + root);
-        }
+        if (!root.mkdirs() && !root.isDirectory()) throw new IOException("cannot create " + root);
         int n = copyAssetDir(ctx.getAssets(), ASSET_DIR, root);
         try (OutputStream os = new FileOutputStream(stamp)) {
             os.write(want.getBytes("UTF-8"));
@@ -129,11 +195,12 @@ public final class NodeRuntime {
     private static int copyAssetDir(AssetManager am, String assetPath, File dest) throws IOException {
         String[] entries = am.list(assetPath);
         if (entries == null || entries.length == 0) {
-            // A leaf: AssetManager cannot tell files from empty dirs, so a failed
-            // open here is how we learn it was a directory after all.
+            // A leaf: AssetManager cannot tell files from empty dirs, so opening it
+            // is how we learn which one it was.
             try (InputStream in = am.open(assetPath)) {
-                if (!dest.getParentFile().isDirectory() && !dest.getParentFile().mkdirs()) {
-                    throw new IOException("cannot create " + dest.getParentFile());
+                File parent = dest.getParentFile();
+                if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
+                    throw new IOException("cannot create " + parent);
                 }
                 copy(in, dest);
                 return 1;
@@ -141,9 +208,7 @@ public final class NodeRuntime {
         }
         if (!dest.isDirectory() && !dest.mkdirs()) throw new IOException("cannot create " + dest);
         int n = 0;
-        for (String e : entries) {
-            n += copyAssetDir(am, assetPath + "/" + e, new File(dest, e));
-        }
+        for (String e : entries) n += copyAssetDir(am, assetPath + "/" + e, new File(dest, e));
         return n;
     }
 
