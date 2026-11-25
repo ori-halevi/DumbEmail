@@ -1,16 +1,23 @@
 package com.dumbemail.app;
 
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
 import android.webkit.WebView;
 
 import androidx.activity.OnBackPressedCallback;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
 import androidx.webkit.JavaScriptReplyProxy;
 import androidx.webkit.WebMessageCompat;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 
 import com.getcapacitor.BridgeActivity;
+
+import org.json.JSONObject;
 
 import java.util.HashSet;
 import java.util.Set;
@@ -49,6 +56,11 @@ public class MainActivity extends BridgeActivity {
     /** The object the page talks back through: {@code DeNative.postMessage("exit")}. */
     private static final String CHANNEL = "DeNative";
 
+    /** Route a tapped notification should land on, carried on the launch intent. */
+    public static final String EXTRA_ROUTE = "de.route";
+
+    private static final int REQ_POST_NOTIFICATIONS = 9001;
+
     /** Android's own range for the accessibility font-size setting. */
     private static final float MIN_FONT_SCALE = 0.85f;
     private static final float MAX_FONT_SCALE = 2.0f;
@@ -63,6 +75,56 @@ public class MainActivity extends BridgeActivity {
 
         installBackChannel();
         applySystemTextZoom();
+
+        Notifications.createChannels(this);
+        requestNotificationPermission();
+        // A notification may have launched us.
+        handleRouteIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        // The task is brought forward rather than recreated (SINGLE_TOP), so a
+        // notification tapped while the app is already running arrives here.
+        setIntent(intent);
+        handleRouteIntent(intent);
+    }
+
+    /**
+     * Ask for notification permission, once, the polite way.
+     *
+     * <p>From API 33 this is a runtime permission. Asked here rather than at
+     * first launch of the web app because there is nothing to explain yet —
+     * ideally the app earns the request by first showing why it wants it. Left
+     * simple for now; a rationale screen is a product decision, not plumbing.
+     */
+    private void requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < 33) return; // granted at install before then
+        if (ContextCompat.checkSelfPermission(this, "android.permission.POST_NOTIFICATIONS")
+                == PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
+        ActivityCompat.requestPermissions(
+                this, new String[]{"android.permission.POST_NOTIFICATIONS"}, REQ_POST_NOTIFICATIONS);
+    }
+
+    /** Hand a tapped notification's destination to the web app, which owns routing. */
+    private void handleRouteIntent(Intent intent) {
+        if (intent == null) return;
+        final String route = intent.getStringExtra(EXTRA_ROUTE);
+        if (route == null || route.isEmpty()) return;
+        intent.removeExtra(EXTRA_ROUTE); // don't re-navigate on every resume
+        final WebView webView = getBridge().getWebView();
+        if (webView == null) return;
+        Log.i(TAG, "notification tapped; routing to " + route);
+        // The page may not have a router yet (still booting); falling back to a
+        // plain assign means a tapped notification always lands somewhere right.
+        final String js = "(function(r){try{"
+                + "if(window.__deNavigate){window.__deNavigate(r);}"
+                + "else{location.assign(r);}"
+                + "}catch(e){location.assign(r);}})(" + JSONObject.quote(route) + ")";
+        webView.post(() -> webView.evaluateJavascript(js, null));
     }
 
     @Override
@@ -72,6 +134,31 @@ public class MainActivity extends BridgeActivity {
         // font size no longer recreates this Activity — which would reload the
         // WebView and throw away whatever the user was reading. We just re-apply.
         applySystemTextZoom();
+    }
+
+    /**
+     * Post a new-mail notification on the page's behalf.
+     *
+     * <p>The page decides WHAT is worth notifying about — it is the side that
+     * knows which messages are new, which are the user's own, and which thread
+     * they belong to. Native only knows how to put it on screen.
+     *
+     * <p>Payload: {@code {"id":<int>,"title":..,"body":..,"route":"/chats/.."}}.
+     * `id` is expected to be stable per conversation so later mail replaces the
+     * notification rather than stacking another one.
+     */
+    private void postMailNotification(String json) {
+        try {
+            JSONObject o = new JSONObject(json);
+            Notifications.mail(
+                    this,
+                    o.optInt("id", 1),
+                    o.optString("title", getString(R.string.channel_mail)),
+                    o.optString("body", ""),
+                    o.has("route") ? o.optString("route", null) : null);
+        } catch (Exception e) {
+            Log.e(TAG, "bad notify payload: " + e.getMessage());
+        }
     }
 
     /** The system font-size setting, clamped to Android's own documented range.
@@ -143,6 +230,8 @@ public class MainActivity extends BridgeActivity {
                                 // navigations and reloads without native having to
                                 // notice them.
                                 reply.postMessage("fontScale:" + systemFontScale());
+                            } else if (data != null && data.startsWith("notify:")) {
+                                postMailNotification(data.substring("notify:".length()));
                             } else if ("textZoomOff".equals(data)) {
                                 // Sent only AFTER the page has applied the scale in
                                 // CSS. Until then WebView's own text-only zoom stays

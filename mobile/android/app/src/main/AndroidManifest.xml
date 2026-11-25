@@ -38,4 +38,17 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- Notifications. Runtime-requested from API 33; before that, granted by
+         installing. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- Keeping the process alive while a mail connection is held open.
+         NOTE: targeting Android 15+, a dataSync foreground service may run for
+         at most 6 hours per 24 in the background, after which the system
+         requires stopSelf() and refuses to start another until the user opens
+         the app again. So this cannot be a permanently-held IDLE connection;
+         it is the fast path, with periodic work as the fallback. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 </manifest>

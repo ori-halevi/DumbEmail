@@ -1,0 +1,118 @@
+package com.dumbemail.app;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.Intent;
+import android.os.Build;
+import android.util.Log;
+
+import androidx.core.app.NotificationCompat;
+import androidx.core.app.NotificationManagerCompat;
+
+/**
+ * Notification plumbing: the channels, and posting a new-mail notification.
+ *
+ * <p>Two channels on purpose, because they are two different things to the user
+ * and Android lets them be silenced independently:
+ *
+ * <ul>
+ *   <li><b>mail</b> — an actual message arrived. Makes a sound.
+ *   <li><b>watching</b> — the permanent, silent notice Android requires a
+ *       foreground service to display. Nobody wants it, it cannot be removed
+ *       while the service runs, so it is at MIN importance with no sound and no
+ *       badge. Separating it means a user who mutes it does not also mute their
+ *       mail.
+ * </ul>
+ */
+public final class Notifications {
+    private static final String TAG = "DumbEmailNode";
+
+    public static final String CHANNEL_MAIL = "mail";
+    public static final String CHANNEL_WATCHING = "watching";
+
+    private Notifications() {}
+
+    /** Idempotent — creating an existing channel is a no-op, and re-creating one
+     *  cannot override settings the user has since changed. */
+    public static void createChannels(Context ctx) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        NotificationManager nm = ctx.getSystemService(NotificationManager.class);
+        if (nm == null) return;
+
+        NotificationChannel mail = new NotificationChannel(
+                CHANNEL_MAIL, ctx.getString(R.string.channel_mail), NotificationManager.IMPORTANCE_DEFAULT);
+        mail.setDescription(ctx.getString(R.string.channel_mail_desc));
+        mail.setShowBadge(true);
+        nm.createNotificationChannel(mail);
+
+        NotificationChannel watching = new NotificationChannel(
+                CHANNEL_WATCHING, ctx.getString(R.string.channel_watching), NotificationManager.IMPORTANCE_MIN);
+        watching.setDescription(ctx.getString(R.string.channel_watching_desc));
+        watching.setShowBadge(false);
+        watching.setSound(null, null);
+        watching.enableVibration(false);
+        nm.createNotificationChannel(watching);
+    }
+
+    /** The ongoing notice a foreground service must show while it runs. */
+    public static Notification watching(Context ctx) {
+        return new NotificationCompat.Builder(ctx, CHANNEL_WATCHING)
+                .setSmallIcon(android.R.drawable.ic_dialog_email)
+                .setContentTitle(ctx.getString(R.string.watching_title))
+                .setPriority(NotificationCompat.PRIORITY_MIN)
+                .setOngoing(true)
+                .setShowWhen(false)
+                .setSilent(true)
+                .setContentIntent(openApp(ctx, null))
+                .build();
+    }
+
+    /**
+     * Post a new-mail notification.
+     *
+     * @param id     stable per conversation, so later mail in the same thread
+     *               replaces the notification instead of stacking a new one
+     * @param route  where tapping should land, e.g. "/chats/&lt;contact&gt;/&lt;thread&gt;";
+     *               null opens wherever the app was
+     */
+    public static void mail(Context ctx, int id, String title, String body, String route) {
+        Notification n = new NotificationCompat.Builder(ctx, CHANNEL_MAIL)
+                .setSmallIcon(android.R.drawable.ic_dialog_email)
+                .setContentTitle(title)
+                .setContentText(body)
+                // Long subjects and previews are the norm in mail; without this
+                // they are silently cut at one line.
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setCategory(NotificationCompat.CATEGORY_EMAIL)
+                .setAutoCancel(true)
+                .setContentIntent(openApp(ctx, route))
+                .build();
+        try {
+            NotificationManagerCompat.from(ctx).notify(id, n);
+        } catch (SecurityException e) {
+            // POST_NOTIFICATIONS not granted (API 33+). Not an error worth
+            // crashing over — the user said no.
+            Log.i(TAG, "notification suppressed: permission not granted");
+        }
+    }
+
+    /** Tapping brings the existing task forward rather than starting a second
+     *  copy — the server lives in that process, and a fresh task would mean a
+     *  cold start and a second one. */
+    private static PendingIntent openApp(Context ctx, String route) {
+        Intent i = new Intent(ctx, MainActivity.class)
+                .setAction(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        if (route != null) i.putExtra(MainActivity.EXTRA_ROUTE, route);
+        return PendingIntent.getActivity(
+                ctx,
+                route == null ? 0 : route.hashCode(),
+                i,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+}
