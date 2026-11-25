@@ -112,8 +112,24 @@ export function dismissInstallOffer(): void {
   }
 }
 
+/** Running inside our own Android app rather than a browser.
+ *
+ *  `isStandalone()` does not catch this: a Capacitor WebView reports
+ *  `display-mode: browser`, so every install check would pass and the app would
+ *  offer to add itself to the home screen while already being on it.
+ *
+ *  The flag is stamped on <html> by the server, because the WebView loads the
+ *  app from the in-app server's origin where Capacitor injects nothing — see
+ *  [@/lib/native]. Absent (a real browser) it is simply false. */
+export function isNativeShell(): boolean {
+  if (typeof document === "undefined") return false;
+  return document.documentElement.dataset.shell === "native";
+}
+
 /** The standing eligibility gate: a mobile browser, not already installed, and
  *  not previously dismissed. Availability of a one-tap prompt is separate. */
 export function shouldOfferInstall(): boolean {
-  return isMobileBrowser() && !isStandalone() && !installOfferDismissed();
+  return (
+    !isNativeShell() && isMobileBrowser() && !isStandalone() && !installOfferDismissed()
+  );
 }

@@ -13,6 +13,7 @@ import {
   type Prefs,
 } from "@/lib/prefs/prefs";
 import { THEMES } from "@/lib/themes";
+import { isNativeShell } from "@/lib/native";
 
 // Runs before first paint: apply the saved theme + language so non-default users
 // don't see a flash of the default before React hydrates. Handles the legacy
@@ -32,6 +33,10 @@ if(l){d.lang=l;d.dir=(l==='he')?'rtl':'ltr';}
 // Keep 1024 in lockstep with DESKTOP_MIN_WIDTH in components/util/useIsDesktop.ts.
 var vw=(window.innerWidth>=1024)?'d':'m';d.dataset.vw=vw;
 document.cookie='de_vw='+vw+';path=/;max-age=31536000;SameSite=Lax';
+// Mark the Android build. Stamped here because the WebView loads the app from
+// the in-app server's own origin, where Capacitor's bridge is NOT injected —
+// the server (which IS the app) is the only reliable source. See lib/native.ts.
+${isNativeShell() ? "d.dataset.shell='native';" : ""}
 }catch(e){}})();`;
 
 const heebo = Heebo({
