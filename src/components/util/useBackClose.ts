@@ -2,6 +2,12 @@
 
 import { useEffect, useState } from "react";
 import { useCallbackRef } from "@/components/util/useCallbackRef";
+import { isNativeShell } from "@/lib/client/shell";
+import {
+  nativeRegister,
+  nativeRegisterBottomGuard,
+  nativeResetForScreen,
+} from "@/lib/client/native-back";
 
 // Make the device/browser Back button feel native.
 //
@@ -239,7 +245,11 @@ export function useBackClose(handler: Handler, open = true) {
   const stable = useCallbackRef(handler);
   useEffect(() => {
     if (!open) return;
-    return register(stable);
+    // Inside the Android app Back is a real event handed to us before anything
+    // happens, so the whole sentinel apparatus above is unnecessary there — the
+    // native path registers the same handler against the same priority order
+    // and simply gets asked. See [@/lib/client/native-back].
+    return isNativeShell() ? nativeRegister(stable) : register(stable);
   }, [open, stable]);
 }
 
@@ -250,7 +260,10 @@ export function useBackClose(handler: Handler, open = true) {
 // from (see resetForScreen / the module header).
 export function useScreenBack() {
   useEffect(() => {
-    resetForScreen();
+    // On the native path there is nothing armed to go stale — this only clears
+    // a bottom guard that outlived its screen.
+    if (isNativeShell()) nativeResetForScreen();
+    else resetForScreen();
   }, []);
 }
 
@@ -267,7 +280,10 @@ export function useExitConfirm(windowMs = 2000, enabled = true): boolean {
   const [prompting, setPrompting] = useState(false);
   useEffect(() => {
     if (!enabled) return;
-    resetForScreen(); // clear whatever the screen we came from left armed
+    const native = isNativeShell();
+    // Clear whatever the screen we came from left armed.
+    if (native) nativeResetForScreen();
+    else resetForScreen();
     let pending = false;
     let promptedAt = 0;
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -300,7 +316,9 @@ export function useExitConfirm(windowMs = 2000, enabled = true): boolean {
     // Pass `reset` as the interrupt callback: whenever a higher-priority Back is
     // handled (overlay/mode/tab→"all"), the countdown restarts, so exiting always
     // takes two fresh presses on the "all" tab — even right after a tab switch.
-    const unregister = registerBottomGuard(guard, reset);
+    const unregister = native
+      ? nativeRegisterBottomGuard(guard, reset)
+      : registerBottomGuard(guard, reset);
     return () => {
       unregister();
       if (timer) clearTimeout(timer);
