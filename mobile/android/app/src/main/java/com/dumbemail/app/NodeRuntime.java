@@ -89,6 +89,14 @@ public final class NodeRuntime {
                     add(env, "DE_LOG_PATH", log.getAbsolutePath());
                     // --- the Android environment contract -------------------
                     add(env, "TMPDIR", app.getCacheDir().getAbsolutePath());
+                    // NOT setting NODE_COMPILE_CACHE. It is the documented
+                    // startup win for embedded Node, and it was measured here:
+                    // the cache directory came out 7KB and node::Start -> Next
+                    // ready stayed at 1.00s across four runs, identical to
+                    // without it. Next's standalone server does not load through
+                    // the module loader the cache instruments, so there is
+                    // almost nothing for it to cache. Left out rather than left
+                    // in, so nobody reads it as a working optimisation.
                     add(env, "HOME", app.getFilesDir().getAbsolutePath());
                     // --- what Next's standalone server reads ----------------
                     add(env, "NODE_ENV", "production");
