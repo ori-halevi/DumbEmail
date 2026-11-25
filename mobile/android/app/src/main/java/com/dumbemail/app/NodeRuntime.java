@@ -10,6 +10,8 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.List;
@@ -47,6 +49,27 @@ public final class NodeRuntime {
     private static final String STAMP = ".extracted";
 
     private static boolean started = false;
+
+    /**
+     * Proves to the runtime that a request really came from this shell.
+     *
+     * <p>Any app on the device can open a socket to 127.0.0.1 — Android does not
+     * isolate loopback. Everything with data behind it is protected by the
+     * session cookie, which another app cannot obtain, but the credential
+     * hand-off route has no session: it runs before anyone signs in and exists
+     * to RECEIVE credentials. Without this, a hostile app could push its own in
+     * and redirect the user's background sync.
+     *
+     * <p>Minted per launch and handed to the runtime through the environment,
+     * which never leaves the process.
+     */
+    private static final String SHELL_TOKEN = newToken();
+
+    private static String newToken() {
+        byte[] b = new byte[32];
+        new SecureRandom().nextBytes(b);
+        return Base64.encodeToString(b, Base64.NO_WRAP | Base64.URL_SAFE);
+    }
 
     static {
         // libnode.so first: node-bridge.so links against it. Both ship in
@@ -116,6 +139,8 @@ public final class NodeRuntime {
                     // but a SECOND account lands in `pending` with no admin and
                     // no /admin reachable to approve it — stuck for good.
                     add(env, "REQUIRE_APPROVAL", "0");
+                    // Lets the runtime recognise this shell; see SHELL_TOKEN.
+                    add(env, "DE_NATIVE_TOKEN", SHELL_TOKEN);
                     // --- secrets, generated HERE and never shipped ----------
                     // The APK is a zip anyone can open, so the build must not carry
                     // these (scripts/pack-next.mjs fails the build if a .env slips
@@ -126,11 +151,73 @@ public final class NodeRuntime {
                     Log.i(TAG, "server: " + server.getAbsolutePath());
                     String r = nativeStart(server.getAbsolutePath(), env.toArray(new String[0]));
                     Log.i(TAG, "nativeStart -> " + r);
+                    // nativeStart returns as soon as the thread is running, so the
+                    // server is not listening yet — pushCredentials waits for it.
+                    pushCredentials(app);
                 } catch (Throwable t) {
                     Log.e(TAG, "failed to start the node runtime", t);
                 }
             }
         }, "node-boot").start();
+    }
+
+    /**
+     * Hand the Keystore credentials to the runtime so background work can open a
+     * mailbox when no page is driving.
+     *
+     * <p>Safe to call whenever they change. Waits for the server rather than
+     * assuming it is up: at launch this runs moments after node::Start, which
+     * returns before anything is listening.
+     *
+     * <p>Failing is not fatal — the page still supplies credentials with every
+     * relay call, so the app works; only background mail would be missing.
+     */
+    public static void pushCredentials(final Context ctx) {
+        final Context app = ctx.getApplicationContext();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                String creds = CredentialStore.load(app);
+                String body = "{\"creds\":" + (creds == null || creds.isEmpty() ? "null" : creds) + "}";
+                // ~30s of patience: a cold start reaches "listening" in about a
+                // second, and an app update adds asset extraction on top.
+                for (int attempt = 0; attempt < 60; attempt++) {
+                    if (post(body)) {
+                        Log.i(TAG, "credentials handed to the runtime");
+                        return;
+                    }
+                    try {
+                        Thread.sleep(500);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
+                Log.e(TAG, "could not hand credentials to the runtime; background mail will not work");
+            }
+        }, "creds-push").start();
+    }
+
+    private static boolean post(String body) {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(ORIGIN + "/api/native/creds").openConnection();
+            c.setRequestMethod("POST");
+            c.setConnectTimeout(2000);
+            c.setReadTimeout(5000);
+            c.setDoOutput(true);
+            c.setRequestProperty("Content-Type", "application/json");
+            c.setRequestProperty("x-de-native", SHELL_TOKEN);
+            try (OutputStream os = c.getOutputStream()) {
+                os.write(body.getBytes("UTF-8"));
+            }
+            int code = c.getResponseCode();
+            if (code != 200) Log.e(TAG, "credential hand-off rejected: HTTP " + code);
+            return code == 200;
+        } catch (Exception e) {
+            return false; // server not listening yet, almost always
+        } finally {
+            if (c != null) c.disconnect();
+        }
     }
 
     private static void add(List<String> out, String k, String v) {

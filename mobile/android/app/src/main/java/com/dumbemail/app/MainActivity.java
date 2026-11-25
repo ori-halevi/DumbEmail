@@ -240,8 +240,12 @@ public class MainActivity extends BridgeActivity {
                                 reply.postMessage("creds:" + (stored == null ? "" : stored));
                             } else if (data != null && data.startsWith("creds:save:")) {
                                 CredentialStore.save(MainActivity.this, data.substring("creds:save:".length()));
+                                // Keep the runtime's copy in step: a sign-in or a
+                                // changed password must reach background mail too.
+                                NodeRuntime.pushCredentials(MainActivity.this);
                             } else if ("creds:clear".equals(data)) {
                                 CredentialStore.clear(MainActivity.this);
+                                NodeRuntime.pushCredentials(MainActivity.this);
                             } else if (data != null && data.startsWith("notify:")) {
                                 postMailNotification(data.substring("notify:".length()));
                             } else if ("textZoomOff".equals(data)) {
