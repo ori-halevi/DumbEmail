@@ -13,6 +13,7 @@ import { createMemoryDb, runWithDb } from "../src/lib/db";
 import { getMessagesMissingBody, setMessageBody } from "../src/lib/db/queries";
 import { toReaderHtml } from "../src/lib/mail/reader";
 import { findLinks, firstUrl, linkifyHtml } from "../src/lib/mail/linkify";
+import { formatHebrewDateTime } from "../src/lib/mail/hebrew-date";
 
 let failures = 0;
 const ok = (name: string) => console.log(`  ✓ ${name}`);
@@ -400,6 +401,44 @@ async function clientStableId(
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("")
     .slice(0, STABLE_ID_LEN);
+}
+
+// ── Hebrew dates in outgoing mail survive a small-icu runtime ─────────────────
+// The attribution lines we put INTO outgoing mail are Hebrew, so their dates must
+// look Hebrew too. `toLocaleString("he-IL")` needs Hebrew locale data and falls
+// back to en-US *silently* without it — which is what nodejs-mobile's small-icu
+// build (the on-device relay) would do, and no developer machine ever does. These
+// guard both halves: the shape is right on ANY runtime, and it still agrees with
+// real he-IL where real he-IL exists.
+console.log("Hebrew mail dates (no Intl, small-icu safe):");
+{
+  const vectors: [Date, string][] = [
+    [new Date(2025, 10, 24, 18, 0, 0), "24.11.2025, 18:00:00"],
+    [new Date(2026, 0, 5, 4, 3, 2), "5.1.2026, 4:03:02"], // D/M/H unpadded, m/s padded
+    [new Date(2026, 11, 31, 23, 59, 59), "31.12.2026, 23:59:59"],
+    [new Date(2026, 6, 1, 0, 0, 0), "1.7.2026, 0:00:00"], // midnight is "0", not "00"
+    [new Date(2024, 1, 29, 18, 45, 1), "29.2.2024, 18:45:01"], // leap day
+  ];
+  for (const [d, want] of vectors) {
+    check(`${want} — locale-data-free`, () => {
+      const got = formatHebrewDateTime(d);
+      if (got !== want) throw new Error(`got ${got}, want ${want}`);
+    });
+  }
+  // Only meaningful on a full-icu host; on small-icu he-IL IS en-US, so comparing
+  // would "pass" against the very fallback we're defending against.
+  const hasHebrew = Intl.DateTimeFormat.supportedLocalesOf(["he"]).length > 0;
+  if (hasHebrew) {
+    check("agrees with real he-IL toLocaleString (full-icu host)", () => {
+      for (const [d] of vectors) {
+        const native = d.toLocaleString("he-IL");
+        const ours = formatHebrewDateTime(d);
+        if (native !== ours) throw new Error(`he-IL says "${native}", we say "${ours}"`);
+      }
+    });
+  } else {
+    ok("skipped he-IL cross-check (host has no Hebrew locale data — small-icu)");
+  }
 }
 
 async function checkAsync(name: string, fn: () => Promise<void>) {

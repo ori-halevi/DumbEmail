@@ -12,6 +12,7 @@ import { detectSmtpServer } from "./providers";
 import { makeSnippet, normalizeEmail } from "../utils";
 import { sanitizePrefs, DEFAULT_PREFS } from "../prefs/prefs";
 import { textToHtml } from "../mail/quote";
+import { formatHebrewDateTime } from "../mail/hebrew-date";
 import { sanitizeEmailHtml } from "../mail/html";
 import { linkifyHtml } from "../mail/linkify";
 import {
@@ -369,9 +370,9 @@ function mirrorSentMessage(
  *  whole history block collapses cleanly for everyone. */
 function buildHistoryQuote(parent: MessageRow): { text: string; html: string } {
   const who = parent.from_name?.trim() || parent.from_email || "";
-  // Match the Hebrew attribution text — the server's default locale would emit a
+  // Match the Hebrew attribution text — the runtime's default locale would emit a
   // bare English date ("Wed Jan 15 2025…") next to Hebrew words.
-  const when = new Date(parent.date).toLocaleString("he-IL");
+  const when = formatHebrewDateTime(new Date(parent.date));
   const attribution = `בתאריך ${when}, ${who} כתב/ה:`;
   const body = (parent.body_text?.trim() || parent.snippet || "").trim();
   const quotedText = body
@@ -1039,8 +1040,8 @@ function forwardBlock(m: MessageRow, withHeader: boolean): { text: string; html:
   const html = m.body_html?.trim() ? sanitizeEmailHtml(m.body_html) : textToHtml(text);
   if (!withHeader) return { text, html };
   const from = `${m.from_name?.trim() || ""} <${m.from_email ?? ""}>`.trim();
-  // Hebrew forward header → format the date to match (not the server locale).
-  const when = new Date(m.date).toLocaleString("he-IL");
+  // Hebrew forward header → format the date to match (not the runtime locale).
+  const when = formatHebrewDateTime(new Date(m.date));
   const toList = parseAddrArray(m.to_json)
     .map((a) => a.address)
     .filter(Boolean)
