@@ -78,6 +78,7 @@ public class MainActivity extends BridgeActivity {
 
         Notifications.createChannels(this);
         requestNotificationPermission();
+        startMailWatchIfSignedIn();
         // A notification may have launched us.
         handleRouteIntent(getIntent());
     }
@@ -107,6 +108,28 @@ public class MainActivity extends BridgeActivity {
         }
         ActivityCompat.requestPermissions(
                 this, new String[]{"android.permission.POST_NOTIFICATIONS"}, REQ_POST_NOTIFICATIONS);
+    }
+
+    /**
+     * Start watching for mail, but only once there is a mailbox to watch.
+     *
+     * <p>Starting it before sign-in would show the permanent "watching" notice
+     * for an app that cannot watch anything. Starting it from the Activity is
+     * also what Android wants: a dataSync service begun while the app is in the
+     * foreground is the sanctioned path, and its six-hour budget resets each
+     * time the user opens the app.
+     */
+    private void startMailWatchIfSignedIn() {
+        String creds = CredentialStore.load(this);
+        if (creds == null || creds.isEmpty() || "{}".equals(creds.trim())) {
+            Log.i(TAG, "no mailbox signed in; not starting the mail watch");
+            return;
+        }
+        try {
+            MailWatchService.start(this);
+        } catch (Exception e) {
+            Log.e(TAG, "could not start the mail watch: " + e);
+        }
     }
 
     /** Hand a tapped notification's destination to the web app, which owns routing. */
@@ -243,9 +266,14 @@ public class MainActivity extends BridgeActivity {
                                 // Keep the runtime's copy in step: a sign-in or a
                                 // changed password must reach background mail too.
                                 NodeRuntime.pushCredentials(MainActivity.this);
+                                startMailWatchIfSignedIn();
                             } else if ("creds:clear".equals(data)) {
                                 CredentialStore.clear(MainActivity.this);
                                 NodeRuntime.pushCredentials(MainActivity.this);
+                                // Nothing left to watch, and a service holding a
+                                // permanent notice for a signed-out app is worse
+                                // than no service.
+                                MailWatchService.stop(MainActivity.this);
                             } else if (data != null && data.startsWith("notify:")) {
                                 postMailNotification(data.substring("notify:".length()));
                             } else if ("textZoomOff".equals(data)) {

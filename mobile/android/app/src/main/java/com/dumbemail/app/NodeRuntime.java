@@ -65,6 +65,11 @@ public final class NodeRuntime {
      */
     private static final String SHELL_TOKEN = newToken();
 
+    /** The per-launch shell token, for components that must prove they are us. */
+    public static String shellToken() {
+        return SHELL_TOKEN;
+    }
+
     private static String newToken() {
         byte[] b = new byte[32];
         new SecureRandom().nextBytes(b);

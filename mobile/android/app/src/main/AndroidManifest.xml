@@ -24,6 +24,14 @@
 
         </activity>
 
+        <!-- Holds the long poll that turns new mail into notifications. See
+             MailWatchService: dataSync is the fitting type and carries Android
+             15's six-hour-per-day budget with it. -->
+        <service
+            android:name=".MailWatchService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
