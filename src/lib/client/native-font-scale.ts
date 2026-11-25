@@ -30,16 +30,10 @@
 // scales but spacing does not" rather than to "the accessibility setting does
 // nothing at all".
 
+import { nativeOn, nativeSend, hasNativeChannel } from "./native-channel";
+
 const VAR = "--de-font-scale";
 const BASE_VAR = "--de-font-base";
-
-/** Injected by MainActivity, scoped to this origin. `postMessage` goes to
- *  native; replies arrive as "message" events. */
-type NativeChannel = {
-  postMessage(data: string): void;
-  addEventListener?(type: "message", fn: (e: MessageEvent<string>) => void): void;
-  onmessage?: ((e: MessageEvent<string>) => void) | null;
-};
 
 declare global {
   interface Window {
@@ -63,11 +57,7 @@ function apply(scale: number): void {
   if (applied) return;
   applied = true;
   // Only now is it safe to drop native's own text scaling.
-  try {
-    (window as unknown as { DeNative?: NativeChannel }).DeNative?.postMessage("textZoomOff");
-  } catch {
-    /* channel gone; native zoom simply stays on */
-  }
+  nativeSend("textZoomOff");
 }
 
 export function installNativeFontScale(): void {
@@ -76,20 +66,9 @@ export function installNativeFontScale(): void {
 
   window.__deFontScale = apply;
 
-  const ch = (window as unknown as { DeNative?: NativeChannel }).DeNative;
-  if (!ch) return;
-
-  const onMessage = (e: MessageEvent<string>) => {
-    const data = typeof e?.data === "string" ? e.data : "";
-    if (!data.startsWith("fontScale:")) return;
-    apply(parseFloat(data.slice("fontScale:".length)));
-  };
-  if (typeof ch.addEventListener === "function") ch.addEventListener("message", onMessage);
-  else ch.onmessage = onMessage;
-
-  try {
-    ch.postMessage("fontScale");
-  } catch {
-    /* native unavailable; the CSS variable keeps its default of 1 */
-  }
+  if (!hasNativeChannel()) return;
+  nativeOn((data) => {
+    if (data.startsWith("fontScale:")) apply(parseFloat(data.slice("fontScale:".length)));
+  });
+  nativeSend("fontScale");
 }

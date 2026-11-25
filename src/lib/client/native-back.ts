@@ -26,14 +26,11 @@ type Handler = () => void | "keep";
 type BottomAction = "stay" | "exit";
 type BottomGuard = () => BottomAction;
 
-/** Injected by MainActivity via WebViewCompat.addWebMessageListener, scoped to
- *  this origin — so the sandboxed iframe that renders email HTML cannot see it. */
-type NativeChannel = { postMessage(data: string): void };
+import { nativeSend } from "./native-channel";
 
 declare global {
   interface Window {
     __deBack?: () => void;
-    DeNative?: NativeChannel;
   }
 }
 
@@ -46,11 +43,9 @@ let installed = false;
  *  the native side then falls back on its own (it treats an unhandled press as
  *  "background me"), so Back is never dead. */
 function askNativeToExit(): void {
-  try {
-    window.DeNative?.postMessage("exit");
-  } catch {
-    /* channel unavailable; the native fallback covers it */
-  }
+  // Not an error if the channel is missing: native treats an unhandled press as
+  // "background me", so Back is never dead.
+  nativeSend("exit");
 }
 
 // How many entries WE have pushed since the app's first page — i.e. how deep

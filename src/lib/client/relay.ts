@@ -3,7 +3,7 @@
 // keeping the secret at rest. Every zero-state relay call goes through here.
 "use client";
 
-import { getCredsMap } from "./creds";
+import { getCredsMap, credsReady } from "./creds";
 import { getActiveAccountEmail } from "./active-account";
 import { requestReauth } from "./reauth";
 import { reportOffline, reportOnline } from "./connection";
@@ -63,6 +63,10 @@ export async function relayPost<T = any>(
   url: string,
   payload: Record<string, unknown>,
 ): Promise<T> {
+  // On Android the credentials live in the Keystore and are read through the
+  // native channel, which is asynchronous. This resolves instantly on the web
+  // and after the one-time hydration there.
+  await credsReady();
   const clearSlow = armSlowWarning();
   let r: Response;
   try {
@@ -104,6 +108,7 @@ export async function relayPostForm<T = any>(
   fields: Record<string, unknown>,
   files: File[],
 ): Promise<T> {
+  await credsReady(); // see relayPost
   const fd = new FormData();
   // creds travel inside the json part (same as relayPost adds them to the body).
   fd.append("json", JSON.stringify({ ...fields, creds: getCredsMap() }));

@@ -4,10 +4,12 @@ import { useEffect } from "react";
 import { isNativeShell } from "@/lib/client/shell";
 import { installNativeBack } from "@/lib/client/native-back";
 import { installNativeFontScale } from "@/lib/client/native-font-scale";
+import { credsReady } from "@/lib/client/creds";
 
 /**
  * Wires the page to the native shell, once, app-wide, in the Android build:
- * the hardware Back button and the system font-size setting.
+ * the hardware Back button, the system font-size setting, and the Keystore-held
+ * mailbox credentials.
  *
  * <p>It has to exist from the first paint, not from the first overlay. The
  * native side consumes every Back press and asks the page what it means; with
@@ -23,6 +25,9 @@ export function NativeBackInstaller() {
     if (!isNativeShell()) return;
     installNativeBack();
     installNativeFontScale();
+    // Start reading the Keystore now rather than on the first relay call, so
+    // the hydration is already done by the time anything needs credentials.
+    void credsReady();
   }, []);
   return null;
 }

@@ -230,6 +230,18 @@ public class MainActivity extends BridgeActivity {
                                 // navigations and reloads without native having to
                                 // notice them.
                                 reply.postMessage("fontScale:" + systemFontScale());
+                            } else if ("creds:load".equals(data)) {
+                                // Replying with the secret is safe on this channel
+                                // and only this channel: addWebMessageListener is
+                                // bound to the app's own origin, so the sandboxed
+                                // iframe that renders untrusted email HTML — and
+                                // anything else in the WebView — cannot reach it.
+                                String stored = CredentialStore.load(MainActivity.this);
+                                reply.postMessage("creds:" + (stored == null ? "" : stored));
+                            } else if (data != null && data.startsWith("creds:save:")) {
+                                CredentialStore.save(MainActivity.this, data.substring("creds:save:".length()));
+                            } else if ("creds:clear".equals(data)) {
+                                CredentialStore.clear(MainActivity.this);
                             } else if (data != null && data.startsWith("notify:")) {
                                 postMailNotification(data.substring("notify:".length()));
                             } else if ("textZoomOff".equals(data)) {
