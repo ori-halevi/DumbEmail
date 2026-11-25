@@ -3,9 +3,11 @@
 import { useEffect } from "react";
 import { isNativeShell } from "@/lib/client/shell";
 import { installNativeBack } from "@/lib/client/native-back";
+import { installNativeFontScale } from "@/lib/client/native-font-scale";
 
 /**
- * Installs `window.__deBack` once, app-wide, in the Android build.
+ * Wires the page to the native shell, once, app-wide, in the Android build:
+ * the hardware Back button and the system font-size setting.
  *
  * <p>It has to exist from the first paint, not from the first overlay. The
  * native side consumes every Back press and asks the page what it means; with
@@ -18,7 +20,9 @@ import { installNativeBack } from "@/lib/client/native-back";
  */
 export function NativeBackInstaller() {
   useEffect(() => {
-    if (isNativeShell()) installNativeBack();
+    if (!isNativeShell()) return;
+    installNativeBack();
+    installNativeFontScale();
   }, []);
   return null;
 }

@@ -49,6 +49,10 @@ public class MainActivity extends BridgeActivity {
     /** The object the page talks back through: {@code DeNative.postMessage("exit")}. */
     private static final String CHANNEL = "DeNative";
 
+    /** Android's own range for the accessibility font-size setting. */
+    private static final float MIN_FONT_SCALE = 0.85f;
+    private static final float MAX_FONT_SCALE = 2.0f;
+
     @Override
     public void onCreate(Bundle savedInstanceState) {
         // Start the in-process server BEFORE the WebView loads, so the listener on
@@ -58,6 +62,54 @@ public class MainActivity extends BridgeActivity {
         super.onCreate(savedInstanceState);
 
         installBackChannel();
+        applySystemTextZoom();
+    }
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        // `fontScale` is in the manifest's configChanges, so changing the system
+        // font size no longer recreates this Activity — which would reload the
+        // WebView and throw away whatever the user was reading. We just re-apply.
+        applySystemTextZoom();
+    }
+
+    /** The system font-size setting, clamped to Android's own documented range.
+     *  Capping it tighter would be easier on the layout and worse for the people
+     *  the setting exists for. */
+    private float systemFontScale() {
+        float scale = getResources().getConfiguration().fontScale;
+        if (scale < MIN_FONT_SCALE) scale = MIN_FONT_SCALE;
+        if (scale > MAX_FONT_SCALE) scale = MAX_FONT_SCALE;
+        return scale;
+    }
+
+    /**
+     * Push a changed system font size to a page that is already open.
+     *
+     * <p>WebView scales the system setting into text on its own, and that is not
+     * enough here. Its {@code textZoom} multiplies FONT SIZES only: it leaves the
+     * value of a CSS {@code rem} alone, so every padding, control and avatar in
+     * this app — all of them sized in rem, deliberately, see the 118.75% rule in
+     * globals.css — stays frozen while the text inside grows. Measured on a
+     * Galaxy A54 at fontScale 1.3: root font-size 19px → 24.7px, header padding
+     * 9.5px → 9.5px. That mismatch is what truncates names and subjects in the
+     * chat list.
+     *
+     * <p>So the scale is handed to the page instead, which folds it into the root
+     * font-size — the same lever the app's own 118.75% already pulls, so spacing,
+     * controls and type grow in one proportion. The page then tells us to switch
+     * native text zoom off; see the "textZoomOff" message.
+     *
+     * <p>The page asks for the value itself on every load, so this method only has
+     * to cover the case where the setting changes while the app is open.
+     */
+    private void applySystemTextZoom() {
+        final WebView webView = getBridge().getWebView();
+        if (webView == null) return;
+        webView.evaluateJavascript(
+                "window.__deFontScale && window.__deFontScale(" + systemFontScale() + ")", null);
+        Log.i(TAG, "pushed fontScale=" + systemFontScale() + " to the page");
     }
 
     private void installBackChannel() {
@@ -86,6 +138,19 @@ public class MainActivity extends BridgeActivity {
                                 // the task resumable. finish() would tear the process
                                 // down and force a full server boot on the next open.
                                 moveTaskToBack(true);
+                            } else if ("fontScale".equals(data)) {
+                                // The page asks on every load, so this survives
+                                // navigations and reloads without native having to
+                                // notice them.
+                                reply.postMessage("fontScale:" + systemFontScale());
+                            } else if ("textZoomOff".equals(data)) {
+                                // Sent only AFTER the page has applied the scale in
+                                // CSS. Until then WebView's own text-only zoom stays
+                                // on, so a failure on the web side degrades to
+                                // "text scales but spacing does not" rather than to
+                                // "the accessibility setting does nothing at all".
+                                webView.getSettings().setTextZoom(100);
+                                Log.i(TAG, "page applied the scale in CSS; native text zoom off");
                             } else {
                                 Log.i(TAG, "unknown message from the page: " + data);
                             }

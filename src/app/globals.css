@@ -177,8 +177,14 @@ html {
      default), so nudging the root font-size grows fonts, spacing, controls and
      avatars together in one proportion. svh-based heights (.app-screen) stay
      pinned to the window, so only the content inside scales — not the viewport.
-     16px → 19px ≈ +19%. */
-  font-size: 118.75%;
+     16px → 19px ≈ +19%.
+
+     --de-font-scale carries Android's system font-size setting (see
+     lib/client/native-font-scale.ts). It multiplies in here rather than being
+     applied by WebView's textZoom, because textZoom scales font sizes only and
+     leaves rem alone — which would grow the text inside boxes that stayed the
+     same size. Defaults to 1 everywhere else, so the browser is unaffected. */
+  font-size: calc(var(--de-font-base, 118.75%) * var(--de-font-scale, 1));
 }
 
 /* Use small-viewport units so mobile browser chrome doesn't clip the layout. */
