@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>DumbEmail runtime probe</title>
+<style>
+  :root {
+    --bg: #0f1115; --fg: #e6e8ee; --dim: #8b93a7; --card: #171a21;
+    --ok: #3ddc97; --bad: #ff6b6b; --wait: #ffc857; --line: #262b36;
+  }
+  @media (prefers-color-scheme: light) {
+    :root { --bg:#f6f7f9; --fg:#14161a; --dim:#5b6475; --card:#fff; --line:#e3e6ec; }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, sans-serif;
+    padding: max(16px, env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom));
+  }
+  h1 { font-size: 17px; margin: 0 0 2px; }
+  .sub { color: var(--dim); font-size: 13px; margin-bottom: 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin-bottom: 12px; }
+  .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 0 0 8px; font-weight: 600; }
+  .row { display: flex; gap: 8px; align-items: baseline; padding: 3px 0; }
+  .row .k { color: var(--dim); min-width: 108px; flex: 0 0 auto; font-size: 13px; }
+  .row .v { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12.5px; word-break: break-all; }
+  .chk { display: flex; gap: 8px; align-items: flex-start; padding: 5px 0; border-top: 1px solid var(--line); }
+  .chk:first-of-type { border-top: 0; }
+  .badge { flex: 0 0 auto; font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 999px; margin-top: 1px; }
+  .PASS { background: color-mix(in srgb, var(--ok) 18%, transparent); color: var(--ok); }
+  .FAIL { background: color-mix(in srgb, var(--bad) 18%, transparent); color: var(--bad); }
+  .WAIT { background: color-mix(in srgb, var(--wait) 18%, transparent); color: var(--wait); }
+  .chk .txt { flex: 1 1 auto; }
+  .chk .note { color: var(--dim); font-size: 12.5px; font-family: ui-monospace, monospace; }
+  button { font: inherit; background: var(--card); color: var(--fg); border: 1px solid var(--line);
+           border-radius: 10px; padding: 10px 14px; width: 100%; margin-top: 4px; }
+  button:active { opacity: .7; }
+  pre { margin: 6px 0 0; white-space: pre-wrap; font-size: 12px; color: var(--dim); }
+</style>
+</head>
+<body>
+<h1>DumbEmail runtime probe</h1>
+<div class="sub" id="origin">…</div>
+
+<div class="card">
+  <h2>The bridge</h2>
+  <div id="bridge"><div class="chk"><span class="badge WAIT">WAIT</span><div class="txt">contacting the in-app Node over 127.0.0.1…</div></div></div>
+</div>
+
+<div class="card" id="envcard" hidden>
+  <h2>Runtime, inside the app sandbox</h2>
+  <div id="env"></div>
+</div>
+
+<div class="card" id="checkcard" hidden>
+  <h2>Checks</h2>
+  <div id="checks"></div>
+</div>
+
+<button id="again">Run again</button>
+<pre id="err"></pre>
+
+<script>
+const PORT = 48291;                     // must match the port the Node side listens on
+const $ = (id) => document.getElementById(id);
+document.getElementById('origin').textContent = 'WebView origin: ' + location.origin;
+
+function row(k, v) {
+  const d = document.createElement('div');
+  d.className = 'row';
+  d.innerHTML = '<span class="k"></span><span class="v"></span>';
+  d.children[0].textContent = k;
+  d.children[1].textContent = v === undefined || v === null ? '—' : String(v);
+  return d;
+}
+function chk(status, text, note) {
+  const d = document.createElement('div');
+  d.className = 'chk';
+  d.innerHTML = '<span class="badge"></span><div class="txt"><div class="t"></div><div class="note"></div></div>';
+  d.children[0].textContent = status;
+  d.children[0].classList.add(status);
+  d.children[1].querySelector('.t').textContent = text;
+  const n = d.children[1].querySelector('.note');
+  if (note) n.textContent = note; else n.remove();
+  return d;
+}
+
+async function run() {
+  $('err').textContent = '';
+  $('bridge').replaceChildren(chk('WAIT', 'contacting the in-app Node over 127.0.0.1…'));
+  $('envcard').hidden = $('checkcard').hidden = true;
+
+  const t0 = performance.now();
+  let data;
+  try {
+    const res = await fetch(`http://127.0.0.1:${PORT}/probe`, { cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    data = await res.json();
+  } catch (e) {
+    $('bridge').replaceChildren(
+      chk('FAIL', 'the WebView could not reach the in-app Node', String(e && e.message || e)),
+    );
+    $('err').textContent =
+      'If this says "Failed to fetch": the Node thread may not have started, the port may differ, ' +
+      'or the request was blocked (mixed content / CORS). Check `adb logcat -s DumbEmailNode`.';
+    return;
+  }
+  const ms = Math.round(performance.now() - t0);
+
+  $('bridge').replaceChildren(
+    chk('PASS', 'WebView → in-app Node over 127.0.0.1', `round trip ${ms}ms · served by ${data.server}`),
+  );
+
+  const e = data.env || {};
+  $('env').replaceChildren(
+    row('node', e.version),
+    row('mobile build', e.mobile),
+    row('arch', (e.arch || '') + ' / ' + (e.platform || '')),
+    row('openssl', e.openssl),
+    row('icu', e.icu),
+    row('hebrew locale', String(e.hebrewLocale)),
+    row('cwd', e.cwd),
+    row('TMPDIR', e.tmpdir),
+    row('HOME', e.home),
+    row('db path', e.dbPath),
+  );
+  $('envcard').hidden = false;
+
+  $('checks').replaceChildren(
+    ...(data.checks || []).map((c) => chk(c.ok ? 'PASS' : 'FAIL', c.name, c.note)),
+  );
+  $('checkcard').hidden = false;
+}
+
+$('again').addEventListener('click', run);
+run();
+</script>
+</body>
+</html>

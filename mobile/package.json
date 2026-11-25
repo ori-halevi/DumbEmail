@@ -1,0 +1,15 @@
+{
+  "name": "dumbemail-mobile",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Android shell: Capacitor WebView + our self-built nodejs-mobile libnode.so running the IMAP relay in-process. No server.",
+  "scripts": {
+    "sync": "cap sync android",
+    "open": "cap open android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^8.6.3",
+    "@capacitor/cli": "^8.6.3",
+    "@capacitor/core": "^8.6.3"
+  }
+}
