@@ -98,6 +98,16 @@ public final class NodeRuntime {
                     add(env, "HOSTNAME", "127.0.0.1");
                     // Absolute, so it does not depend on the server's cwd.
                     add(env, "DATABASE_PATH", new File(noBackup, "dumbemail.db").getAbsolutePath());
+                    // No operator, no /admin, no one else's mailbox — the only
+                    // person this server will ever serve is holding the phone.
+                    //
+                    // REQUIRE_APPROVAL defaults to ON (a safety net for a server
+                    // on a public URL), which is wrong here and quietly breaks
+                    // multi-account: the FIRST login is let through by the
+                    // "don't brick a fresh instance" fallback in the login route,
+                    // but a SECOND account lands in `pending` with no admin and
+                    // no /admin reachable to approve it — stuck for good.
+                    add(env, "REQUIRE_APPROVAL", "0");
                     // --- secrets, generated HERE and never shipped ----------
                     // The APK is a zip anyone can open, so the build must not carry
                     // these (scripts/pack-next.mjs fails the build if a .env slips
