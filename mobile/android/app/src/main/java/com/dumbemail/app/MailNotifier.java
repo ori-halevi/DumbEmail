@@ -60,11 +60,15 @@ final class MailNotifier {
             // watermark advances past what we deliberately skipped.
             highest = o.optLong("highestUid", 0);
             JSONArray msgs = o.optJSONArray("messages");
-            if (msgs != null) {
+            if (msgs != null && msgs.length() > 0) {
+                // With one mailbox, naming it on every notification is noise. With
+                // two, "who was this sent to" is the first thing the user needs,
+                // and the tap switches accounts — so say which one before they tap.
+                boolean several = CredentialStore.emails(ctx).size() > 1;
                 for (int i = 0; i < msgs.length(); i++) {
                     JSONObject m = msgs.getJSONObject(i);
                     highest = Math.max(highest, m.optLong("uid", 0));
-                    post(ctx, m, email);
+                    post(ctx, m, email, several ? email : null);
                 }
             }
         } catch (Exception e) {
@@ -76,7 +80,7 @@ final class MailNotifier {
         WatchState.setHighestUid(ctx, email, highest);
     }
 
-    private static void post(Context ctx, JSONObject m, String mailbox) {
+    private static void post(Context ctx, JSONObject m, String mailbox, String accountLabel) {
         String from = str(m, "from");
         String fromName = str(m, "fromName");
         String subject = str(m, "subject");
@@ -91,9 +95,12 @@ final class MailNotifier {
         // carried no message-ids at all, which is also how the page's thread-key
         // fallback groups it.
         String identity = first(str(m, "reference"), str(m, "inReplyTo"), str(m, "messageId"), from);
-        int id = identity == null ? 1 : identity.hashCode();
+        // Scoped to the mailbox: the same conversation can legitimately exist in
+        // two signed-in accounts (anything addressed to both), and without this
+        // the second notification would silently replace the first.
+        int id = (mailbox + "/" + (identity == null ? "" : identity)).hashCode();
 
-        Notifications.mail(ctx, id, title, body, locator(m, mailbox));
+        Notifications.mail(ctx, id, title, body, locator(m, mailbox), accountLabel);
     }
 
     /** The route the page resolves. A real URL, so the shell's own

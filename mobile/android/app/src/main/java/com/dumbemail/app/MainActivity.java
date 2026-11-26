@@ -114,6 +114,10 @@ public class MainActivity extends BridgeActivity {
     /**
      * Start watching for mail, but only once there is a mailbox to watch.
      *
+     * <p>Called again whenever the signed-in set changes, not just at launch: the
+     * service reconciles one watcher per mailbox, so adding or removing an account
+     * starts or stops exactly that one.
+     *
      * <p>Starting it before sign-in would show the permanent "watching" notice
      * for an app that cannot watch anything. Starting it from the Activity is
      * also what Android wants: a dataSync service begun while the app is in the
@@ -121,8 +125,7 @@ public class MainActivity extends BridgeActivity {
      * time the user opens the app.
      */
     private void startMailWatchIfSignedIn() {
-        String creds = CredentialStore.load(this);
-        if (creds == null || creds.isEmpty() || "{}".equals(creds.trim())) {
+        if (CredentialStore.emails(this).isEmpty()) {
             Log.i(TAG, "no mailbox signed in; not starting the mail watch");
             return;
         }
@@ -225,7 +228,8 @@ public class MainActivity extends BridgeActivity {
                     o.optInt("id", 1),
                     o.optString("title", getString(R.string.channel_mail)),
                     o.optString("body", ""),
-                    o.has("route") ? o.optString("route", null) : null);
+                    o.has("route") ? o.optString("route", null) : null,
+                    null);
         } catch (Exception e) {
             Log.e(TAG, "bad notify payload: " + e.getMessage());
         }

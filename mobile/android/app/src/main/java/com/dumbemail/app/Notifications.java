@@ -75,14 +75,19 @@ public final class Notifications {
      *
      * @param id     stable per conversation, so later mail in the same thread
      *               replaces the notification instead of stacking a new one
-     * @param route  where tapping should land, e.g. "/chats/&lt;contact&gt;/&lt;thread&gt;";
-     *               null opens wherever the app was
+     * @param route  where tapping should land; null opens wherever the app was.
+     *               Not a conversation path — see {@link MailNotifier} for why it
+     *               carries the mail's identity instead
+     * @param accountLabel which mailbox this arrived in, shown beside the app name;
+     *                     null when only one is signed in and naming it is noise
      */
-    public static void mail(Context ctx, int id, String title, String body, String route) {
+    public static void mail(Context ctx, int id, String title, String body, String route,
+                            String accountLabel) {
         Notification n = new NotificationCompat.Builder(ctx, CHANNEL_MAIL)
                 .setSmallIcon(android.R.drawable.ic_dialog_email)
                 .setContentTitle(title)
                 .setContentText(body)
+                .setSubText(accountLabel)
                 // Long subjects and previews are the norm in mail; without this
                 // they are silently cut at one line.
                 .setStyle(new NotificationCompat.BigTextStyle().bigText(body))

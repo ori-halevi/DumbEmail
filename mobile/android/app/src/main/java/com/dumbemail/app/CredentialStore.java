@@ -133,6 +133,33 @@ public final class CredentialStore {
         }
     }
 
+    /**
+     * Which mailboxes are signed in, lowercased.
+     *
+     * <p>The single source of truth for that question: everything else — which
+     * mailboxes to watch, which watermarks to keep, whether to run background
+     * work at all — is derived from it rather than tracked separately, so there
+     * is no second list to fall out of step when an account is added or removed.
+     *
+     * <p>The stored blob is the same email-keyed map the page builds, so the keys
+     * ARE the answer. Never returns null; a bad or absent blob is "none".
+     */
+    public static java.util.List<String> emails(Context ctx) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        try {
+            String stored = load(ctx);
+            if (stored == null || stored.isEmpty()) return out;
+            org.json.JSONObject o = new org.json.JSONObject(stored);
+            for (java.util.Iterator<String> it = o.keys(); it.hasNext(); ) {
+                String k = it.next();
+                if (k != null && !k.isEmpty()) out.add(k.toLowerCase());
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "could not read the signed-in mailboxes: " + e);
+        }
+        return out;
+    }
+
     public static synchronized void clear(Context ctx) {
         File f = file(ctx);
         if (f.isFile() && !f.delete()) Log.e(TAG, "could not delete " + f);

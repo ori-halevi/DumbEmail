@@ -84,8 +84,8 @@ public class MailCheckWorker extends Worker {
     public Result doWork() {
         Context ctx = getApplicationContext();
 
-        String creds = CredentialStore.load(ctx);
-        if (creds == null || creds.isEmpty() || "{}".equals(creds.trim())) {
+        java.util.List<String> mailboxes = CredentialStore.emails(ctx);
+        if (mailboxes.isEmpty()) {
             // Signed out since this was scheduled. Stop asking.
             cancel(ctx);
             return Result.success();
@@ -109,12 +109,15 @@ public class MailCheckWorker extends Worker {
         // killed and restarted by work, say). Idempotent, so always ask.
         NodeRuntime.pushCredentials(ctx);
 
-        check(ctx);
+        // Every signed-in mailbox, in turn. Sequentially rather than in parallel:
+        // this already costs a node boot, each check is a few seconds, and the
+        // only thing concurrency would buy is finishing a background job sooner.
+        for (String email : mailboxes) check(ctx, email);
         return Result.success();
     }
 
     /**
-     * One look at the mailbox, from the watermark the last look left behind.
+     * One look at one mailbox, from the watermark the last look left behind.
      *
      * <p>The watermark is what makes a periodic check able to report mail that
      * arrived while nothing at all was listening — which is the entire reason this
@@ -127,9 +130,8 @@ public class MailCheckWorker extends Worker {
      * mean comparing one mailbox's UIDs against another's — the same number
      * meaning two different messages.
      */
-    private void check(Context ctx) {
-        String email = primaryEmail(ctx);
-        if (email == null) return;
+    private void check(Context ctx, String email) {
+        if (email == null || email.isEmpty()) return;
 
         long since = WatchState.highestUid(ctx, email);
         String path = "/api/native/check-mail?since=" + since
@@ -158,27 +160,5 @@ public class MailCheckWorker extends Worker {
             }
         }
         Log.i(TAG, "mail check: the runtime had nothing to watch");
-    }
-
-    /**
-     * The mailbox to check: the first one the shell has credentials for.
-     *
-     * <p>Read out of the Keystore blob rather than kept as its own setting, so
-     * there is one source of truth for "which mailboxes are signed in".
-     *
-     * <p>Watching every account in a multi-account install is a separate piece of
-     * work — it needs a connection and a watermark per mailbox — and the route
-     * already takes {@code ?email=} for it. Until then this is the one it watches,
-     * and that is a limitation to state rather than to hide.
-     */
-    private String primaryEmail(Context ctx) {
-        try {
-            String stored = CredentialStore.load(ctx);
-            if (stored == null || stored.isEmpty()) return null;
-            java.util.Iterator<String> keys = new org.json.JSONObject(stored).keys();
-            return keys.hasNext() ? keys.next() : null;
-        } catch (Exception e) {
-            return null;
-        }
     }
 }

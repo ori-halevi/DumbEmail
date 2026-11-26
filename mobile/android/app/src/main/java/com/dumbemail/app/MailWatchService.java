@@ -4,20 +4,35 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.net.Uri;
 import android.os.Build;
 import android.os.IBinder;
 import android.util.Log;
 
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Keeps the process alive and turns new mail into notifications.
  *
- * <p>It holds one long-poll against the in-app runtime, which in turn holds an
- * IMAP connection in IDLE. The service itself does no mail work at all: it asks
- * "tell me when something arrives", waits, and posts what comes back. All the
- * protocol knowledge stays in one place, on the JavaScript side, where the rest
- * of it already lives.
+ * <p>It holds one long poll per signed-in mailbox against the in-app runtime,
+ * which in turn holds that mailbox's IMAP connection in IDLE. The service itself
+ * does no mail work at all: it asks "tell me when something arrives", waits, and
+ * posts what comes back. All the protocol knowledge stays in one place, on the
+ * JavaScript side, where the rest of it already lives.
+ *
+ * <p><b>One watcher per mailbox, not one for whichever account happens to be
+ * first.</b> IDLE watches a single mailbox by definition, so a second account
+ * needs a second connection — there is no way to fold them into one request, and
+ * watching only the first leaves the other with no notifications at all,
+ * silently. Each watcher backs off on its own, so one provider being down does
+ * not stop the others.
+ *
+ * <p>The set is reconciled rather than fixed at start: signing in or out of an
+ * account calls {@link #start} again, and watchers appear and disappear to match.
  *
  * <p><b>This cannot run forever, and that is a platform rule, not a bug.</b>
  * Targeting Android 15 or later, a {@code dataSync} foreground service is
@@ -42,18 +57,24 @@ public class MailWatchService extends Service {
     private static final long BACKOFF_MS = 30_000;
 
     private final AtomicBoolean running = new AtomicBoolean(false);
-    private Thread worker;
+
+    /** One thread per mailbox, keyed by email. Only touched while holding this
+     *  object's monitor, so a reconcile from a later start cannot race itself. */
+    private final Map<String, Thread> watchers = new HashMap<>();
 
     /** Whether a watch is live right now. Static because {@link MailCheckWorker}
-     *  asks from outside the service: while the long poll is holding a connection
-     *  there is nothing for a periodic check to find, and connecting anyway would
-     *  spend a slot in the provider's small per-account limit to learn that. */
+     *  asks from outside the service: while the long polls are holding
+     *  connections there is nothing for a periodic check to find, and connecting
+     *  anyway would spend slots in the provider's small per-account limit to
+     *  learn that. */
     private static final AtomicBoolean live = new AtomicBoolean(false);
 
     static boolean isRunning() {
         return live.get();
     }
 
+    /** Safe to call whenever the signed-in mailboxes change: the first call
+     *  starts the service, later ones only reconcile the watcher set. */
     public static void start(Context ctx) {
         Intent i = new Intent(ctx, MailWatchService.class);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(i);
@@ -66,31 +87,30 @@ public class MailWatchService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (running.getAndSet(true)) return START_STICKY;
-
-        Notifications.createChannels(this);
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(FG_ID, Notifications.watching(this),
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-            } else {
-                startForeground(FG_ID, Notifications.watching(this));
+        if (!running.getAndSet(true)) {
+            Notifications.createChannels(this);
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(FG_ID, Notifications.watching(this),
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+                } else {
+                    startForeground(FG_ID, Notifications.watching(this));
+                }
+            } catch (Exception e) {
+                // Android 15+ refuses to start a dataSync service once the 6-hour
+                // budget is spent. Not a crash — the fast path is simply
+                // unavailable until the user opens the app, and MailCheckWorker
+                // keeps mail arriving meanwhile.
+                Log.e(TAG, "foreground service refused: " + e);
+                running.set(false);
+                live.set(false);
+                stopSelf();
+                return START_NOT_STICKY;
             }
-        } catch (Exception e) {
-            // Android 15+ refuses to start a dataSync service once the 6-hour
-            // budget is spent. Not a crash — the fast path is simply unavailable
-            // until the user opens the app.
-            Log.e(TAG, "foreground service refused: " + e);
-            running.set(false);
-            live.set(false);
-            stopSelf();
-            return START_NOT_STICKY;
+            live.set(true);
         }
 
-        live.set(true);
-        worker = new Thread(this::loop, "mail-watch");
-        worker.start();
-        Log.i(TAG, "mail watch started");
+        reconcile();
         return START_STICKY;
     }
 
@@ -106,7 +126,10 @@ public class MailWatchService extends Service {
     public void onDestroy() {
         running.set(false);
         live.set(false);
-        if (worker != null) worker.interrupt();
+        synchronized (this) {
+            for (Thread t : watchers.values()) t.interrupt();
+            watchers.clear();
+        }
         Log.i(TAG, "mail watch stopped");
         super.onDestroy();
     }
@@ -116,11 +139,48 @@ public class MailWatchService extends Service {
         return null; // started, not bound
     }
 
-    private void loop() {
-        while (running.get() && !Thread.currentThread().isInterrupted()) {
+    /** Make the running watchers match the signed-in mailboxes. */
+    private synchronized void reconcile() {
+        if (!running.get()) return;
+        final List<String> emails = CredentialStore.emails(this);
+
+        for (final String email : emails) {
+            if (watchers.containsKey(email)) continue;
+            Thread t = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    loop(email);
+                }
+            }, "mail-watch");
+            watchers.put(email, t);
+            t.start();
+        }
+
+        // Signed out of an account: its watcher has nothing left to watch, and
+        // its long poll would answer 204 for ever.
+        for (Iterator<Map.Entry<String, Thread>> it = watchers.entrySet().iterator();
+                it.hasNext(); ) {
+            Map.Entry<String, Thread> e = it.next();
+            if (emails.contains(e.getKey())) continue;
+            e.getValue().interrupt();
+            it.remove();
+        }
+
+        Log.i(TAG, "mail watch covering " + watchers.size() + " mailbox(es)");
+    }
+
+    /** True while this thread is still the current watcher for that mailbox. One
+     *  dropped by {@link #reconcile} must stop polling rather than hold a
+     *  connection open for an account that is no longer signed in. */
+    private synchronized boolean stillWanted(String email) {
+        return running.get() && watchers.get(email) == Thread.currentThread();
+    }
+
+    private void loop(String email) {
+        while (stillWanted(email) && !Thread.currentThread().isInterrupted()) {
             long backoff;
             try {
-                backoff = pollOnce();
+                backoff = pollOnce(email);
             } catch (Exception e) {
                 Log.e(TAG, "mail watch error: " + e);
                 backoff = BACKOFF_MS;
@@ -137,9 +197,9 @@ public class MailWatchService extends Service {
     }
 
     /** @return how long to wait before asking again; 0 to ask immediately. */
-    private long pollOnce() {
+    private long pollOnce(String email) {
         LocalApi.Result r = LocalApi.get(
-                "/api/native/wait-for-mail?wait=" + WAIT_MS,
+                "/api/native/wait-for-mail?wait=" + WAIT_MS + "&email=" + Uri.encode(email),
                 5_000,
                 // Generously past the long poll itself: the runtime is the one
                 // holding the deadline, and cutting it short here would drop an
