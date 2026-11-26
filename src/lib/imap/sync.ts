@@ -2,6 +2,7 @@
 // Designed to be incremental — light on login, more on demand. Beyond pulling
 // new mail it also reconciles: refreshes read/flag state and drops messages
 // that were deleted on the server, so the cache doesn't drift from the mailbox.
+import { isStateMessage } from "../state-sync/model";
 import type { ImapFlow, FetchMessageObject, FetchQueryObject } from "imapflow";
 import { parseMail } from "../mail/parse";
 import type { AccountRow, AttachmentMeta, MessageRow } from "../db/types";
@@ -307,6 +308,17 @@ function ingestEnvelope(
   //    displayed" notice as an outgoing bubble (with the disposition-notification
   //    part shown as an attachment). The `direction === "in"` guard used to let this
   //    copy through — that was the leak.
+  // The app's own local-layer records (pins, custom names, tombstones), which
+  // travel in a folder of the user's own mailbox so they can reach their other
+  // devices without a server. Machinery, never a chat bubble — exactly like the
+  // receipts below.
+  //
+  // This check cannot be "skip that folder": on Gmail the sync reads All Mail,
+  // and All Mail contains every label, so there is nowhere to put a message that
+  // is out of its way. It is recognised by its Message-ID domain, which is
+  // reserved (RFC 2606) and therefore cannot collide with real mail.
+  if (isStateMessage(env.messageId)) return;
+
   if (structureIsMdn(msg.bodyStructure)) {
     if (direction === "in") {
       const original = env.inReplyTo ?? references[references.length - 1] ?? null;

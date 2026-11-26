@@ -17,6 +17,14 @@ import { formatHebrewDateTime } from "../src/lib/mail/hebrew-date";
 import { LOCATOR_PARAMS, parseLocator, threadKeyCandidates } from "../src/lib/native/mail-locator";
 import { threadKeyFor } from "../src/lib/imap/threading";
 import { safeWatermark } from "../src/lib/native/new-mail";
+import {
+  compact,
+  contactKey,
+  decodeDoc,
+  encodeDoc,
+  mergeOps,
+  type StateOp,
+} from "../src/lib/state-sync/model";
 import { readFileSync } from "node:fs";
 import {
   DEFAULT_PREFS,
@@ -455,6 +463,125 @@ console.log("Hebrew mail dates (no Intl, small-icu safe):");
   }
 }
 
+// ── The local layer, merged across devices ───────────────────────────────────
+// This travels in the user's own mailbox, so every device folds the same log and
+// they must all reach the same answer. A merge that is order-dependent, or that
+// re-stamps during compaction, loses a decision the user already made — quietly,
+// and on one device only, which is the hardest kind to believe a report of.
+function checkStateMerge() {
+  console.log("");
+  console.log("local-layer merge:");
+
+  const op = (k: string, f: string, v: unknown, t: number, d: string): StateOp =>
+    ({ k, f, v, t, d }) as StateOp;
+  const KEY = contactKey("Bob@Example.com");
+
+  check("a natural key is normalised, so two devices agree on it", () => {
+    if (contactKey("BOB@example.com ") !== contactKey("bob@example.com")) {
+      throw new Error("the same correspondent must produce the same key");
+    }
+  });
+
+  check("later wins, per field", () => {
+    const view = mergeOps([
+      op(KEY, "pinned", true, 100, "a"),
+      op(KEY, "pinned", false, 200, "b"),
+      op(KEY, "custom_name", "Bob", 50, "a"),
+    ]);
+    if (view.get(KEY)?.get("pinned") !== false) throw new Error("the later pin must win");
+    if (view.get(KEY)?.get("custom_name") !== "Bob") {
+      throw new Error("an untouched field must survive another field's change");
+    }
+  });
+
+  check("two devices changing DIFFERENT fields both win", () => {
+    // The whole reason this is a log of operations rather than a document.
+    const view = mergeOps([
+      op(KEY, "pinned", true, 100, "phone"),
+      op(KEY, "muted", true, 101, "laptop"),
+    ]);
+    if (view.get(KEY)?.get("pinned") !== true || view.get(KEY)?.get("muted") !== true) {
+      throw new Error("one device's change erased the other's");
+    }
+  });
+
+  check("merging is order-independent", () => {
+    const ops = [
+      op(KEY, "pinned", true, 100, "a"),
+      op(KEY, "pinned", false, 300, "b"),
+      op(KEY, "pinned", true, 200, "c"),
+    ];
+    const forward = mergeOps(ops).get(KEY)?.get("pinned");
+    const backward = mergeOps([...ops].reverse()).get(KEY)?.get("pinned");
+    if (forward !== false || backward !== false) {
+      throw new Error(`order changed the answer: ${forward} vs ${backward}`);
+    }
+  });
+
+  check("an exact tie is broken the same way on every device", () => {
+    const a = mergeOps([op(KEY, "pinned", true, 100, "aaa"), op(KEY, "pinned", false, 100, "bbb")]);
+    const b = mergeOps([op(KEY, "pinned", false, 100, "bbb"), op(KEY, "pinned", true, 100, "aaa")]);
+    if (a.get(KEY)?.get("pinned") !== b.get(KEY)?.get("pinned")) {
+      throw new Error("two devices would disagree for ever");
+    }
+  });
+
+  check("clearing a field travels (null is not 'unset')", () => {
+    const view = mergeOps([
+      op(KEY, "custom_name", "Bob", 100, "a"),
+      op(KEY, "custom_name", null, 200, "b"),
+    ]);
+    if (view.get(KEY)?.get("custom_name") !== null) {
+      throw new Error("un-naming someone must reach the other device");
+    }
+  });
+
+  check("compaction keeps the ORIGINAL timestamps", () => {
+    // Re-stamping at compaction time is the one way this design can lose a
+    // decision it had already resolved: a compacted stale value would beat a
+    // newer change still in flight from another device.
+    const packed = compact([
+      op(KEY, "pinned", true, 100, "a"),
+      op(KEY, "pinned", false, 200, "b"),
+    ]);
+    if (packed.length !== 1 || packed[0].t !== 200) {
+      throw new Error(`compaction re-stamped: ${JSON.stringify(packed)}`);
+    }
+    const later = mergeOps([...packed, op(KEY, "pinned", true, 300, "c")]);
+    if (later.get(KEY)?.get("pinned") !== true) {
+      throw new Error("a compacted value beat a newer change");
+    }
+  });
+
+  check("compaction produces the same bytes on every device", () => {
+    const ops = [
+      op(contactKey("z@x.com"), "muted", true, 10, "a"),
+      op(KEY, "pinned", true, 20, "b"),
+      op(KEY, "custom_name", "Bob", 30, "c"),
+    ];
+    const one = encodeDoc(compact(ops));
+    const two = encodeDoc(compact([...ops].reverse()));
+    if (one !== two) throw new Error("two devices would write different snapshots");
+  });
+
+  check("a document that is not ours is skipped, not fatal", () => {
+    // The folder is in a real mailbox: anything can turn up in it.
+    for (const junk of ["", "not json", "{}", '{"v":99,"ops":[]}', '{"v":1,"ops":"no"}']) {
+      if (decodeDoc(junk).length !== 0) throw new Error(`accepted junk: ${junk}`);
+    }
+    const mixed = JSON.stringify({ v: 1, ops: [op(KEY, "pinned", true, 1, "a"), { k: 5 }] });
+    if (decodeDoc(mixed).length !== 1) throw new Error("one bad op discarded the good ones");
+  });
+
+  check("a document round-trips", () => {
+    const ops = [op(KEY, "pinned", true, 1, "a"), op(KEY, "custom_name", null, 2, "b")];
+    const back = decodeDoc(encodeDoc(ops));
+    if (JSON.stringify(back) !== JSON.stringify(ops)) {
+      throw new Error(`round trip changed it: ${JSON.stringify(back)}`);
+    }
+  });
+}
+
 // ── The notification watermark may never claim more than was looked at ───────
 // The cursor only ever moves FORWARDS, so anything it passes is never notified
 // by any path again. That makes "how far may we advance it" the one piece of
@@ -683,6 +810,7 @@ async function checkAsync(name: string, fn: () => Promise<void>) {
 }
 
 async function main() {
+  checkStateMerge();
   checkWatermark();
   checkPrefScopes();
   checkLocators();
