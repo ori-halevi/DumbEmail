@@ -1,12 +1,34 @@
 apply plugin: 'com.android.application'
 
+// Release signing, if this machine has the key.
+//
+// Kept OUT of this file on purpose: a password in a build script is a password
+// in the repository. keystore.properties is gitignored and points at a keystore
+// under .secrets/ — see scripts/make-keystore.mjs, which also explains why
+// losing that key means the app can never be updated again.
+//
+// Absent, everything still builds; only `assembleRelease` produces an unsigned
+// APK. That is the right failure: a clone can work on the app without being
+// handed the ability to sign as us.
+def keystoreProperties = new Properties()
+def keystorePropertiesFile = rootProject.file("keystore.properties")
+if (keystorePropertiesFile.exists()) {
+    keystorePropertiesFile.withInputStream { keystoreProperties.load(it) }
+}
+
 android {
     namespace = "com.dumbemail.app"
     compileSdk = rootProject.ext.compileSdkVersion
     defaultConfig {
+        // PERMANENT ONCE PUBLISHED. The store identifies an app by this string;
+        // changing it later is a different app — new listing, fresh install, no
+        // upgrade path for anyone who already has it. Still provisional only
+        // because nothing has been published yet.
         applicationId "com.dumbemail.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
+        // versionCode must increase with every build the store ever sees, and can
+        // never go back down. versionName is the human one and is free-form.
         versionCode 1
         versionName "1.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
@@ -41,10 +63,54 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    signingConfigs {
+        release {
+            if (keystoreProperties.containsKey("storeFile")) {
+                storeFile rootProject.file(keystoreProperties["storeFile"])
+                storePassword keystoreProperties["storePassword"]
+                keyAlias keystoreProperties["keyAlias"]
+                keyPassword keystoreProperties["keyPassword"]
+            }
+        }
+    }
+
     buildTypes {
         release {
+            // NOT minified, and that is a considered choice rather than a to-do.
+            // This APK is ~84MB of libnode.so plus ~38MB of packaged Next server;
+            // the Java that R8 could shrink is a rounding error against that. What
+            // it WOULD do is rename classes reached reflectively by Capacitor's
+            // bridge and by the JNI entry points — a class of failure that only
+            // appears in release builds, which are the ones that are hard to
+            // debug. Nothing to gain, a real way to lose.
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            if (keystoreProperties.containsKey("storeFile")) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+
+    // Why there is no `splits { abi { ... } }` block here.
+    //
+    // libnode.so is ~84MB PER ABI, so an APK carrying every architecture would
+    // be a quarter of a gigabyte, almost all of it machine code for a phone the
+    // user does not have. The usual answer is to split per ABI — but the store
+    // format does that already: an App Bundle ships each device only its own
+    // slice, with no build configuration at all. Doing both would be two
+    // mechanisms for one problem.
+    //
+    // And today there is only one slice to ship: arm64-v8a is the only ABI we
+    // have a libnode.so for. Adding another means building that runtime from
+    // digidem's recipe first (see mobile/.gitignore), then adding it to the
+    // abiFilters above — the bundle picks it up from there.
+    bundle {
+        language {
+            // Keep every language in the bundle. The app's own he/en switch is a
+            // preference, not the device locale, so letting Play strip "unused"
+            // languages would break the switch for whoever installed it on a
+            // phone set to the other one.
+            enableSplit = false
         }
     }
     externalNativeBuild {

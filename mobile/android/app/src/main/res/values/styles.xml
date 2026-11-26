@@ -3,10 +3,9 @@
 
     <!-- Base application theme. -->
     <style name="AppTheme" parent="Theme.AppCompat.Light.DarkActionBar">
-        <!-- Customize your theme here. -->
-        <item name="colorPrimary">@color/colorPrimary</item>
-        <item name="colorPrimaryDark">@color/colorPrimaryDark</item>
-        <item name="colorAccent">@color/colorAccent</item>
+        <item name="colorPrimary">@color/brand</item>
+        <item name="colorPrimaryDark">@color/brand</item>
+        <item name="colorAccent">@color/brand</item>
     </style>
 
     <style name="AppTheme.NoActionBar" parent="Theme.AppCompat.DayNight.NoActionBar">
@@ -15,8 +14,27 @@
         <item name="android:background">@null</item>
     </style>
 
+    <!--
+      The launch theme: what is on screen between tapping the icon and the first
+      frame of the app.
 
+      This window is up for longer here than in an ordinary app, because the
+      in-app server has to come up before there is anything to show — so it is
+      worth being the app's own mark rather than a blank rectangle.
+
+      Written against androidx.core.splashscreen's attributes (no `android:`
+      prefix) rather than the platform ones, so ONE definition covers every
+      version: Android 12+ gets the real system splash screen, and the library
+      emulates the same thing below that. MainActivity calls
+      installSplashScreen() before super.onCreate(), which is what applies
+      postSplashScreenTheme and hands the window over.
+    -->
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
-        <item name="android:background">@drawable/splash</item>
+        <item name="windowSplashScreenBackground">@color/brand</item>
+        <!-- The launcher icon itself: the system crops it to a circle, and its
+             plate is the same blue as the background, so what shows is the
+             envelope. -->
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+        <item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>
     </style>
 </resources>

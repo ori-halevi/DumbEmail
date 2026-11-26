@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The notification small icon.
+
+  Android draws a small icon as a SILHOUETTE: it keeps the alpha and throws the
+  colours away, tinting what is left. A scaled-down copy of the colour mark
+  would therefore arrive as a white blob, which is why this is its own shape
+  rather than another size of the launcher icon.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+    <group
+        android:pivotX="256"
+        android:pivotY="256"
+        android:scaleX="1.25"
+        android:scaleY="1.25">
+        <!-- The envelope, as one silhouette: the casing stroke of the brand mark,
+             with the two-tone colours dropped. Android only uses this shape. -->
+        <path
+            android:pathData="M136,148 L376,148 A32,32 0 0 1 408,180 L408,332 A32,32 0 0 1 376,364 L136,364 A32,32 0 0 1 104,332 L104,180 A32,32 0 0 1 136,148 Z"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeWidth="40"
+            android:strokeLineJoin="round"
+            android:strokeLineCap="round" />
+        <path
+            android:pathData="M120,178 L256,282 L392,178"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeWidth="40"
+            android:strokeLineJoin="round"
+            android:strokeLineCap="round" />
+    </group>
+</vector>

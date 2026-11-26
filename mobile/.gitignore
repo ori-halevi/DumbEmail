@@ -25,3 +25,5 @@ android/.idea/
 *.aab
 *.keystore
 *.jks
+# Where the release signing password lives. The key itself is under /.secrets/.
+android/keystore.properties

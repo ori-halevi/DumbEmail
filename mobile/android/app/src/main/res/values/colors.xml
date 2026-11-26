@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The brand mark's blue — the midpoint of the plate's gradient.
+
+         The splash uses this rather than the app's own theme colour on purpose:
+         the in-app theme is a stored preference the shell cannot read before the
+         server is up, so matching it would be a guess that is wrong half the
+         time. The mark is the one thing that is true in every theme. -->
+    <color name="brand">#4A69C6</color>
+</resources>

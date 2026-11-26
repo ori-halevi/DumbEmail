@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The adaptive icon's background layer: the brand mark's blue plate.
+
+  No rounded corners, deliberately. The launcher masks this to whatever shape the
+  device uses, so baking a radius in here would show as corners inside corners.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:pathData="M0,0 h108 v108 h-108 z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54" android:startY="0"
+                android:endX="54" android:endY="108">
+                <item android:offset="0" android:color="#5B78F0" />
+                <item android:offset="1" android:color="#3A5A9C" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

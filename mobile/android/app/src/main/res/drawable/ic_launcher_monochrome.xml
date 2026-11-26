@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The themed-icon layer (Android 13+), for users who ask the launcher to tint
+  every icon to their wallpaper. The system supplies the colours, so this is the
+  shape alone — at the same 0.45 coverage as the foreground, so a themed icon is
+  the same size as the normal one.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+    <group
+        android:pivotX="256"
+        android:pivotY="256"
+        android:scaleX="0.45"
+        android:scaleY="0.45">
+        <!-- The envelope, as one silhouette: the casing stroke of the brand mark,
+             with the two-tone colours dropped. Android only uses this shape. -->
+        <path
+            android:pathData="M136,148 L376,148 A32,32 0 0 1 408,180 L408,332 A32,32 0 0 1 376,364 L136,364 A32,32 0 0 1 104,332 L104,180 A32,32 0 0 1 136,148 Z"
+            android:strokeColor="#FF000000"
+            android:strokeWidth="40"
+            android:strokeLineJoin="round"
+            android:strokeLineCap="round" />
+        <path
+            android:pathData="M120,178 L256,282 L392,178"
+            android:strokeColor="#FF000000"
+            android:strokeWidth="40"
+            android:strokeLineJoin="round"
+            android:strokeLineCap="round" />
+    </group>
+</vector>

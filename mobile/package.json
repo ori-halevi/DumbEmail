@@ -7,6 +7,9 @@
     "pack": "node scripts/pack-next.mjs",
     "sync": "npm run pack && cap sync android",
     "build": "npm run sync && cd android && gradlew.bat assembleDebug",
-    "open": "cap open android"
+    "open": "cap open android",
+    "icons": "node scripts/make-icons.mjs",
+    "keystore": "node scripts/make-keystore.mjs",
+    "release": "npm run sync && cd android && gradlew.bat bundleRelease assembleRelease"
   }
 }

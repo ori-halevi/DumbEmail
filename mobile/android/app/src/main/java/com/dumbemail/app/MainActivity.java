@@ -67,6 +67,11 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        // The launch window, before anything else can touch it. This swaps the
+        // launch theme for the app theme (postSplashScreenTheme) and, below
+        // Android 12, draws the same splash the system draws above it. It must
+        // run before super.onCreate() or the window is already configured.
+        androidx.core.splashscreen.SplashScreen.installSplashScreen(this);
         // Start the in-process server BEFORE the WebView loads, so the listener on
         // 127.0.0.1 is coming up while the bootstrap page is still parsing. It is
         // not synchronous — www/index.html polls and only then hands over.

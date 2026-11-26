@@ -15,6 +15,11 @@ import androidx.core.app.NotificationManagerCompat;
 /**
  * Notification plumbing: the channels, and posting a new-mail notification.
  *
+ * <p>The small icon is the app's own mark, not a stock Android one. It has to be
+ * a silhouette — the system keeps only the alpha and tints the rest — so it is a
+ * dedicated shape (res/drawable/ic_stat_mail.xml) rather than a small copy of the
+ * launcher icon, which would arrive as a white blob.
+ *
  * <p>Two channels on purpose, because they are two different things to the user
  * and Android lets them be silenced independently:
  *
@@ -60,7 +65,7 @@ public final class Notifications {
     /** The ongoing notice a foreground service must show while it runs. */
     public static Notification watching(Context ctx) {
         return new NotificationCompat.Builder(ctx, CHANNEL_WATCHING)
-                .setSmallIcon(android.R.drawable.ic_dialog_email)
+                .setSmallIcon(R.drawable.ic_stat_mail)
                 .setContentTitle(ctx.getString(R.string.watching_title))
                 .setPriority(NotificationCompat.PRIORITY_MIN)
                 .setOngoing(true)
@@ -84,7 +89,8 @@ public final class Notifications {
     public static void mail(Context ctx, int id, String title, String body, String route,
                             String accountLabel) {
         Notification n = new NotificationCompat.Builder(ctx, CHANNEL_MAIL)
-                .setSmallIcon(android.R.drawable.ic_dialog_email)
+                .setSmallIcon(R.drawable.ic_stat_mail)
+                .setColor(ctx.getColor(R.color.brand))
                 .setContentTitle(title)
                 .setContentText(body)
                 .setSubText(accountLabel)
