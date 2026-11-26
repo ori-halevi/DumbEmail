@@ -43,7 +43,33 @@ const PRUNE = [
   "node_modules/file-uri-to-path", // ditto
   "node_modules/prebuild-install",
   "node_modules/node-gyp-build",
+
+  // --- Next's own build-time and dev-time baggage -------------------------
+  // `next build` copies the whole `next` package into the standalone output,
+  // including the parts that only ever run while BUILDING or in `next dev`.
+  // On a server that is already built and will never be developed on, those
+  // are several megabytes of a phone's storage for code that cannot execute.
+  //
+  // Each entry below was checked the same way: grep the production server
+  // (dist/server, dist/compiled/next-server) for a reference, and keep
+  // anything that has one. Notably `dist/build`, `dist/telemetry` and
+  // `dist/trace` DO get required at serve time and are therefore NOT here,
+  // however build-flavoured their names look.
+  "node_modules/next/dist/compiled/amphtml-validator", // ~4MB; nothing references it
+  "node_modules/next/dist/compiled/babel-packages", //   ditto
+  "node_modules/next/dist/compiled/next-devtools", //    the dev overlay's own bundle
 ];
+
+// Deliberately NOT pruned, though their names invite it:
+//   dist/next-devtools  — `server/patch-error-inspect.js` requires it AT BOOT.
+//                         It is not the dev overlay; it is error formatting.
+//   dist/build, dist/telemetry, dist/trace — all required at serve time.
+//   dist/server/dev     — required lazily, in a branch prod never takes, but
+//                         only 300KB; not worth being clever about.
+//   compiled/babel      — reached from the TS checker and turbopack helpers;
+//                         1.3MB is not worth the chance that something else does.
+// The check below is what makes this list safe to edit: get it wrong and the
+// pack fails here, rather than the phone booting to a blank screen.
 
 const fail = (msg) => {
   console.error(`\n  FAILED: ${msg}\n`);
@@ -153,6 +179,49 @@ const leakedEnv = files.filter((f) => {
   return b === ".env" || b.startsWith(".env.");
 });
 if (leakedEnv.length) fail(`.env file(s) still in the payload: ${leakedEnv.join(", ")}`);
+
+// Did pruning break a require?
+//
+// THIS EXISTS BECAUSE THE OBVIOUS CHECK IS NOT ENOUGH. Deciding a directory is
+// dead by grepping for its name is how `dist/next-devtools` got pruned once:
+// its only non-dev referrer was `server/patch-error-inspect.js`, loaded at
+// boot, and it was missed. The payload packed cleanly, the APK built, and the
+// phone showed a spinner for ever — node had exited before writing a single
+// line of its log, so there was nothing to read either.
+//
+// So instead of trusting the reasoning, RESOLVE every relative require left in
+// the payload and fail on any that now points at something pruned. Only
+// requires that land inside a pruned directory are reported: a dangling
+// `require("sharp")` in a try/catch was already dangling before we touched
+// anything, and is not this script's business.
+{
+  const broken = [];
+  const inPruned = (rel) => PRUNE.some((p) => rel === p || rel.startsWith(`${p}/`));
+  const resolves = (p) =>
+    fs.existsSync(p) ||
+    fs.existsSync(`${p}.js`) ||
+    fs.existsSync(`${p}.json`) ||
+    fs.existsSync(path.join(p, "index.js"));
+
+  for (const f of files) {
+    if (!/\.(js|cjs|mjs)$/.test(f)) continue;
+    const abs = path.join(DEST, f);
+    if (fs.statSync(abs).size > 4 << 20) continue; // bundles inline their deps
+    const text = fs.readFileSync(abs, "utf8");
+    for (const m of text.matchAll(/(?:require\(|from\s*)["'](\.[^"']*)["']/g)) {
+      const target = path.resolve(path.dirname(abs), m[1]);
+      const rel = path.relative(DEST, target).split(path.sep).join("/");
+      if (!inPruned(rel) || resolves(target)) continue;
+      broken.push(`${f}\n        requires ${m[1]}  ->  ${rel}`);
+    }
+  }
+  if (broken.length) {
+    fail(
+      `pruning removed something the server still requires:\n    ${broken.join("\n    ")}\n` +
+        `  Take the owning entry out of PRUNE.`,
+    );
+  }
+}
 
 const nativeBins = files.filter((f) => f.endsWith(".node"));
 if (nativeBins.length) {

@@ -1,7 +1,20 @@
+import { isNativeShell } from "../native";
+
 // Who may approve/suspend accounts. The operator lists their own login email(s)
 // in ADMIN_EMAILS (comma-separated). An admin email is auto-approved on first
 // login so the operator can never lock themselves out of the /admin panel.
 function adminEmails(): string[] {
+  // The Android build has no operator, and cannot have one: the only person it
+  // will ever serve is holding the phone. There is nobody to approve anyone,
+  // nothing to moderate, and no second account to see. Emptying the list here
+  // rather than at each call site retires the whole concept in one place — the
+  // panel, its seven routes, the menu entry and the login bootstrap all read
+  // from this.
+  //
+  // Belt and braces: NodeRuntime never sets ADMIN_EMAILS either, so this is a
+  // second lock on a door that is already shut, for the case where some future
+  // environment does set it.
+  if (isNativeShell()) return [];
   return (process.env.ADMIN_EMAILS ?? "")
     .split(",")
     // Tolerate a stray inline `# comment` in .env (docker compose env_file keeps
