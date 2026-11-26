@@ -17,6 +17,7 @@ import { formatHebrewDateTime } from "../src/lib/mail/hebrew-date";
 import { LOCATOR_PARAMS, parseLocator, threadKeyCandidates } from "../src/lib/native/mail-locator";
 import { threadKeyFor } from "../src/lib/imap/threading";
 import { safeWatermark } from "../src/lib/native/new-mail";
+import { dropMuted, isMutedMail } from "../src/lib/state-sync/muted";
 import {
   compact,
   contactKey,
@@ -713,6 +714,57 @@ function checkStateMerge() {
 // The cursor only ever moves FORWARDS, so anything it passes is never notified
 // by any path again. That makes "how far may we advance it" the one piece of
 // arithmetic here whose mistakes are both invisible and permanent.
+function checkMuting() {
+  console.log("");
+  console.log("muting, in the background watcher:");
+
+  const mail = {
+    uid: 1,
+    from: "noisy@list.example",
+    fromName: "A List",
+    subject: "Re: the thread",
+    messageId: "<new@x>",
+    inReplyTo: "<root@x>",
+    reference: "<root@x>",
+  };
+
+  check("a muted CORRESPONDENT is not announced", () => {
+    if (!isMutedMail(new Set(["contact:noisy@list.example"]), mail)) {
+      throw new Error("the sender was muted and it still notified");
+    }
+  });
+
+  check("a muted CONVERSATION is not announced", () => {
+    // Matched on the thread's root, which is what every message in the
+    // conversation agrees on — not on the new message's own id.
+    if (!isMutedMail(new Set(["thread:mid:<root@x>"]), mail)) {
+      throw new Error("the conversation was muted and it still notified");
+    }
+  });
+
+  check("muting something else does not silence this", () => {
+    if (isMutedMail(new Set(["contact:someone@else.example", "thread:mid:<other@x>"]), mail)) {
+      throw new Error("it silenced mail the user never muted");
+    }
+  });
+
+  check("an empty muted set silences nothing", () => {
+    // The failure direction that matters: an unreadable folder returns an empty
+    // set, and that must mean "tell the user", never "tell them nothing".
+    if (dropMuted(new Set(), [mail]).length !== 1) {
+      throw new Error("an empty set suppressed mail");
+    }
+  });
+
+  check("archiving is not muting", () => {
+    // Archive hides a conversation from the list. Treating it as silence would
+    // quietly make it mean something the user never asked it to mean.
+    if (isMutedMail(new Set(["thread:mid:<root@x>:archived"]), mail)) {
+      throw new Error("an archive key was read as a mute");
+    }
+  });
+}
+
 function checkWatermark() {
   console.log("");
   console.log("new-mail watermark:");
@@ -937,6 +989,7 @@ async function checkAsync(name: string, fn: () => Promise<void>) {
 }
 
 async function main() {
+  checkMuting();
   checkStateMerge();
   checkStateProjection();
   checkWatermark();

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { closeMailbox, openNativeMailbox } from "@/lib/native/mail-session";
 import { collectNewMail } from "@/lib/native/new-mail";
+import { dropMuted, loadMutedKeys } from "@/lib/state-sync/muted";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -32,16 +33,24 @@ export async function GET(req: Request) {
   const since = Math.max(0, Number(new URL(req.url).searchParams.get("since")) || 0);
 
   try {
+    // Before INBOX: reading the muted list selects a different mailbox, and the
+    // long poll has to do it in this order (it would otherwise end its own
+    // IDLE), so both paths do the same thing for the same reason.
+    const muted = await loadMutedKeys(client, email);
+
     const mailbox = await client.mailboxOpen("INBOX", { readOnly: true });
     const batch = await collectNewMail(client, since, mailbox);
+    // The watermark still advances past muted mail: the user asked not to be
+    // told, not to be told later.
+    const messages = dropMuted(muted, batch.messages);
     return NextResponse.json({
       email,
       ended: "checked",
-      count: batch.messages.length,
+      count: messages.length,
       skipped: batch.skipped,
       uidValidity: batch.uidValidity,
       highestUid: batch.highestUid,
-      messages: batch.messages,
+      messages,
     });
   } catch (e) {
     return NextResponse.json(

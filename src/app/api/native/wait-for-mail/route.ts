@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import type { ImapFlow } from "imapflow";
 import { closeMailbox, openNativeMailbox } from "@/lib/native/mail-session";
 import { collectNewMail, type NewMailBatch } from "@/lib/native/new-mail";
+import { dropMuted, loadMutedKeys } from "@/lib/state-sync/muted";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -62,6 +63,11 @@ export async function GET(req: Request) {
     // mailboxOpen, NOT getMailboxLock: imapflow only enters IDLE when no lock is
     // held, so holding one would block the very thing this route exists to do.
     // We own this connection exclusively, so there is nothing to lock against.
+    // The muted list FIRST, before INBOX is selected. Reading it means opening a
+    // different mailbox, and doing that after entering IDLE would end the IDLE —
+    // the very thing this route exists to hold. Cached, so this is usually free.
+    const muted = await loadMutedKeys(client, email);
+
     const mailbox = await client.mailboxOpen("INBOX");
 
     // Arm the doorbell BEFORE looking, or mail landing between the look and the
@@ -71,7 +77,7 @@ export async function GET(req: Request) {
     // Look first. Anything already above the watermark arrived while nobody was
     // holding a connection — the ordinary case after a back-off, a restart, or
     // simply the second or two between one answer and the next request.
-    let batch = await collectNewMail(client, since, mailbox);
+    let batch = withoutMuted(await collectNewMail(client, since, mailbox), muted);
     if (batch.messages.length > 0) {
       bell.cancel();
       return answer(email, batch, "arrived");
@@ -87,7 +93,7 @@ export async function GET(req: Request) {
       return answer(email, NOTHING, "dropped");
     }
 
-    batch = await collectNewMail(client, since, client.mailbox || undefined);
+    batch = withoutMuted(await collectNewMail(client, since, client.mailbox || undefined), muted);
     return answer(email, batch, ended);
   } catch (e) {
     return NextResponse.json(
@@ -97,6 +103,22 @@ export async function GET(req: Request) {
   } finally {
     await closeMailbox(client);
   }
+}
+
+/**
+ * Drop what the user muted, and keep the watermark where it was.
+ *
+ * The cursor still advances past muted mail: the user asked not to be told, not
+ * to be told later. Leaving it behind the message would mean re-finding and
+ * re-dropping it on every single poll, for ever.
+ */
+function withoutMuted(batch: NewMailBatch, muted: ReadonlySet<string>): NewMailBatch {
+  const messages = dropMuted(muted, batch.messages);
+  if (messages.length === batch.messages.length) return batch;
+  // `skipped` is the "and N more" count for mail the CAP left out. Muted mail
+  // must not be counted there — announcing "and 12 more" for a conversation the
+  // user silenced would defeat the silencing.
+  return { ...batch, messages };
 }
 
 function answer(email: string, batch: NewMailBatch, ended: Ended) {
