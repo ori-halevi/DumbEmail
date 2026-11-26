@@ -96,6 +96,81 @@ function writeStep(table: string, accountId: string, op: StateOp): BatchStep {
   };
 }
 
+/**
+ * Record a decision about a contact, by its LOCAL id.
+ *
+ * The caller has a local id because that is what the screens hold; this turns it
+ * into the address, which is what the other devices will recognise. If the row
+ * has gone the decision is dropped rather than recorded under a key that means
+ * nothing — there is no correspondent to have decided anything about.
+ *
+ * Field names are the contact_state COLUMN names on purpose: the projection
+ * writes them straight back, so one vocabulary travels end to end instead of a
+ * mapping table that can drift.
+ */
+export async function recordContactState(
+  accountId: string,
+  contactId: string,
+  fields: Record<string, StateValue>,
+): Promise<void> {
+  const rows = await clientAll<{ email: string }>(
+    `SELECT email FROM contacts WHERE account_id = ? AND id = ? LIMIT 1`,
+    [accountId, contactId],
+  );
+  if (!rows[0]?.email) return;
+  await recordFields(accountId, contactKey(rows[0].email), fields);
+}
+
+/** The same for a conversation, keyed by its thread key. */
+export async function recordThreadState(
+  accountId: string,
+  threadId: string,
+  fields: Record<string, StateValue>,
+): Promise<void> {
+  const rows = await clientAll<{ thread_key: string }>(
+    `SELECT thread_key FROM threads WHERE account_id = ? AND id = ? LIMIT 1`,
+    [accountId, threadId],
+  );
+  if (!rows[0]?.thread_key) return;
+  await recordFields(accountId, threadKey(rows[0].thread_key), fields);
+}
+
+/**
+ * Record that messages were deleted.
+ *
+ * Keyed by Message-ID, which needs no lookup and works for a message another
+ * device deleted before this one ever saw it — which is the whole point of a
+ * tombstone: without it the next sync would cheerfully bring the message back.
+ */
+export async function recordDeletedMessages(
+  accountId: string,
+  messageIds: string[],
+  deletedAt: number,
+): Promise<void> {
+  for (const id of messageIds) {
+    if (!id) continue;
+    await recordFields(accountId, messageKey(id), { deleted: true, deleted_at: deletedAt });
+  }
+}
+
+async function recordFields(
+  accountId: string,
+  key: string,
+  fields: Record<string, StateValue>,
+): Promise<void> {
+  const entries = Object.entries(fields);
+  if (entries.length === 0) return;
+  const now = Date.now();
+  const device = deviceId();
+  const steps: BatchStep[] = [];
+  for (const [field, value] of entries) {
+    const op: StateOp = { k: key, f: field, v: value, t: now, d: device };
+    steps.push(writeStep("local_state", accountId, op));
+    steps.push(writeStep("state_outbox", accountId, op));
+  }
+  await clientBatch(steps);
+}
+
 interface Cursor {
   since: number;
   uidValidity: string;

@@ -9,6 +9,7 @@ import { getActiveAccountId } from "./db/reads";
 import { relayPost } from "./relay";
 import { recordSyncSuccess, recordSyncFailure, requestManualRetry } from "./sync-health";
 import { getActiveAccountEmail, setActiveAccountEmail } from "./active-account";
+import { syncLocalState } from "./state-sync";
 import { THREAD_AGGREGATE_SET, CONTACT_AGGREGATE_SET } from "@/lib/db/aggregate-sql";
 
 type Row = Record<string, unknown>;
@@ -557,6 +558,23 @@ async function doClientSync(mode: "new" | "older" = "new"): Promise<SyncResult> 
   // self-heals any drift in the eagerly-set value (login/switch/logout).
   if (resp.delta.account) {
     setActiveAccountEmail(String((resp.delta.account as { email: string }).email));
+  }
+
+  // Carry the 🟡 local layer — the names the user gave people, their pins, mutes
+  // and deletions — to and from their own mailbox, and re-project it onto the
+  // rows that just landed.
+  //
+  // AFTER the mail, deliberately: a decision about a conversation only has
+  // somewhere to land once that conversation exists locally, so running this
+  // second means a rename made on another device applies on the very sync that
+  // first brings the thread in, rather than on the one after.
+  //
+  // Awaited but never allowed to throw: this layer is a convenience sitting
+  // beside the mail, and must never be the reason a sync reports failure.
+  try {
+    await syncLocalState();
+  } catch {
+    /* next sync */
   }
 
   return {

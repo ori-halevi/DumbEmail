@@ -44,6 +44,12 @@ import {
   type SearchRowLocal,
 } from "./db/reads";
 import { runClientSync } from "./sync";
+import {
+  recordContactState,
+  recordDeletedMessages,
+  recordThreadState,
+} from "./state-sync";
+import type { StateValue } from "../state-sync/model";
 import { relayPost, relayPostForm } from "./relay";
 import { fetchAttachmentBlob } from "./attachments";
 
@@ -1057,6 +1063,18 @@ type Row = Record<string, unknown>;
  *  `imapPending` = true when the patch ALSO carries seen/archived, which need an
  *  IMAP round-trip (NOT done locally — a local-only seen would be reverted by the
  *  next reconcile). null → no OPFS account yet, caller falls back to server. */
+/** The fields of a state row that travel, i.e. everything but the keys. The
+ *  column names ARE the field names the other devices will see, so there is one
+ *  vocabulary end to end rather than a mapping that can drift. */
+function travelling(row: Row): Record<string, StateValue> {
+  const out: Record<string, StateValue> = {};
+  for (const [k, v] of Object.entries(row)) {
+    if (k === "account_id" || k === "contact_id" || k === "thread_id") continue;
+    out[k] = (v ?? null) as StateValue;
+  }
+  return out;
+}
+
 export async function contactStateLocal(
   contactId: string,
   patch: {
@@ -1076,7 +1094,14 @@ export async function contactStateLocal(
   if (patch.muted !== undefined) ((row.muted = patch.muted ? 1 : 0), (hasLocal = true));
   if (patch.snoozedUntil !== undefined) ((row.snoozed_until = patch.snoozedUntil), (hasLocal = true));
   if (patch.customName !== undefined) ((row.custom_name = cleanAlias(patch.customName)), (hasLocal = true));
-  if (hasLocal) await clientUpsert("contact_state", [row]);
+  if (hasLocal) {
+    await clientUpsert("contact_state", [row]);
+    // AND record it as a travelling decision. The upsert above is what this
+    // screen reads back in a moment; this is what reaches the user's other
+    // devices. Doing only the first would leave this device quietly disagreeing
+    // with all the others, for ever.
+    await recordContactState(accountId, contactId, travelling(row));
+  }
   return { imapPending: patch.seen !== undefined || patch.archived !== undefined };
 }
 
@@ -1100,7 +1125,10 @@ export async function threadStateLocal(
   if (patch.muted !== undefined) ((row.muted = patch.muted ? 1 : 0), (hasLocal = true));
   if (patch.silentBcc !== undefined)
     ((row.silent_bcc = JSON.stringify(patch.silentBcc ?? [])), (hasLocal = true));
-  if (hasLocal) await clientUpsert("thread_state", [row]);
+  if (hasLocal) {
+    await clientUpsert("thread_state", [row]);
+    await recordThreadState(accountId, threadId, travelling(row));
+  }
   return { imapPending: patch.seen !== undefined || patch.archived !== undefined };
 }
 
@@ -1436,14 +1464,25 @@ function tombstoneStmts(
   now: number,
 ): { sql: string; params: unknown[] }[] {
   const stmts: { sql: string; params: unknown[] }[] = [];
+  const ids: string[] = [];
   for (const id of messageIds) {
     if (typeof id === "string" && id) {
+      ids.push(id);
       stmts.push({
         sql: `INSERT OR IGNORE INTO deleted_messages (account_id, message_id, deleted_at) VALUES (?, ?, ?)`,
         params: [accountId, id, now],
       });
     }
   }
+  // Send the deletion to the user's other devices too. A tombstone is the one
+  // piece of this layer that MUST travel: without it, the next sync on another
+  // device cheerfully brings the message back, and the user deletes it again.
+  //
+  // Deliberately NOT folded into the caller's transaction. That batch is about
+  // the local tables being consistent with each other; this is a separate
+  // concern, and letting a failure to record the travelling copy roll back an
+  // actual deletion would be the wrong trade.
+  if (ids.length) void recordDeletedMessages(accountId, ids, now);
   return stmts;
 }
 
