@@ -51,6 +51,10 @@ import {
 } from "./state-sync";
 import type { StateValue } from "../state-sync/model";
 import { relayPost, relayPostForm } from "./relay";
+import {
+  cancelConversationNotification,
+  conversationIdentity,
+} from "./notification-cancel";
 import { fetchAttachmentBlob } from "./attachments";
 
 function cleanAlias(name: unknown): string | null {
@@ -1380,6 +1384,13 @@ export async function threadSeenLocalFirst(
   const messages = await getMessagesForThreadLocal(accountId, threadId);
   const resp = await relayPost("/api/sync/relay-action",{ kind: "seenThread", threadId, seen, thread, messages });
   if (!resp?.ok) return null;
+  // The explicit "mark as read" menu action — a different path from opening the
+  // conversation, which is handled where relay-thread commits the read.
+  if (seen) {
+    cancelConversationNotification(
+      conversationIdentity(typeof thread.thread_key === "string" ? thread.thread_key : null),
+    );
+  }
   if (Array.isArray(resp.rawMessages) && resp.rawMessages.length) {
     await clientUpsert("messages", resp.rawMessages);
   }
@@ -1750,6 +1761,20 @@ export async function messagesLocalFirst(
 
   const resp = await relayPost("/api/sync/relay-thread",{ threadId, withBodies, markRead, contact: contact ?? null, thread, threadState: threadState ?? null, contactState: contactState ?? null, messages });
   if (!resp?.ok) return null;
+
+  // Opening a conversation IS reading it, so its notification comes down.
+  //
+  // Here rather than in threadSeenLocalFirst, which is the explicit "mark as
+  // read" menu action and NOT the path an opened chat takes — a distinction I
+  // had wrong, and only noticed because the notification stayed put on a
+  // conversation I had just read. Android clears a notification when it is
+  // TAPPED, which is precisely the case that needed no help; this covers
+  // arriving any other way.
+  if (markRead) {
+    cancelConversationNotification(
+      conversationIdentity(typeof thread.thread_key === "string" ? thread.thread_key : null),
+    );
+  }
 
   // Persist any bodies the relay fetched (ids are the client's stable ids → in-place).
   if (Array.isArray(resp.rawMessages) && resp.rawMessages.length) {

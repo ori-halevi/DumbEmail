@@ -300,9 +300,35 @@ public class MainActivity extends BridgeActivity {
                     o.optString("title", getString(R.string.channel_mail)),
                     o.optString("body", ""),
                     o.has("route") ? o.optString("route", null) : null,
+                    null,
                     null);
         } catch (Exception e) {
             Log.e(TAG, "bad notify payload: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Take down the notification for a conversation the user has just read.
+     *
+     * <p>Payload: {@code {"mailbox":"..","identity":".."}} — the same two values
+     * the notification was posted under. The ID ITSELF IS COMPUTED HERE, by the
+     * same method that posted it, rather than being reimplemented in JavaScript
+     * against Java's hashCode: two implementations of an id are two chances to
+     * cancel the wrong notification, or none.
+     *
+     * <p>A notification still sitting in the shade for a message already read is
+     * a small lie the app tells repeatedly, and the one most likely to make
+     * someone turn notifications off.
+     */
+    private void cancelMailNotification(String json) {
+        try {
+            JSONObject o = new JSONObject(json);
+            String mailbox = o.optString("mailbox", "");
+            String identity = o.optString("identity", "");
+            if (mailbox.isEmpty() || identity.isEmpty()) return;
+            Notifications.cancel(this, MailNotifier.notificationId(mailbox, identity));
+        } catch (Exception e) {
+            Log.e(TAG, "bad cancel payload: " + e.getMessage());
         }
     }
 
@@ -449,6 +475,8 @@ public class MainActivity extends BridgeActivity {
                                 // normal answer; see pendingRoute.
                                 String r = consumePendingRoute();
                                 reply.postMessage("route:" + (r == null ? "" : r));
+                            } else if (data != null && data.startsWith("notify:cancel:")) {
+                                cancelMailNotification(data.substring("notify:cancel:".length()));
                             } else if (data != null && data.startsWith("notify:")) {
                                 postMailNotification(data.substring("notify:".length()));
                             } else if ("textZoomOff".equals(data)) {

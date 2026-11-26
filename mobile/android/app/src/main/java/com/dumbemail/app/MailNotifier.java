@@ -66,18 +66,23 @@ final class MailNotifier {
                 // With one mailbox, naming it on every notification is noise. With
                 // two, "who was this sent to" is the first thing the user needs,
                 // and the tap switches accounts — so say which one before they tap.
-                boolean several = CredentialStore.emails(ctx).size() > 1;
+                java.util.List<String> signedIn = CredentialStore.emails(ctx);
+                // With one mailbox, naming it on every notification is noise —
+                // and so is a group with nothing to separate it from.
+                boolean several = signedIn != null && signedIn.size() > 1;
+                String label = several ? accountLabel(email) : null;
+                if (several) Notifications.mailGroupSummary(ctx, groupKey(email), label);
                 for (int i = 0; i < msgs.length(); i++) {
                     JSONObject m = msgs.getJSONObject(i);
                     highest = Math.max(highest, m.optLong("uid", 0));
-                    post(ctx, m, email, several ? email : null);
+                    post(ctx, m, email, label);
                 }
                 // Mail the runtime deliberately did not describe, because a
                 // burst should not be fifty notifications. Saying "and N more"
                 // is the honest version of a cap; staying silent about them was
                 // indistinguishable from never having received them.
                 int skipped = o.optInt("skipped", 0);
-                if (skipped > 0) postMore(ctx, email, skipped, several ? email : null);
+                if (skipped > 0) postMore(ctx, email, skipped, label);
             }
         } catch (Exception e) {
             // A payload we cannot read must not move the watermark: that would
@@ -97,7 +102,8 @@ final class MailNotifier {
                 ctx.getResources().getQuantityString(R.plurals.more_mail, more, more),
                 "",
                 "/chats?" + P_NONCE + "=" + System.currentTimeMillis(),
-                accountLabel);
+                accountLabel,
+                accountLabel == null ? null : groupKey(mailbox));
     }
 
     /** Why the runtime's wait ended: "arrived", "deadline", "dropped", or
@@ -130,12 +136,50 @@ final class MailNotifier {
         // carried no message-ids at all, which is also how the page's thread-key
         // fallback groups it.
         String identity = first(str(m, "reference"), str(m, "inReplyTo"), str(m, "messageId"), from);
-        // Scoped to the mailbox: the same conversation can legitimately exist in
-        // two signed-in accounts (anything addressed to both), and without this
-        // the second notification would silently replace the first.
-        int id = (mailbox + "/" + (identity == null ? "" : identity)).hashCode();
+        Notifications.mail(
+                ctx,
+                notificationId(mailbox, identity),
+                title,
+                body,
+                locator(m, mailbox),
+                accountLabel,
+                accountLabel == null ? null : groupKey(mailbox));
+    }
 
-        Notifications.mail(ctx, id, title, body, locator(m, mailbox), accountLabel);
+    /**
+     * The id a conversation's notification is posted under.
+     *
+     * ONE definition, used to post, to replace and to cancel. Scoped to the
+     * mailbox because the same conversation can legitimately exist in two
+     * signed-in accounts — anything addressed to both — and without that the
+     * second notification would silently replace the first.
+     *
+     * The page calls this too, through {@code notify:cancel:}, so that the id it
+     * asks to take down is computed here rather than reimplemented in JavaScript
+     * against Java's hashCode. Two implementations of an id is two chances to
+     * cancel the wrong notification, or none.
+     */
+    static int notificationId(String mailbox, String identity) {
+        return (mailbox + "/" + (identity == null ? "" : identity)).hashCode();
+    }
+
+    /** One stack per mailbox. */
+    static String groupKey(String mailbox) {
+        return "mail:" + (mailbox == null ? "" : mailbox);
+    }
+
+    /**
+     * What the notification calls the mailbox it arrived in.
+     *
+     * The LOCAL PART, not the whole address. It is rendered in the header line
+     * beside the app name and the timestamp — the narrowest line in the shade —
+     * so a full address arrives as "ori.halevi.w…", clipping away exactly the
+     * part that distinguishes it from the other account when both are gmail.
+     */
+    private static String accountLabel(String mailbox) {
+        if (mailbox == null) return null;
+        int at = mailbox.indexOf('@');
+        return at > 0 ? mailbox.substring(0, at) : mailbox;
     }
 
     /** The route the page resolves. A real URL, so the shell's own

@@ -87,8 +87,8 @@ public final class Notifications {
      *                     null when only one is signed in and naming it is noise
      */
     public static void mail(Context ctx, int id, String title, String body, String route,
-                            String accountLabel) {
-        Notification n = new NotificationCompat.Builder(ctx, CHANNEL_MAIL)
+                            String accountLabel, String groupKey) {
+        NotificationCompat.Builder b = new NotificationCompat.Builder(ctx, CHANNEL_MAIL)
                 .setSmallIcon(R.drawable.ic_stat_mail)
                 .setColor(ctx.getColor(R.color.brand))
                 .setContentTitle(title)
@@ -100,14 +100,55 @@ public final class Notifications {
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .setCategory(NotificationCompat.CATEGORY_EMAIL)
                 .setAutoCancel(true)
-                .setContentIntent(openApp(ctx, route))
-                .build();
+                .setContentIntent(openApp(ctx, route));
+        // Grouped by MAILBOX when there is more than one. Android then stacks a
+        // mailbox's mail under one heading instead of interleaving two accounts'
+        // messages into an undifferentiated pile — which, with a sub-line that
+        // truncates, left no way to tell whose mail you were looking at.
+        if (groupKey != null) b.setGroup(groupKey);
+        Notification n = b.build();
         try {
             NotificationManagerCompat.from(ctx).notify(id, n);
         } catch (SecurityException e) {
             // POST_NOTIFICATIONS not granted (API 33+). Not an error worth
             // crashing over — the user said no.
             Log.i(TAG, "notification suppressed: permission not granted");
+        }
+    }
+
+    /**
+     * The heading Android shows above a mailbox's stacked notifications.
+     *
+     * Required: without a summary, `setGroup` on its own does nothing visible on
+     * most launchers — the notifications simply stay ungrouped.
+     */
+    public static void mailGroupSummary(Context ctx, String groupKey, String accountLabel) {
+        Notification n = new NotificationCompat.Builder(ctx, CHANNEL_MAIL)
+                .setSmallIcon(R.drawable.ic_stat_mail)
+                .setColor(ctx.getColor(R.color.brand))
+                .setContentTitle(accountLabel)
+                .setSubText(accountLabel)
+                .setGroup(groupKey)
+                .setGroupSummary(true)
+                .setCategory(NotificationCompat.CATEGORY_EMAIL)
+                .setAutoCancel(true)
+                .setContentIntent(openApp(ctx, null))
+                .build();
+        try {
+            NotificationManagerCompat.from(ctx).notify(groupKey.hashCode(), n);
+        } catch (SecurityException e) {
+            Log.i(TAG, "group summary suppressed: permission not granted");
+        }
+    }
+
+    /** Take a notification down — for mail the user has just read in the app.
+     *  A notification still sitting in the shade for a message already read is a
+     *  small, repeated lie. */
+    public static void cancel(Context ctx, int id) {
+        try {
+            NotificationManagerCompat.from(ctx).cancel(id);
+        } catch (Exception e) {
+            Log.i(TAG, "could not cancel a notification: " + e);
         }
     }
 
