@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { RefreshCw, Search, Loader2, Mail, MailOpen, History, AlertCircle, MessageSquare, MessagesSquare, MessageSquarePlus, Megaphone, Bot, MoreVertical, Pin, Bell, BellOff, Archive, ArchiveRestore, Clock, X, Check, MailX, Bookmark, Star, Users, Pencil, UserPlus, Send, ChevronRight, ArrowUp, Trash2, FolderClosed } from "lucide-react";
 import { api } from "@/lib/client/api";
+import { openExternal } from "@/lib/client/external-links";
 import type { ContactDTO, FolderMessageBodyDTO, FolderMessageDTO, GroupThreadDTO, SearchResultDTO } from "@/lib/api/dto";
 import { Avatar } from "@/components/Avatar";
 import { HtmlBody } from "@/components/email/HtmlBody";
@@ -1297,8 +1298,15 @@ export function ContactsScreen({
     try {
       const res = await api.unsubscribe(contactId);
       if (res.method === "http" && res.url) {
-        window.open(res.url, "_blank", "noopener");
-        setStatus(t("chats.unsubOpened"));
+        // openExternal, not window.open: inside the Android shell window.open
+        // returns null and does nothing, so this used to announce "opened" over
+        // a browser that never appeared. See external-links.ts.
+        if (openExternal(res.url)) {
+          setStatus(t("chats.unsubOpened"));
+        } else {
+          setStatusError(true);
+          setStatus(t("chats.unsubFailed"));
+        }
       } else {
         setStatus(t("chats.unsubSent"));
       }

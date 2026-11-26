@@ -11,12 +11,19 @@
 // So a same-origin link tap is swallowed and routed through the app's router,
 // exactly like tapping a chat row.
 //
-// External links keep target=_blank: from an app installed through Chrome, while
-// Chrome is the default browser, Android hands every "open in browser" intent
-// straight back to Chrome, which loads it IN the app window, replacing DumbEmail
-// (tested on the phone: plain VIEW, explicit Chrome component, NEW_TASK |
-// MULTIPLE_TASK, googlechrome://). The Custom Tab is the only safe outcome; its ⋮
-// menu offers "Open in Chrome".
+// EXTERNAL links are swallowed here too, and handed to `openExternal`. Letting
+// the browser have them does not work in the native shell: a mail body renders
+// in a sandboxed iframe, Android's WebView turns `target="_blank"` into a
+// TOP-frame navigation (it has no second window to open), and the sandbox
+// refuses that — silently. The link simply dies. See external-links.ts for the
+// full chain and the Custom Tab that replaces it.
+//
+// This listener is the right place because it is already installed in BOTH
+// documents: ours and the iframe's. The iframe cannot reach the native channel
+// itself (it is origin-bound, deliberately), but this handler is OUR code
+// running in OUR realm — it only borrows the iframe's click.
+
+import { openExternal } from "./external-links";
 
 type Navigate = (path: string) => void;
 
@@ -33,7 +40,9 @@ function onClick(e: MouseEvent) {
   if (e.defaultPrevented || e.button !== 0) return;
   if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
   const a = (e.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
-  if (!a || a.hasAttribute("download") || !navigate) return;
+  // `navigate` is NOT required here: it gates the in-app half only. An external
+  // link must still open before the router has registered itself.
+  if (!a || a.hasAttribute("download")) return;
   let url: URL;
   try {
     // Resolve against OUR origin: inside the srcdoc iframe the base is about:srcdoc.
@@ -41,9 +50,16 @@ function onClick(e: MouseEvent) {
   } catch {
     return;
   }
-  if (url.origin !== window.location.origin) return;
+  if (url.origin !== window.location.origin) {
+    // Out of the app. Only swallow the click if something actually took the
+    // link: a scheme openExternal refuses keeps whatever behaviour it had,
+    // rather than being turned into a second kind of dead link.
+    if (openExternal(url.href)) e.preventDefault();
+    return;
+  }
   // API/asset URLs (an attachment download, say) aren't screens — leave them be.
   if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/_next/")) return;
+  if (!navigate) return;
   e.preventDefault();
   navigate(url.pathname + url.search + url.hash);
 }

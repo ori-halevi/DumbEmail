@@ -139,6 +139,11 @@ dependencies {
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    // Custom Tabs — the only sane way for this app to show an external page.
+    // A plain VIEW intent is handed to Chrome, which (verified on the phone)
+    // launches INTO our own task and replaces DumbEmail; a Custom Tab floats
+    // over it with a ✕ that comes straight back. See MainActivity.openExternal.
+    implementation "androidx.browser:browser:$androidxBrowserVersion"
     // WebViewCompat.addWebMessageListener — an ORIGIN-SCOPED channel from the page
     // back to native. addJavascriptInterface would reach every frame in the
     // WebView, including the sandboxed iframe that renders untrusted email HTML.

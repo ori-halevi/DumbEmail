@@ -70,6 +70,7 @@ import {
   Megaphone,
 } from "lucide-react";
 import { api } from "@/lib/client/api";
+import { openExternal } from "@/lib/client/external-links";
 import { fetchAttachmentBlob } from "@/lib/client/attachments";
 import { getSentAttachment } from "@/lib/client/sent-attachments";
 import { haptic } from "@/lib/client/haptics";
@@ -2227,11 +2228,19 @@ export function ChatScreen({
       if (res.method === "http" && res.url) {
         // Only a link: the sender wants a human on their page, so say so plainly
         // rather than pretending the request is done.
-        window.open(res.url, "_blank", "noopener");
+        //
+        // openExternal, not window.open: in the Android shell window.open
+        // returns null and opens nothing, so this used to report success over a
+        // browser that never appeared. See external-links.ts.
+        const opened = openExternal(res.url);
         setLeaveConfirm(false);
-        // Info, not an error — nothing went wrong, the sender simply insists on
-        // a page. (The red in-chat bar would read as a failure.)
-        pushToast({ kind: "info", message: t("chat.channel.opened") });
+        if (opened) {
+          // Info, not an error — nothing went wrong, the sender simply insists
+          // on a page. (The red in-chat bar would read as a failure.)
+          pushToast({ kind: "info", message: t("chat.channel.opened") });
+        } else {
+          setError(t("chat.channel.failed"));
+        }
         return;
       }
       // Sent for real (POST or mail). Record it locally so the footer can say

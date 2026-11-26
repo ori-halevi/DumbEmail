@@ -1,13 +1,17 @@
 package com.dumbemail.app;
 
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
 import android.webkit.WebView;
 
 import androidx.activity.OnBackPressedCallback;
+import androidx.browser.customtabs.CustomTabColorSchemeParams;
+import androidx.browser.customtabs.CustomTabsIntent;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.webkit.JavaScriptReplyProxy;
@@ -241,6 +245,71 @@ public class MainActivity extends BridgeActivity {
         intent.removeExtra(EXTRA_ROUTE); // don't re-navigate on every resume
         setPendingRoute(route);
         deliverPendingRoute();
+    }
+
+    /**
+     * Open a link that leaves the app.
+     *
+     * <p>WHY NATIVE HAS TO DO THIS AT ALL. A mail body renders in a sandboxed
+     * iframe, and Android's WebView does not support multiple windows — so it
+     * turns {@code target="_blank"} into a navigation of the TOP frame, which the
+     * sandbox refuses ({@code allow-top-navigation} is deliberately unset). The
+     * browser logs it and drops it; nothing reaches the page. Every external link
+     * in "show original" was therefore dead, silently. The page now asks us
+     * instead, over the origin-bound channel the sandbox cannot touch.
+     *
+     * <p>A CUSTOM TAB, not a plain VIEW intent. Measured on the phone: a VIEW
+     * intent is handed to Chrome, which launches into OUR task and replaces
+     * DumbEmail — the user's way back is the system Back button, and the app has
+     * visibly gone. A Custom Tab floats over us with a ✕ that returns, and its ⋮
+     * menu still offers "open in Chrome" for anyone who wants the real browser.
+     *
+     * <p>THE SCHEME IS CHECKED HERE TOO, not only in TypeScript. This URL comes
+     * from an email — a stranger's HTML — and {@code intent://} would start an
+     * arbitrary component in this app's name. Same reasoning as the notification
+     * route guard: the web side's check is a convenience, this one is the fence.
+     */
+    private void openExternal(String url) {
+        if (url == null || url.isEmpty()) return;
+        final Uri uri;
+        try {
+            uri = Uri.parse(url);
+        } catch (Exception e) {
+            Log.w(TAG, "refusing an unparseable external link");
+            return;
+        }
+        final String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase();
+        final boolean web = "http".equals(scheme) || "https".equals(scheme);
+        if (!web && !"mailto".equals(scheme)) {
+            // Never log the URL itself — it is mail content, and a tracking link
+            // identifies the reader. The scheme is enough to debug this.
+            Log.w(TAG, "refusing an external link with scheme: " + scheme);
+            return;
+        }
+
+        try {
+            if (web) {
+                CustomTabsIntent tab = new CustomTabsIntent.Builder()
+                        .setShowTitle(true)
+                        .setDefaultColorSchemeParams(
+                                new CustomTabColorSchemeParams.Builder()
+                                        .setToolbarColor(getColor(R.color.brand))
+                                        .build())
+                        .build();
+                tab.launchUrl(this, uri);
+            } else {
+                // mailto has no Custom Tab equivalent; it is a handover to
+                // whatever handles mail on this device.
+                startActivity(new Intent(Intent.ACTION_VIEW, uri));
+            }
+            Log.i(TAG, "opened an external link (" + scheme + ")");
+        } catch (ActivityNotFoundException e) {
+            // A device with no browser at all, or no mail app for mailto. Nothing
+            // to fall back to, and crashing over a tapped link would be absurd.
+            Log.w(TAG, "nothing on this device can open a " + scheme + " link");
+        } catch (Exception e) {
+            Log.w(TAG, "could not open an external link: " + e.getClass().getSimpleName());
+        }
     }
 
     /** Hand the page its pending route — only if the page is really there. */
@@ -479,6 +548,8 @@ public class MainActivity extends BridgeActivity {
                                 cancelMailNotification(data.substring("notify:cancel:".length()));
                             } else if (data != null && data.startsWith("notify:")) {
                                 postMailNotification(data.substring("notify:".length()));
+                            } else if (data != null && data.startsWith("open:")) {
+                                openExternal(data.substring("open:".length()));
                             } else if ("textZoomOff".equals(data)) {
                                 // Sent only AFTER the page has applied the scale in
                                 // CSS. Until then WebView's own text-only zoom stays
