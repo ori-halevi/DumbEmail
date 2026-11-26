@@ -8,7 +8,7 @@
     <!-- Notification channels. Two, so silencing the unavoidable "watching"
          notice does not also silence actual mail. -->
     <string name="channel_mail">New mail</string>
-    <string name="channel_mail_desc">A message arrived in one of your mailboxes.</string>
+    <string name="channel_mail_desc">When a new message arrives in one of your mailboxes.</string>
     <string name="channel_watching">Watching for mail</string>
     <string name="channel_watching_desc">The permanent notice Android requires while the app keeps a connection open. Safe to silence.</string>
     <string name="watching_title">Watching for new mail</string>

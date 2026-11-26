@@ -11,19 +11,30 @@
 // So a same-origin link tap is swallowed and routed through the app's router,
 // exactly like tapping a chat row.
 //
-// EXTERNAL links are swallowed here too, and handed to `openExternal`. Letting
-// the browser have them does not work in the native shell: a mail body renders
-// in a sandboxed iframe, Android's WebView turns `target="_blank"` into a
-// TOP-frame navigation (it has no second window to open), and the sandbox
-// refuses that — silently. The link simply dies. See external-links.ts for the
-// full chain and the Custom Tab that replaces it.
+// EXTERNAL links are swallowed here too — but ONLY in the native shell. There,
+// a mail body renders in a sandboxed iframe, Android's WebView turns
+// `target="_blank"` into a TOP-frame navigation (it has no second window to
+// open), and the sandbox refuses that, silently. The link simply dies, so the
+// page has to take over. See external-links.ts.
+//
+// IN A BROWSER WE DO NOT TOUCH THEM. Nothing was ever broken there, and taking
+// them over made it worse: `window.open` with `noopener` returns null even on
+// success, so the click was not swallowed, the anchor's own target=_blank fired
+// as well, and every external link in a mail opened TWICE.
 //
 // This listener is the right place because it is already installed in BOTH
-// documents: ours and the iframe's. The iframe cannot reach the native channel
-// itself (it is origin-bound, deliberately), but this handler is OUR code
-// running in OUR realm — it only borrows the iframe's click.
+// documents: ours and the iframe's. Note WHY the iframe's own content cannot
+// abuse that: NOT because the native channel is origin-bound — the iframe is
+// `allow-same-origin` on a srcdoc, so it INHERITS our origin, which is exactly
+// why we can reach into its document at all. What actually stops mail content
+// is that the iframe has no `allow-scripts`, and that Java drops any message
+// that did not come from the main frame. Do not add `allow-scripts` to that
+// iframe on the strength of the origin binding; it would put a stranger's
+// JavaScript in our own origin, with our session cookie and our OPFS database.
 
-import { openExternal } from "./external-links";
+import { canOpenExternal, needsShellToOpen, openExternal } from "./external-links";
+import { pushToast } from "./toast";
+import { makeT } from "@/lib/i18n";
 
 type Navigate = (path: string) => void;
 
@@ -51,10 +62,21 @@ function onClick(e: MouseEvent) {
     return;
   }
   if (url.origin !== window.location.origin) {
-    // Out of the app. Only swallow the click if something actually took the
-    // link: a scheme openExternal refuses keeps whatever behaviour it had,
+    // In a browser the anchor already works. Leave it entirely alone.
+    if (!needsShellToOpen()) return;
+    // A scheme we will not hand to the system keeps whatever behaviour it had,
     // rather than being turned into a second kind of dead link.
-    if (openExternal(url.href)) e.preventDefault();
+    if (!canOpenExternal(url.href)) return;
+    // The browser cannot open this one, so the click is ours now — swallowed
+    // before the answer arrives, because the alternative is the dead
+    // TOP-frame navigation. If nothing opens, SAY SO: a tap that does nothing
+    // and explains nothing is the bug this whole path exists to remove.
+    e.preventDefault();
+    void openExternal(url.href).then((opened) => {
+      if (opened) return;
+      const t = makeT(document.documentElement.lang === "en" ? "en" : "he");
+      pushToast({ kind: "warning", message: t("link.openFailed") });
+    });
     return;
   }
   // API/asset URLs (an attachment download, say) aren't screens — leave them be.

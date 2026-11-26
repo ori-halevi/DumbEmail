@@ -316,6 +316,7 @@ export const en = {
   "chats.unsubOpened": "Opened the unsubscribe page",
   "chats.unsubSent": "Unsubscribe request sent",
   "chats.unsubFailed": "Unsubscribe failed",
+  "chats.unsubOpenFailed": "Couldn't open the unsubscribe page",
   "chats.menu.pin": "Pin to top",
   "chats.menu.unpin": "Unpin",
   "chats.menu.mute": "Mute",
@@ -836,6 +837,8 @@ export const en = {
   "chat.channel.requestedNote": "It's up to the sender from here — it can take a few days.",
   "chat.channel.opened": "This sender has no automatic unsubscribe — we opened their page",
   "chat.channel.failed": "The unsubscribe request failed",
+  "chat.channel.openFailed": "We couldn't open the sender's unsubscribe page",
+  "link.openFailed": "Couldn't open the link",
   // reply preview
   "chat.cancelReply": "Cancel reply",
   "chat.replyOptions": "Reply options",

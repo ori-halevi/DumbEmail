@@ -1298,14 +1298,15 @@ export function ContactsScreen({
     try {
       const res = await api.unsubscribe(contactId);
       if (res.method === "http" && res.url) {
-        // openExternal, not window.open: inside the Android shell window.open
-        // returns null and does nothing, so this used to announce "opened" over
-        // a browser that never appeared. See external-links.ts.
-        if (openExternal(res.url)) {
+        // AWAITED: the answer is "did a browser appear", not "did we ask".
+        // See external-links.ts.
+        if (await openExternal(res.url)) {
           setStatus(t("chats.unsubOpened"));
         } else {
           setStatusError(true);
-          setStatus(t("chats.unsubFailed"));
+          // NOT unsubFailed — no unsubscribe request was made. What failed is
+          // opening the page the sender insists on.
+          setStatus(t("chats.unsubOpenFailed"));
         }
       } else {
         setStatus(t("chats.unsubSent"));

@@ -265,6 +265,13 @@ public class MainActivity extends BridgeActivity {
      * app's "dim" and "dracula" are both dark but not equally so, and what
      * matters is only whether white or black reads against this exact colour.
      */
+    /** The colour the page last asked for. 0 = it has not spoken yet. */
+    private int barColor = 0;
+
+    private int currentBarColor() {
+        return barColor != 0 ? barColor : getColor(R.color.brand);
+    }
+
     private void applySystemBars(String hex) {
         final int color;
         try {
@@ -273,22 +280,59 @@ public class MainActivity extends BridgeActivity {
             Log.w(TAG, "ignoring an unparseable system-bar colour");
             return;
         }
-        runOnUiThread(() -> {
-            try {
-                getWindow().getDecorView().setBackgroundColor(color);
-                boolean lightBackground =
-                        androidx.core.graphics.ColorUtils.calculateLuminance(color) > 0.5;
-                WindowInsetsControllerCompat bars =
-                        WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
-                // "Light bars" means DARK icons — the name describes the
-                // background they are drawn for, not the icons themselves.
-                bars.setAppearanceLightStatusBars(lightBackground);
-                bars.setAppearanceLightNavigationBars(lightBackground);
-            } catch (Exception e) {
-                // A theme that cannot be applied must not take the app down.
-                Log.w(TAG, "could not apply the system-bar colour: " + e.getClass().getSimpleName());
+        barColor = color;
+        runOnUiThread(() -> paintSystemBars(color));
+    }
+
+    /**
+     * Paint the strips, on EVERY Android version.
+     *
+     * <p>Two mechanisms, because there are two. From API 35 the platform forces
+     * edge-to-edge for a targetSdk 35+ app, the window draws behind the bars,
+     * and what shows through is the DECOR VIEW's background — that is the test
+     * phone, and for a while it was the only case this handled. Below 35 the
+     * window is inset and the system paints the strips itself from
+     * {@code statusBarColor}/{@code navigationBarColor}; the decor background is
+     * invisible there.
+     *
+     * <p>Getting only the first half right was worse than doing nothing,
+     * because the ICON appearance flags are not tied to either mechanism: they
+     * applied everywhere. On Android 8–14 a light theme therefore asked for dark
+     * icons over bars that had stayed dark — clock, battery and the three
+     * navigation glyphs invisible until the user picked a dark theme again.
+     * Found by review, not by testing, and it could not have been found by
+     * testing here: this phone is Android 16.
+     */
+    private void paintSystemBars(int color) {
+        try {
+            final android.view.Window window = getWindow();
+            window.getDecorView().setBackgroundColor(color);
+            final boolean lightBackground =
+                    androidx.core.graphics.ColorUtils.calculateLuminance(color) > 0.5;
+
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                window.setStatusBarColor(color);
+                // Dark navigation-bar icons do not exist before API 26
+                // (setAppearanceLightNavigationBars is a silent no-op there), so
+                // a pale strip would mean white glyphs on near-white. Keep that
+                // one bar dark instead of making it unreadable.
+                window.setNavigationBarColor(
+                        lightBackground && Build.VERSION.SDK_INT < Build.VERSION_CODES.O
+                                ? 0xFF000000
+                                : color);
             }
-        });
+
+            WindowInsetsControllerCompat bars =
+                    WindowCompat.getInsetsController(window, window.getDecorView());
+            // "Light bars" means DARK icons — the name describes the background
+            // they are drawn for, not the icons themselves.
+            bars.setAppearanceLightStatusBars(lightBackground);
+            bars.setAppearanceLightNavigationBars(
+                    lightBackground && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O);
+        } catch (Exception e) {
+            // A theme that cannot be applied must not take the app down.
+            Log.w(TAG, "could not apply the system-bar colour: " + e.getClass().getSimpleName());
+        }
     }
 
     /**
@@ -332,22 +376,43 @@ public class MainActivity extends BridgeActivity {
      * arbitrary component in this app's name. Same reasoning as the notification
      * route guard: the web side's check is a convenience, this one is the fence.
      */
-    private void openExternal(String url) {
-        if (url == null || url.isEmpty()) return;
+    private void openExternal(String url, JavaScriptReplyProxy reply) {
+        if (!openExternalNow(url)) {
+            answerOpen(reply, false);
+            return;
+        }
+        answerOpen(reply, true);
+    }
+
+    /** One place that answers the page, so no branch can forget to. */
+    private void answerOpen(JavaScriptReplyProxy reply, boolean opened) {
+        if (reply == null) return;
+        try {
+            reply.postMessage("open:" + (opened ? "ok" : "fail"));
+        } catch (Exception e) {
+            // The page went away mid-flight. Its own timeout covers this.
+            Log.i(TAG, "could not answer an open request");
+        }
+    }
+
+    /** @return true only if something actually came up on screen. */
+    private boolean openExternalNow(String url) {
+        if (url == null || url.isEmpty()) return false;
         final Uri uri;
         try {
             uri = Uri.parse(url);
         } catch (Exception e) {
             Log.w(TAG, "refusing an unparseable external link");
-            return;
+            return false;
         }
         final String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase();
         final boolean web = "http".equals(scheme) || "https".equals(scheme);
-        if (!web && !"mailto".equals(scheme)) {
+        final boolean handover = "mailto".equals(scheme) || "tel".equals(scheme) || "sms".equals(scheme);
+        if (!web && !handover) {
             // Never log the URL itself — it is mail content, and a tracking link
             // identifies the reader. The scheme is enough to debug this.
             Log.w(TAG, "refusing an external link with scheme: " + scheme);
-            return;
+            return false;
         }
 
         try {
@@ -356,22 +421,41 @@ public class MainActivity extends BridgeActivity {
                         .setShowTitle(true)
                         .setDefaultColorSchemeParams(
                                 new CustomTabColorSchemeParams.Builder()
-                                        .setToolbarColor(getColor(R.color.brand))
+                                        // The app's current theme, not the brand blue:
+                                        // the sibling change just stopped the system
+                                        // bars being blue under a cream app, and a
+                                        // hard-coded toolbar would put the same
+                                        // mismatch back one layer out.
+                                        .setToolbarColor(currentBarColor())
                                         .build())
                         .build();
                 tab.launchUrl(this, uri);
             } else {
-                // mailto has no Custom Tab equivalent; it is a handover to
-                // whatever handles mail on this device.
-                startActivity(new Intent(Intent.ACTION_VIEW, uri));
+                // ACTION_SENDTO is the documented intent for mailto:/sms:, and
+                // some clients register only that. ACTION_VIEW is the fallback
+                // because others register only THAT — Gmail among them. tel:
+                // is a VIEW by definition, so it skips straight to the catch.
+                Intent sendTo = new Intent(Intent.ACTION_SENDTO, uri);
+                if (!"tel".equals(scheme) && sendTo.resolveActivity(getPackageManager()) != null) {
+                    startActivity(sendTo);
+                } else {
+                    startActivity(new Intent(Intent.ACTION_VIEW, uri));
+                }
             }
             Log.i(TAG, "opened an external link (" + scheme + ")");
+            return true;
         } catch (ActivityNotFoundException e) {
-            // A device with no browser at all, or no mail app for mailto. Nothing
-            // to fall back to, and crashing over a tapped link would be absurd.
+            // No browser at all, or nothing that handles this scheme. The PAGE
+            // now hears about it and tells the user, instead of a tap that does
+            // nothing and explains nothing.
             Log.w(TAG, "nothing on this device can open a " + scheme + " link");
+            return false;
         } catch (Exception e) {
+            // Includes Android 10+ refusing a background activity start — which
+            // happens when the user leaves the app while the unsubscribe request
+            // is still in flight, and is invisible from inside the app.
             Log.w(TAG, "could not open an external link: " + e.getClass().getSimpleName());
+            return false;
         }
     }
 
@@ -410,6 +494,14 @@ public class MainActivity extends BridgeActivity {
         // font size no longer recreates this Activity — which would reload the
         // WebView and throw away whatever the user was reading. We just re-apply.
         applySystemTextZoom();
+        // And the bars, because Capacitor's own SystemBars plugin handles this
+        // same callback and ENDS by repainting the decor from the Android theme
+        // and re-deriving the icon colour from the system's night mode — wiping
+        // both halves of ours. Nothing on the page knows a configuration change
+        // happened, so nobody would resend it: changing the system font size
+        // (which this method exists to support) or rotating the phone left the
+        // strips wrong until the next in-app navigation happened to heal them.
+        paintSystemBars(currentBarColor());
     }
 
     /**
@@ -619,7 +711,7 @@ public class MainActivity extends BridgeActivity {
                                 // looked up through it — see AppLocale.
                                 applyAppLanguage(data.substring("lang:".length()));
                             } else if (data != null && data.startsWith("open:")) {
-                                openExternal(data.substring("open:".length()));
+                                openExternal(data.substring("open:".length()), reply);
                             } else if ("textZoomOff".equals(data)) {
                                 // Sent only AFTER the page has applied the scale in
                                 // CSS. Until then WebView's own text-only zoom stays

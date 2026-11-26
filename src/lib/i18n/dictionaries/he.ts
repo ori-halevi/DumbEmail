@@ -317,6 +317,11 @@ export const he: Messages = {
   "chats.unsubOpened": "נפתח דף הסרת ההרשמה",
   "chats.unsubSent": "בקשת הסרה נשלחה",
   "chats.unsubFailed": "ההסרה נכשלה",
+  // NOT the same thing as the line above: here the request was never made.
+  // The sender offers only a page, and opening it is what failed — telling
+  // the user their unsubscribe failed would send them looking for a problem
+  // at the sender's end and hide the one thing that still works.
+  "chats.unsubOpenFailed": "לא הצלחנו לפתוח את דף ההסרה",
   "chats.menu.pin": "נעץ למעלה",
   "chats.menu.unpin": "בטל נעיצה",
   "chats.menu.mute": "השתק",
@@ -837,6 +842,9 @@ export const he: Messages = {
   "chat.channel.requestedNote": "ההסרה בידי השולח ויכולה לקחת כמה ימים.",
   "chat.channel.opened": "לשולח הזה אין הסרה אוטומטית — פתחנו את דף ההסרה שלו",
   "chat.channel.failed": "בקשת ההסרה נכשלה",
+  "chat.channel.openFailed": "לא הצלחנו לפתוח את דף ההסרה של השולח",
+  // A link in a mail body that the phone could not open at all.
+  "link.openFailed": "לא הצלחנו לפתוח את הקישור",
   // תצוגת מענה
   "chat.cancelReply": "ביטול",
   "chat.replyOptions": "אפשרויות תגובה",

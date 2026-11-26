@@ -103,10 +103,12 @@ public class MailWatchService extends Service {
         if (!isRunning()) return;
         try {
             NotificationManagerCompat.from(ctx).notify(FG_ID, Notifications.watching(ctx));
-        } catch (SecurityException e) {
-            // POST_NOTIFICATIONS not granted. The service's own notice is exempt
-            // while it runs, so this is only the redraw failing, not the watch.
-            Log.i(TAG, "could not redraw the watching notice: permission not granted");
+        } catch (Exception e) {
+            // Deliberately broad. This is cosmetic — a notice in the previous
+            // language for a while — and it is called from the page's message
+            // callback, where an escaping exception takes the Activity down.
+            // Trading the whole app for a redraw is not a trade.
+            Log.i(TAG, "could not redraw the watching notice: " + e.getClass().getSimpleName());
         }
     }
 

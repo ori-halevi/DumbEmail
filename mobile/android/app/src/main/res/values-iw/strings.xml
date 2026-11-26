@@ -12,9 +12,9 @@
 -->
 <resources>
     <string name="channel_mail">דואר חדש</string>
-    <string name="channel_mail_desc">הגיעה הודעה לאחת מתיבות הדואר שלך.</string>
+    <string name="channel_mail_desc">כשמגיעה הודעה חדשה לאחת מתיבות הדואר שלך.</string>
     <string name="channel_watching">מעקב אחרי דואר</string>
     <string name="channel_watching_desc">ההודעה הקבועה שאנדרואיד דורש כל עוד האפליקציה מחזיקה חיבור פתוח. אפשר להשתיק אותה בבטחה.</string>
-    <string name="watching_title">עוקב אחרי דואר חדש</string>
+    <string name="watching_title">מעקב אחרי דואר חדש</string>
     <string name="mail_no_subject">(ללא נושא)</string>
 </resources>

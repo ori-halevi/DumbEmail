@@ -102,7 +102,12 @@ function evaluate(wsUrl, expression) {
       clearTimeout(timer);
       sock.close();
       const thrown = msg.result?.exceptionDetails;
-      if (thrown) reject(new Error(thrown.exception?.description ?? "evaluation failed"));
+      // The page's own message (a rejected preference, say) is the useful
+      // part; the stack under it is noise on a command line.
+      if (thrown) {
+        const text = String(thrown.exception?.description ?? "evaluation failed");
+        reject(new Error(text.split(/\r?\n/)[0]));
+      }
       else resolve(msg.result?.result?.value ?? null);
     });
     sock.addEventListener("error", () => {
@@ -149,7 +154,11 @@ const COMMANDS = {
   },
 
   async theme([value]) {
-    if (!value) die("theme <key>   (light, midnight, forest, plum, dim, luxury, dracula, cupcake)");
+    const keys = ["light", "midnight", "forest", "plum", "dim", "luxury", "dracula", "cupcake"];
+    // Checked here as well as in the page: a typo should come back instantly
+    // with the list in it, rather than as a rejection from the far side.
+    if (!keys.includes(value)) die(`theme <key>
+  ${keys.join("  ")}`);
     const after = await debugCall(`d=>d.setPrefs({theme:${JSON.stringify(value)}})`);
     console.log(`theme=${after.theme} themeColor=${after.themeColor}`);
   },
@@ -188,8 +197,16 @@ const COMMANDS = {
     const dir = join(process.env.TEMP || "/tmp", "de-shots");
     mkdirSync(dir, { recursive: true });
     const out = join(dir, `${name}.png`);
-    adb("shell", "screencap", "-p", "/sdcard/de-shot.png");
-    adb("pull", "/sdcard/de-shot.png", out);
+    // Straight out of the app's OWN cache dir, not /sdcard: shared storage is
+    // indexed by MediaStore, so a screenshot of a chat — sender names, subjects,
+    // body text — becomes readable by every app holding READ_MEDIA_IMAGES. That
+    // is precisely the mail this project keeps nowhere but the device's own
+    // store (CLAUDE.md law 2). And removed after the pull either way, because a
+    // debug tool must not leave the mailbox lying around.
+    const onDevice = `/data/local/tmp/de-shot.png`;
+    adb("shell", "screencap", "-p", onDevice);
+    adb("pull", onDevice, out);
+    adb("shell", "rm", "-f", onDevice);
     console.log(out);
   },
 

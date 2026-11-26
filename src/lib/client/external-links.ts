@@ -1,30 +1,31 @@
 // Opening a link that leaves the app.
 //
-// WHY THIS EXISTS. Until now the app had no deliberate way to do it — it left
-// the link to the browser and hoped. In the native shell that hope fails, and
-// it fails SILENTLY:
+// WHY THIS EXISTS. In the native shell a mail body renders in a SANDBOXED
+// iframe, and Android's WebView does not support multiple windows, so it turns
+// `target="_blank"` into a navigation of the TOP frame — which the sandbox
+// forbids, because `allow-top-navigation` is deliberately not set. Chromium
+// logs "Unsafe attempt to initiate navigation... from frame with URL
+// 'about:srcdoc'" and drops it. Nothing happens, no error reaches us, and to
+// the user the link is simply dead. (Seen on the phone, 2026-11-26: the
+// Unsubscribe link in a Hostinger mail.) `window.open` returns null in that
+// same WebView for the same reason, which is why "leave channel" falling back
+// to the sender's own page was silent too.
 //
-//   - A mail body renders in a SANDBOXED iframe ("show original"). Android's
-//     WebView does not support multiple windows, so it turns `target="_blank"`
-//     into a navigation of the TOP frame — which the sandbox forbids, because
-//     `allow-top-navigation` is deliberately not set. Chromium logs
-//     "Unsafe attempt to initiate navigation... from frame with URL
-//     'about:srcdoc'" and drops it. Nothing happens, no error reaches us, and
-//     to the user the link is simply dead. (Seen on the phone, 2026-11-26: the
-//     Unsubscribe link in a Hostinger mail.)
-//   - `window.open` returns null in that same WebView, for the same reason. So
-//     "leave channel" falling back to the sender's own page was silent too.
+// So the page asks the SHELL, which opens a Custom Tab — a browser that floats
+// OVER the app with a ✕ that comes back. Without it, Android hands the intent
+// to Chrome, which loads the page INSIDE our own task and replaces DumbEmail.
 //
-// So the page stops relying on the browser and ASKS THE SHELL, which opens a
-// Custom Tab — a browser that floats OVER the app with a ✕ that comes back.
-// Without it, Android hands the intent to Chrome, which loads the page INSIDE
-// our own task and replaces DumbEmail (observed: `START u0 {act=VIEW ...} from
-// uid 10467 (com.dumbemail.app)` with LAUNCH_MULTIPLE in task 3049).
-//
-// ON THE WEB nothing changes: `window.open` works there.
+// IT ANSWERS "DID IT OPEN", NOT "DID I ASK". The first version of this returned
+// true as soon as the message was posted, which is the same false success it was
+// written to remove, moved one layer down: Java has four ways to open nothing
+// (a scheme it refuses, an unparseable Uri, no app for the scheme, and — the
+// one no amount of hand-testing would find — Android 10+ refusing to start an
+// activity because the app went to the background while `api.unsubscribe` was
+// still in flight, which throws nothing and logs nothing of ours). So `open:`
+// is a REQUEST now, and Java replies `open:ok` or `open:fail`.
 "use client";
 
-import { nativeSend, hasNativeChannel } from "./native-channel";
+import { nativeRequest, hasNativeChannel } from "./native-channel";
 
 /**
  * Schemes we are willing to hand to the system.
@@ -32,20 +33,44 @@ import { nativeSend, hasNativeChannel } from "./native-channel";
  * An allow-list, NOT a block-list, and checked again in Java. The href can come
  * from an email, which is a stranger's HTML: `intent://` can start an arbitrary
  * component, `file://` reads the device, and a WebView's `javascript:` handling
- * is not something to bet a mailbox on. Only the two schemes that mean "a page
- * on the web", plus mailto — which is dead in the sandbox for exactly the same
- * reason and is ordinary in a mail footer.
+ * is not something to bet a mailbox on.
+ *
+ * `tel:` and `sms:` are here because inside the sandbox they die exactly like
+ * the rest — and a phone number in a signature block is the most ordinary
+ * non-web link in Hebrew business mail. They are handovers to the dialer, not
+ * an arbitrary component.
  */
-const ALLOWED = new Set(["http:", "https:", "mailto:"]);
+const ALLOWED = new Set(["http:", "https:", "mailto:", "tel:", "sms:"]);
+
+/** Long enough for a cold Custom Tab on a slow phone; short enough that a
+ *  shell that never answers does not leave the caller waiting on a spinner. */
+const REPLY_MS = 8000;
+
+/** Does the page have to take over, because the browser cannot? True only in
+ *  the Android shell. On the web an anchor still works, and the best thing we
+ *  can do with a link click is nothing at all. */
+export function needsShellToOpen(): boolean {
+  return hasNativeChannel();
+}
+
+/** Would `openExternal` accept this URL? Lets a caller decide whether to
+ *  swallow a click BEFORE the asynchronous answer arrives. */
+export function canOpenExternal(url: string): boolean {
+  try {
+    return ALLOWED.has(new URL(url).protocol);
+  } catch {
+    return false;
+  }
+}
 
 /**
- * Open `url` outside the app.
+ * Open `url` outside the app, and report whether it actually opened.
  *
- * Returns false when the link was refused — the caller then leaves the event
- * alone rather than swallowing it, so a scheme we do not handle keeps whatever
- * behaviour it had instead of becoming a second dead link.
+ * False means nothing appeared — a refused scheme, no app that handles it, or
+ * a shell that could not start the activity. Callers must treat it as a real
+ * failure and say so; that is the whole point of the return value.
  */
-export function openExternal(url: string): boolean {
+export async function openExternal(url: string): Promise<boolean> {
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -54,11 +79,24 @@ export function openExternal(url: string): boolean {
   }
   if (!ALLOWED.has(parsed.protocol)) return false;
 
-  // The shell first: inside the app this is the ONLY path that works from a
-  // sandboxed frame, because the sandbox restricts the page, not the channel.
-  if (hasNativeChannel() && nativeSend(`open:${parsed.href}`)) return true;
+  if (hasNativeChannel()) {
+    // Null when the shell never answered — which is a failure, not a success
+    // we failed to hear about.
+    return (await nativeRequest(`open:${parsed.href}`, "open:", REPLY_MS)) === "ok";
+  }
 
-  // Browser. `noopener` because the opened page must not get a handle on us.
-  const win = window.open(parsed.href, "_blank", "noopener");
-  return win !== null;
+  // The browser. NOTE the missing `noopener` in the features string: with it,
+  // `window.open` returns null BY SPECIFICATION even when the tab opened, so
+  // there is no way to tell success from a blocked popup — and reading that
+  // null as failure is what made the web build report "unsubscribe failed" over
+  // a page that had just opened. The window handle is what makes the answer
+  // honest, so we take it and sever the link immediately instead.
+  const win = window.open(parsed.href, "_blank");
+  if (!win) return false;
+  try {
+    win.opener = null;
+  } catch {
+    /* cross-origin refusal — the page is open either way */
+  }
+  return true;
 }

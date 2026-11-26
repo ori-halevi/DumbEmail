@@ -23,7 +23,7 @@
 // there is no release path that exposes it.
 "use client";
 
-import type { Prefs } from "@/lib/prefs/prefs";
+import { sanitizePrefs, type Prefs } from "@/lib/prefs/prefs";
 
 export interface DebugState {
   url: string;
@@ -58,8 +58,17 @@ declare global {
   }
 }
 
+/**
+ * A CSS custom property, or "unset".
+ *
+ * NOT "0px" when missing. The safe-area values come from the shell (Capacitor
+ * injects them), so "0px" is a real and meaningful answer — the WebView is
+ * inset by the shell and nothing is behind the system bars. Printing the same
+ * "0px" for "nobody ever set this" would turn the absence of information into
+ * a measurement, which is the one thing a debug tool must never do.
+ */
 function cssVar(name: string): string {
-  return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || "0px";
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || "unset";
 }
 
 /**
@@ -86,7 +95,7 @@ export function installDebugApi(
     themeColor:
       document.querySelector('meta[name="theme-color"]')?.getAttribute("content") ?? null,
     shell: document.documentElement.dataset.shell === "native" ? "native" : "web",
-    fontScale: cssVar("--de-font-scale") || "1",
+    fontScale: cssVar("--de-font-scale"),
     safeArea: {
       top: cssVar("--safe-area-inset-top"),
       right: cssVar("--safe-area-inset-right"),
@@ -105,7 +114,18 @@ export function installDebugApi(
   window.__deDebug = {
     state,
     setPrefs: (patch) => {
-      setPrefs(patch);
+      // Through the SAME validation the stored preferences go through, so the
+      // claim at the top of this file is actually true. `update` itself does
+      // not sanitize — the Settings screen never needs it to, because a chip
+      // can only offer a value that exists. A typed `de theme bogus` otherwise
+      // left the page with no theme variables at all and wrote the nonsense to
+      // the cookie.
+      const clean = sanitizePrefs(patch);
+      const dropped = Object.keys(patch).filter((k) => !(k in clean));
+      if (dropped.length) {
+        throw new Error(`rejected (not a valid preference or value): ${dropped.join(", ")}`);
+      }
+      setPrefs(clean);
       // React has to render, and the effects that reflect a preference onto
       // <html> (and push it to the shell) run after that. Reading back in the
       // same tick would report the state BEFORE the change — which is exactly

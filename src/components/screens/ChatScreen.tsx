@@ -2229,17 +2229,20 @@ export function ChatScreen({
         // Only a link: the sender wants a human on their page, so say so plainly
         // rather than pretending the request is done.
         //
-        // openExternal, not window.open: in the Android shell window.open
-        // returns null and opens nothing, so this used to report success over a
-        // browser that never appeared. See external-links.ts.
-        const opened = openExternal(res.url);
+        // AWAITED, and the answer is "did a browser appear" — not "did we ask".
+        // See external-links.ts: the shell has several ways to open nothing,
+        // including Android refusing a background activity start if the user
+        // left the app while api.unsubscribe was in flight.
+        const opened = await openExternal(res.url);
         setLeaveConfirm(false);
         if (opened) {
           // Info, not an error — nothing went wrong, the sender simply insists
           // on a page. (The red in-chat bar would read as a failure.)
           pushToast({ kind: "info", message: t("chat.channel.opened") });
         } else {
-          setError(t("chat.channel.failed"));
+          // NOT chat.channel.failed: no unsubscribe request was ever made. The
+          // sender offers only a page, and opening it is what failed.
+          setError(t("chat.channel.openFailed"));
         }
         return;
       }
