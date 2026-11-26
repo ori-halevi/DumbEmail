@@ -12,9 +12,12 @@ import {
 import { THEMES, isThemeKey, type ThemeKey } from "@/lib/themes";
 import {
   DEFAULT_PREFS,
+  DEVICE_PREFS_KEY,
   LEGACY_THEME_KEY,
   PREFS_COOKIE,
+  accountScoped,
   detectClientLocale,
+  deviceScoped,
   dirFor,
   resolveLocale,
   sanitizePrefs,
@@ -25,6 +28,7 @@ import {
 import { makeT, type TFunction } from "@/lib/i18n";
 import { setFormatLocale } from "@/lib/client/format";
 import { api } from "@/lib/client/api";
+import { writePrefsCookie } from "@/lib/client/prefs-cookie";
 import { usePathname } from "next/navigation";
 
 interface PrefsCtx {
@@ -39,12 +43,29 @@ interface PrefsCtx {
 
 const Ctx = createContext<PrefsCtx | null>(null);
 
-function writeCookie(prefs: Prefs): void {
+/**
+ * Keep a durable copy of the DEVICE half (theme, language, sync cadence — see
+ * DEVICE_PREF_KEYS).
+ *
+ * The cookie is the one the SERVER reads, so it has to exist for the first paint
+ * to be right; but Safari caps a script-set cookie at seven days, and these
+ * settings have nowhere else to live now that they no longer go to the database.
+ * Without this, an iPhone would quietly revert to the default theme every week.
+ */
+function saveDevicePrefs(prefs: Prefs): void {
   try {
-    const v = encodeURIComponent(JSON.stringify(prefs));
-    document.cookie = `${PREFS_COOKIE}=${v};path=/;max-age=${60 * 60 * 24 * 365};samesite=lax`;
+    localStorage.setItem(DEVICE_PREFS_KEY, JSON.stringify(deviceScoped(prefs)));
   } catch {
-    /* cookies disabled — prefs still live in DB + state */
+    /* private mode / storage full — the cookie still covers the common case */
+  }
+}
+
+function loadDevicePrefs(): Partial<Prefs> {
+  try {
+    const raw = localStorage.getItem(DEVICE_PREFS_KEY);
+    return raw ? deviceScoped(sanitizePrefs(JSON.parse(raw))) : {};
+  } catch {
+    return {};
   }
 }
 
@@ -122,9 +143,12 @@ export function PrefsProvider({
     document.documentElement.dataset.wallpaper = prefs.chatWallpaper;
   }, [prefs.chatWallpaper]);
 
-  // Keep the cookie in sync so the next server render is flash-free.
+  // Keep the cookie in sync so the next server render is flash-free, and the
+  // device half durable beside it.
   useEffect(() => {
-    if (mounted) writeCookie(prefs);
+    if (!mounted) return;
+    writePrefsCookie(prefs);
+    saveDevicePrefs(prefs);
   }, [prefs, mounted]);
 
   // On mount: migrate the legacy localStorage theme (pre-i18n) and pull the
@@ -134,17 +158,29 @@ export function PrefsProvider({
     const hasCookie =
       typeof document !== "undefined" && document.cookie.includes(`${PREFS_COOKIE}=`);
     if (!hasCookie) {
-      try {
-        const legacy = localStorage.getItem(LEGACY_THEME_KEY);
-        if (legacy && isThemeKey(legacy)) setPrefs((p) => ({ ...p, theme: legacy }));
-      } catch {
-        /* ignore */
+      // The cookie is gone — expired (Safari gives script-set cookies a week) or
+      // cleared. The device half is still in localStorage, so restore it rather
+      // than letting the server's defaults stand; the write-back effect above
+      // re-creates the cookie, so the next server render is right again too.
+      const device = loadDevicePrefs();
+      if (Object.keys(device).length) {
+        setPrefs((p) => ({ ...p, ...device }));
+      } else {
+        try {
+          const legacy = localStorage.getItem(LEGACY_THEME_KEY);
+          if (legacy && isThemeKey(legacy)) setPrefs((p) => ({ ...p, theme: legacy }));
+        } catch {
+          /* ignore */
+        }
       }
     }
     api
       .getSettings()
       .then((r) => {
-        const db = sanitizePrefs(r.prefs);
+        // ACCOUNT half only. The server already filters, but doing it here too
+        // means a stale row written before the split cannot reach back and
+        // change this device's theme on the next load.
+        const db = accountScoped(sanitizePrefs(r.prefs));
         if (Object.keys(db).length) setPrefs((p) => ({ ...p, ...db }));
       })
       .catch(() => {
@@ -162,15 +198,18 @@ export function PrefsProvider({
     const next = pendingSave.current;
     if (!next) return;
     pendingSave.current = null;
+    // Only the account half is ever sent. The device half is this browser's
+    // business and must not become a property of the mailbox again.
+    const body = accountScoped(next);
     if (onUnload && typeof fetch !== "undefined") {
       fetch("/api/settings", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(next),
+        body: JSON.stringify(body),
         keepalive: true,
       }).catch(() => {});
     } else {
-      api.putSettings(next as unknown as Record<string, unknown>).catch(() => {});
+      api.putSettings(body as unknown as Record<string, unknown>).catch(() => {});
     }
   }, []);
 

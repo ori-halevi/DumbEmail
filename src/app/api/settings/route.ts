@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getSessionAccount } from "@/lib/auth/session";
 import { getAccountPrefs, saveAccountPrefs } from "@/lib/db/queries";
+import { accountScoped, type Prefs } from "@/lib/prefs/prefs";
 import { WALLPAPERS, type WallpaperKey } from "@/lib/wallpapers";
 
 export const runtime = "nodejs";
@@ -11,8 +12,15 @@ export const runtime = "nodejs";
 // keys — a missing entry here means the pref never reaches the DB).
 const WALLPAPER_KEYS = WALLPAPERS.map((w) => w.key) as [WallpaperKey, ...WallpaperKey[]];
 
-// Per-account UI preferences (language + theme). Available to any logged-in
-// account (including 'pending') — prefs aren't gated behind approval.
+// The ACCOUNT's preferences — the half that should follow the mailbox to every
+// device the user signs in on. Available to any logged-in account (including
+// 'pending'): prefs aren't gated behind approval.
+//
+// The device half (theme, language, sync cadence — see DEVICE_PREF_KEYS) is
+// filtered out of BOTH directions below. The schema still accepts those keys so
+// that an older tab's request isn't rejected wholesale; they are simply dropped
+// rather than stored, which also quietly cleans the legacy values out of the row
+// the first time anything is saved.
 const schema = z.object({
   lang: z.enum(["system", "en", "he"]).optional(),
   theme: z.enum(["midnight", "forest", "plum", "light"]).optional(),
@@ -53,7 +61,9 @@ const schema = z.object({
 export async function GET() {
   const account = await getSessionAccount();
   if (!account) return NextResponse.json({ error: "לא מחובר" }, { status: 401 });
-  return NextResponse.json({ prefs: getAccountPrefs(account.id) });
+  // Device prefs are never returned, so a client cannot be talked into adopting
+  // another device's theme by this route.
+  return NextResponse.json({ prefs: accountScoped(getAccountPrefs(account.id) as Partial<Prefs>) });
 }
 
 export async function PUT(req: Request) {
@@ -64,8 +74,14 @@ export async function PUT(req: Request) {
   if (!parsed.success)
     return NextResponse.json({ error: "העדפות לא תקינות" }, { status: 400 });
 
-  // Merge the patch over what's stored so a partial update never drops a field.
-  const merged = { ...getAccountPrefs(account.id), ...parsed.data };
+  // Merge the patch over what's stored so a partial update never drops a field,
+  // then keep only the account half — of the patch AND of whatever the row
+  // already held, so legacy device values stored before the split disappear on
+  // the next write instead of lingering to confuse the next reader.
+  const merged = accountScoped({
+    ...(getAccountPrefs(account.id) as Partial<Prefs>),
+    ...parsed.data,
+  } as Partial<Prefs>);
   saveAccountPrefs(account.id, merged);
   return NextResponse.json({ ok: true, prefs: merged });
 }

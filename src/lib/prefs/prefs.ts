@@ -12,6 +12,9 @@ export const DEFAULT_LOCALE: Locale = "he";
 export const PREFS_COOKIE = "de_prefs";
 /** Legacy localStorage key from the pre-i18n theme-only era (migrated on load). */
 export const LEGACY_THEME_KEY = "theme";
+/** Durable home for the device half; see DEVICE_PREF_KEYS for why it is needed
+ *  alongside the cookie. */
+export const DEVICE_PREFS_KEY = "de_device_prefs";
 
 /** Allowed background-sync intervals (seconds) offered in Settings. */
 export const SYNC_INTERVALS = [30, 60, 180, 300] as const;
@@ -131,6 +134,66 @@ export const DEFAULT_PREFS: Prefs = {
   activeSignatureId: null,
   signatureMode: "newChat",
 };
+
+/**
+ * Preferences that belong to the DEVICE, not to the mailbox.
+ *
+ * THE RULE: does the preference leave this screen? A setting that changes what
+ * other people receive, or what the mailbox itself does — a signature, a read
+ * receipt, the font an outgoing message is written in — belongs to the account
+ * and should follow it to every device. A setting that only changes what YOU
+ * see and how the app behaves in your hands belongs to the device.
+ *
+ * WHY THIS EXISTS. Everything used to live in `accounts.prefs_json`, so the
+ * theme was a property of the mailbox. Sign in to a second account on the same
+ * phone and the colours changed underneath you — but one person with five
+ * mailboxes is still one person, with one pair of eyes and one screen. The same
+ * argument covers the language they read in, and the sync cadence, which is
+ * really a statement about this device's battery and data plan.
+ *
+ * WHERE THEY LIVE: the prefs cookie (which the server reads to render the first
+ * paint without a flash), mirrored to localStorage because Safari caps the life
+ * of a script-set cookie at seven days and a theme that resets weekly is worse
+ * than no setting at all. Never the database, in either direction — the server
+ * drops these from both the read and the write, so an older tab cannot push a
+ * device setting back into the account.
+ */
+export const DEVICE_PREF_KEYS = [
+  "lang",
+  "theme",
+  "chatWallpaper",
+  "autoSync",
+  "syncIntervalSec",
+  "syncBurst",
+  "enterToSend",
+  "composerAdvanced",
+] as const satisfies readonly (keyof Prefs)[];
+
+export type DevicePrefKey = (typeof DEVICE_PREF_KEYS)[number];
+
+const DEVICE_KEY_SET: ReadonlySet<string> = new Set(DEVICE_PREF_KEYS);
+
+export function isDevicePref(key: string): boolean {
+  return DEVICE_KEY_SET.has(key);
+}
+
+/** Only the device half — what the cookie and localStorage keep. */
+export function deviceScoped(p: Partial<Prefs>): Partial<Prefs> {
+  return pickPrefs(p, true);
+}
+
+/** Only the account half — what the database keeps and syncs between devices. */
+export function accountScoped(p: Partial<Prefs>): Partial<Prefs> {
+  return pickPrefs(p, false);
+}
+
+function pickPrefs(p: Partial<Prefs>, wantDevice: boolean): Partial<Prefs> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(p)) {
+    if (v !== undefined && isDevicePref(k) === wantDevice) out[k] = v;
+  }
+  return out as Partial<Prefs>;
+}
 
 function isSyncInterval(v: unknown): v is SyncInterval {
   return typeof v === "number" && (SYNC_INTERVALS as readonly number[]).includes(v);
@@ -270,11 +333,64 @@ export function sanitizePrefs(raw: unknown): Partial<Prefs> {
   return out;
 }
 
-/** Parse the prefs cookie value (JSON) into a sanitized partial. */
+/**
+ * The prefs cookie to write when the ACTIVE ACCOUNT changes.
+ *
+ * Both halves come from where they belong: the look of the app from the cookie
+ * this device already had, and the mailbox's own settings from the account being
+ * switched to. Writing the cookie at all is what keeps the reload flash-free —
+ * the server paints from it before any JavaScript runs.
+ *
+ * THIS IS WHERE THE PER-ACCOUNT THEME ACTUALLY LIVED. The switch route used to
+ * rewrite the whole cookie from the target account's row, so the second mailbox
+ * repainted the app in its own colours on the way in. Splitting the preferences
+ * on the client fixed nothing by itself: the client pruned the cookie, and then
+ * this response's Set-Cookie overwrote it a moment later.
+ */
+export function prefsForAccountSwitch(
+  incomingCookie: Partial<Prefs>,
+  storedAccountPrefs: unknown,
+): Prefs {
+  return {
+    ...DEFAULT_PREFS,
+    ...deviceScoped(incomingCookie),
+    ...accountScoped(sanitizePrefs(storedAccountPrefs)),
+  };
+}
+
+/** Parse the prefs cookie value (JSON) into a sanitized partial.
+ *
+ *  Takes the DECODED value — which is what a server framework hands you from a
+ *  request's cookie jar. Reading `document.cookie` in a browser gives you the
+ *  raw, percent-encoded form instead; use `parseRawPrefsCookie` for that. */
 export function parsePrefsCookie(value: string | undefined | null): Partial<Prefs> {
   if (!value) return {};
   try {
     return sanitizePrefs(JSON.parse(value));
+  } catch {
+    return {};
+  }
+}
+
+/** The wire form of the cookie: JSON, percent-encoded. */
+export function serializePrefsCookie(prefs: Partial<Prefs>): string {
+  return encodeURIComponent(JSON.stringify(prefs));
+}
+
+/**
+ * Parse what `document.cookie` actually contains.
+ *
+ * The decode is the whole point. Without it `JSON.parse` is handed a string
+ * beginning `%7B%22lang%22`, throws, and the caller silently gets "no
+ * preferences" — which, for a function whose job is to rewrite the cookie,
+ * means quietly erasing it. That is exactly how the theme reset itself on the
+ * first account switch after the device/account split; `parsePrefsCookie` looks
+ * like the right function to call and is not.
+ */
+export function parseRawPrefsCookie(raw: string | undefined | null): Partial<Prefs> {
+  if (!raw) return {};
+  try {
+    return parsePrefsCookie(decodeURIComponent(raw));
   } catch {
     return {};
   }

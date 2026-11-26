@@ -490,6 +490,7 @@ export const he: Messages = {
   "settings.account.lastSync": "סנכרון אחרון",
   "settings.account.saveName": "שמור שם",
   "settings.section.appearance": "מראה",
+  "settings.appearance.deviceNote": "נשמר במכשיר הזה — זהה לכל התיבות שתתחבר/י אליהן כאן, ולא עובר למכשירים האחרים שלך.",
   "settings.section.sync": "סנכרון והתראות",
   "settings.sync.auto": "סנכרון אוטומטי ברקע",
   "settings.sync.autoHint": "משיכת דואר חדש אוטומטית כשהאפליקציה פתוחה",

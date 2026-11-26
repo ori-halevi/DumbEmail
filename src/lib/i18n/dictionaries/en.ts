@@ -489,6 +489,7 @@ export const en = {
   "settings.account.lastSync": "Last sync",
   "settings.account.saveName": "Save name",
   "settings.section.appearance": "Appearance",
+  "settings.appearance.deviceNote": "Kept on this device — the same for every mailbox you sign in to here, and not carried to your other devices.",
   "settings.section.sync": "Sync & notifications",
   "settings.sync.auto": "Background auto-sync",
   "settings.sync.autoHint": "Fetch new mail automatically while the app is open",

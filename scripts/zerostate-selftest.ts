@@ -17,6 +17,16 @@ import { formatHebrewDateTime } from "../src/lib/mail/hebrew-date";
 import { LOCATOR_PARAMS, parseLocator, threadKeyCandidates } from "../src/lib/native/mail-locator";
 import { threadKeyFor } from "../src/lib/imap/threading";
 import { readFileSync } from "node:fs";
+import {
+  DEFAULT_PREFS,
+  DEVICE_PREF_KEYS,
+  accountScoped,
+  deviceScoped,
+  parsePrefsCookie,
+  parseRawPrefsCookie,
+  prefsForAccountSwitch,
+  serializePrefsCookie,
+} from "../src/lib/prefs/prefs";
 
 let failures = 0;
 const ok = (name: string) => console.log(`  ✓ ${name}`);
@@ -514,6 +524,96 @@ function checkLocators() {
   }
 }
 
+// ── Preferences: device half vs account half ─────────────────────────────────
+// The theme used to be a property of the MAILBOX, so signing into a second
+// account on the same phone changed the colours underneath you. The fix was to
+// split the preferences by where they belong; these guards are what keep the
+// split from rotting, because the failure is silent — a key that drifts to the
+// wrong side just quietly starts syncing, or quietly stops.
+function checkPrefScopes() {
+  console.log("");
+  console.log("preferences (device half vs account half):");
+
+  check("every preference is classified, exactly once", () => {
+    const all = Object.keys(DEFAULT_PREFS);
+    const device = Object.keys(deviceScoped(DEFAULT_PREFS));
+    const account = Object.keys(accountScoped(DEFAULT_PREFS));
+    const union = [...device, ...account].sort();
+    if (union.length !== all.length || union.some((k, i) => k !== all.sort()[i])) {
+      const missing = all.filter((k) => !union.includes(k));
+      const twice = device.filter((k) => account.includes(k));
+      throw new Error(
+        `unclassified: [${missing}] / in both: [${twice}] — a new pref must land on one side`,
+      );
+    }
+  });
+
+  check("the account half carries no device preference", () => {
+    // This is the regression that would bring the original bug back: a theme
+    // reaching the database again, and a second mailbox overwriting it.
+    const leaked = Object.keys(accountScoped(DEFAULT_PREFS)).filter((k) =>
+      (DEVICE_PREF_KEYS as readonly string[]).includes(k),
+    );
+    if (leaked.length) throw new Error(`would be stored on the account: ${leaked.join(", ")}`);
+  });
+
+  check("the device half is exactly DEVICE_PREF_KEYS", () => {
+    const got = Object.keys(deviceScoped(DEFAULT_PREFS)).sort();
+    const want = [...DEVICE_PREF_KEYS].sort();
+    if (got.join(",") !== want.join(","))
+      throw new Error(`got [${got}], expected [${want}]`);
+  });
+
+  check("the cookie survives a round trip the way the BROWSER reads it", () => {
+    // The device half has no other home, so the cookie round trip IS the
+    // feature. This caught nothing in review and everything on the phone: the
+    // pruning step read document.cookie with the server's parser, which does
+    // not decode, got "no preferences" back, and erased the cookie — so the
+    // theme reset to the default on the first account switch.
+    const wire = serializePrefsCookie(DEFAULT_PREFS);
+    const back = parseRawPrefsCookie(wire);
+    if (back.theme !== DEFAULT_PREFS.theme || back.lang !== DEFAULT_PREFS.lang) {
+      throw new Error(`lost on the way back: ${JSON.stringify(back)}`);
+    }
+    if (Object.keys(deviceScoped(back)).length !== DEVICE_PREF_KEYS.length) {
+      throw new Error("the device half did not survive the round trip");
+    }
+  });
+
+  check("the server's parser is NOT the browser's parser", () => {
+    // Stated as a test so nobody "simplifies" the two into one: the server is
+    // handed a decoded value, the browser reads a percent-encoded one.
+    const wire = serializePrefsCookie(DEFAULT_PREFS);
+    if (Object.keys(parsePrefsCookie(wire)).length !== 0) {
+      throw new Error("parsePrefsCookie should NOT understand the raw wire form");
+    }
+    if (parsePrefsCookie(decodeURIComponent(wire)).theme !== DEFAULT_PREFS.theme) {
+      throw new Error("parsePrefsCookie should understand the decoded form");
+    }
+  });
+
+  check("switching accounts keeps the device's look, takes the mailbox's settings", () => {
+    // The real bug lived HERE, server-side: /api/auth/switch rewrote the whole
+    // cookie from the target account's row, so the second mailbox repainted the
+    // app in its own colours. Splitting the prefs on the client fixed nothing
+    // by itself — the response's Set-Cookie landed afterwards and won.
+    const thisDevice = { theme: "dracula", lang: "en", chatWallpaper: "glow" } as const;
+    const otherMailbox = { theme: "light", lang: "he", signature: "from the other inbox" };
+    const next = prefsForAccountSwitch(thisDevice, otherMailbox);
+    if (next.theme !== "dracula") throw new Error(`theme became ${next.theme}`);
+    if (next.lang !== "en") throw new Error(`lang became ${next.lang}`);
+    if (next.signature !== "from the other inbox")
+      throw new Error("the mailbox's own settings must still follow it");
+  });
+
+  check("the theme is on the device side", () => {
+    // Named on its own because it is the one the user asked for: one person with
+    // five mailboxes is still one person who prefers dark.
+    if (!("theme" in deviceScoped(DEFAULT_PREFS)))
+      throw new Error("theme must belong to the device, not the mailbox");
+  });
+}
+
 async function checkAsync(name: string, fn: () => Promise<void>) {
   try {
     await fn();
@@ -524,6 +624,7 @@ async function checkAsync(name: string, fn: () => Promise<void>) {
 }
 
 async function main() {
+  checkPrefScopes();
   checkLocators();
 
   console.log("");

@@ -234,6 +234,16 @@ export function SettingsScreen({
 
         {/* Appearance */}
         <Section icon={<Palette className="h-4 w-4" />} title={t("settings.section.appearance")}>
+          {/* Everything in this section belongs to the DEVICE, not the mailbox
+              (see DEVICE_PREF_KEYS). Worth saying out loud: a setting that does
+              not follow you to your other phone is a surprise unless the screen
+              that offers it says so. */}
+          <div
+            className="px-4 py-2.5 text-[0.75rem] leading-relaxed"
+            style={{ color: "var(--muted)", borderBottom: "1px solid var(--border)" }}
+          >
+            {t("settings.appearance.deviceNote")}
+          </div>
           <div className="px-4 py-3" style={{ borderBottom: "1px solid var(--border)" }}>
             <div className="mb-2 text-[0.8125rem] font-medium">{t("settings.theme")}</div>
             <div className="flex flex-wrap gap-2">
