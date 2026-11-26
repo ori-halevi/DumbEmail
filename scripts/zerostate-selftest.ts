@@ -639,6 +639,32 @@ function checkPrefScopes() {
       throw new Error("the mailbox's own settings must still follow it");
   });
 
+  check("the settings route accepts every ACCOUNT preference", () => {
+    // readReceipts was account-scoped, was sent by the client, and was missing
+    // from the route's Zod schema — which strips unknown keys SILENTLY. So the
+    // toggle moved, the UI showed it on, and nothing ever reached the database:
+    // no outgoing message asked for a receipt and no incoming request was
+    // honoured, for everyone, since the feature shipped. Nothing failed; it just
+    // quietly did not exist.
+    const route = readFileSync("src/app/api/settings/route.ts", "utf8");
+    const schema = route.slice(route.indexOf("const schema"), route.indexOf("export async function GET"));
+    const missing = Object.keys(accountScoped(DEFAULT_PREFS)).filter(
+      (k) => !new RegExp(`(^|[^\w])${k}\s*:`).test(schema),
+    );
+    if (missing.length) {
+      throw new Error(`silently dropped by the PUT schema: ${missing.join(", ")}`);
+    }
+  });
+
+  check("the theme list is derived, not hand-copied", () => {
+    // It was a hand-written list of four while the app had eight, so a user on
+    // one of the other four had their whole settings PUT rejected with a 400.
+    const route = readFileSync("src/app/api/settings/route.ts", "utf8");
+    if (/theme: z\.enum\(\s*\[/.test(route)) {
+      throw new Error("theme must come from THEMES, not from a literal list");
+    }
+  });
+
   check("the theme is on the device side", () => {
     // Named on its own because it is the one the user asked for: one person with
     // five mailboxes is still one person who prefers dark.

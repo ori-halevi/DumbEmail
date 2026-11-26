@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getSessionAccount } from "@/lib/auth/session";
 import { getAccountPrefs, saveAccountPrefs } from "@/lib/db/queries";
-import { accountScoped, type Prefs } from "@/lib/prefs/prefs";
+import { accountScoped, deviceScoped, type Prefs } from "@/lib/prefs/prefs";
+import { THEMES } from "@/lib/themes";
 import { WALLPAPERS, type WallpaperKey } from "@/lib/wallpapers";
 
 export const runtime = "nodejs";
@@ -11,6 +12,10 @@ export const runtime = "nodejs";
 // wallpaper can't silently fall out of the persisted set (Zod strips unknown
 // keys — a missing entry here means the pref never reaches the DB).
 const WALLPAPER_KEYS = WALLPAPERS.map((w) => w.key) as [WallpaperKey, ...WallpaperKey[]];
+// Likewise for themes. This was a hand-written list of four while the app had
+// eight, so an older tab on one of the other four had its ENTIRE settings PUT
+// rejected with a 400 — nothing that tab changed was ever saved.
+const THEME_KEYS = THEMES.map((t) => t.key) as [string, ...string[]];
 
 // The ACCOUNT's preferences — the half that should follow the mailbox to every
 // device the user signs in on. Available to any logged-in account (including
@@ -23,12 +28,14 @@ const WALLPAPER_KEYS = WALLPAPERS.map((w) => w.key) as [WallpaperKey, ...Wallpap
 // the first time anything is saved.
 const schema = z.object({
   lang: z.enum(["system", "en", "he"]).optional(),
-  theme: z.enum(["midnight", "forest", "plum", "light"]).optional(),
+  theme: z.enum(THEME_KEYS).optional(),
   chatWallpaper: z.enum(WALLPAPER_KEYS).optional(),
   autoSync: z.boolean().optional(),
   syncIntervalSec: z.union([z.literal(30), z.literal(60), z.literal(180), z.literal(300)]).optional(),
   enterToSend: z.boolean().optional(),
   loadRemoteImages: z.boolean().optional(),
+  readReceipts: z.boolean().optional(),
+  syncBurst: z.boolean().optional(),
   signature: z.string().max(2000).optional(),
   undoSend: z.boolean().optional(),
   undoSendSeconds: z
@@ -61,9 +68,17 @@ const schema = z.object({
 export async function GET() {
   const account = await getSessionAccount();
   if (!account) return NextResponse.json({ error: "לא מחובר" }, { status: 401 });
-  // Device prefs are never returned, so a client cannot be talked into adopting
-  // another device's theme by this route.
-  return NextResponse.json({ prefs: accountScoped(getAccountPrefs(account.id) as Partial<Prefs>) });
+  const row = getAccountPrefs(account.id) as Partial<Prefs>;
+  return NextResponse.json({
+    // The account half: what should follow this mailbox to every device.
+    prefs: accountScoped(row),
+    // The device half still sitting in the row from before the split, offered
+    // SEPARATELY so it cannot be mistaken for current settings. A client adopts
+    // it only when it has no device preferences of its own — see PrefsProvider.
+    // Without this an existing user installing the app fresh would land on the
+    // default theme and language with their real choices unreachable.
+    legacyDevice: deviceScoped(row),
+  });
 }
 
 export async function PUT(req: Request) {
@@ -74,14 +89,19 @@ export async function PUT(req: Request) {
   if (!parsed.success)
     return NextResponse.json({ error: "העדפות לא תקינות" }, { status: 400 });
 
-  // Merge the patch over what's stored so a partial update never drops a field,
-  // then keep only the account half — of the patch AND of whatever the row
-  // already held, so legacy device values stored before the split disappear on
-  // the next write instead of lingering to confuse the next reader.
-  const merged = accountScoped({
-    ...(getAccountPrefs(account.id) as Partial<Prefs>),
-    ...parsed.data,
-  } as Partial<Prefs>);
+  // Merge the patch over what's stored so a partial update never drops a field.
+  // Only the ACCOUNT half of the patch is taken: a device preference sent by an
+  // older tab is accepted by the schema and then ignored, rather than rejected,
+  // so that tab's other changes still save.
+  //
+  // The row's existing device keys are LEFT ALONE rather than purged. They are a
+  // read-only legacy record now — never written, never updated, read only by a
+  // device that has no preferences of its own (see the GET above). Purging them
+  // on the first write, as this did, destroyed the only cross-device copy of a
+  // user's theme before they had a chance to re-pick it anywhere else. They can
+  // be dropped once enough time has passed that every device has migrated.
+  const row = getAccountPrefs(account.id) as Partial<Prefs>;
+  const merged = { ...row, ...accountScoped(parsed.data as Partial<Prefs>) };
   saveAccountPrefs(account.id, merged);
-  return NextResponse.json({ ok: true, prefs: merged });
+  return NextResponse.json({ ok: true, prefs: accountScoped(merged) });
 }

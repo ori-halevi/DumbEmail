@@ -16,8 +16,8 @@ import {
   LEGACY_THEME_KEY,
   PREFS_COOKIE,
   accountScoped,
-  detectClientLocale,
   deviceScoped,
+  detectClientLocale,
   dirFor,
   resolveLocale,
   sanitizePrefs,
@@ -85,7 +85,7 @@ export function PrefsProvider({
   // synchronously if the page is hidden/closed before the timer fires —
   // otherwise the save is lost and the next load's getSettings() clobbers the
   // cookie's newer value with the stale DB row.
-  const pendingSave = useRef<Prefs | null>(null);
+  const pendingSave = useRef<Partial<Prefs> | null>(null);
   // Mirror pref changes to other open tabs live (the channel skips the sender,
   // so there's no echo). The DB pull above only runs on mount, so without this
   // a second tab keeps acting on stale prefs until reload — user-visible now
@@ -151,12 +151,55 @@ export function PrefsProvider({
     saveDevicePrefs(prefs);
   }, [prefs, mounted]);
 
-  // On mount: migrate the legacy localStorage theme (pre-i18n) and pull the
-  // account's saved prefs from the DB (cross-device sync).
+  /**
+   * Pull the mailbox's own preferences.
+   *
+   * `adoptLegacy` is the one-time migration. Before preferences had a scope,
+   * the theme and the language lived in the account row; now the row is only
+   * read for them when this device has nothing of its own — a fresh install for
+   * an existing user, or a browser whose cookie lapsed. Without it they would
+   * land on the default theme in the default language with their real choices
+   * sitting unreachable in the database.
+   */
+  const pullAccountPrefs = useCallback((hasLocalDevicePrefs: boolean) => {
+    api
+      .getSettings()
+      .then((r) => {
+        // ACCOUNT half only. The server already filters, but doing it here too
+        // means a stale row written before the split cannot reach back and
+        // change this device's theme on the next load.
+        const db = accountScoped(sanitizePrefs(r.prefs));
+        const legacy = hasLocalDevicePrefs
+          ? {}
+          : deviceScoped(sanitizePrefs(r.legacyDevice ?? {}));
+        const merged = { ...legacy, ...db };
+        if (Object.keys(merged).length) setPrefs((p) => ({ ...p, ...merged }));
+      })
+      .catch(() => {
+        /* not logged in / offline — cookie + defaults are fine */
+      });
+  }, []);
+
+  // The settings pull above runs once, on mount. Signing in is a CLIENT
+  // navigation (LoginForm router.replace), so this provider is never remounted
+  // and would otherwise serve the new mailbox the previous one's defaults for
+  // the rest of the session — which, combined with a full-account-half write,
+  // is how a saved signature got overwritten by an empty one.
+  useEffect(() => {
+    const onAccountChanged = () => pullAccountPrefs(true);
+    window.addEventListener("de:account-changed", onAccountChanged);
+    return () => window.removeEventListener("de:account-changed", onAccountChanged);
+  }, [pullAccountPrefs]);
+
+  // On mount: work out whether this DEVICE already has preferences of its own,
+  // restore them if the cookie has gone, and then pull the mailbox's half.
   useEffect(() => {
     setMounted(true);
     const hasCookie =
       typeof document !== "undefined" && document.cookie.includes(`${PREFS_COOKIE}=`);
+    // Does anything on this device already say what the user wants it to look
+    // like? If so, the account row's pre-split copy must not override it.
+    let hasDevicePrefs = hasCookie;
     if (!hasCookie) {
       // The cookie is gone — expired (Safari gives script-set cookies a week) or
       // cleared. The device half is still in localStorage, so restore it rather
@@ -165,28 +208,21 @@ export function PrefsProvider({
       const device = loadDevicePrefs();
       if (Object.keys(device).length) {
         setPrefs((p) => ({ ...p, ...device }));
+        hasDevicePrefs = true;
       } else {
         try {
           const legacy = localStorage.getItem(LEGACY_THEME_KEY);
-          if (legacy && isThemeKey(legacy)) setPrefs((p) => ({ ...p, theme: legacy }));
+          if (legacy && isThemeKey(legacy)) {
+            setPrefs((p) => ({ ...p, theme: legacy }));
+            hasDevicePrefs = true;
+          }
         } catch {
           /* ignore */
         }
       }
     }
-    api
-      .getSettings()
-      .then((r) => {
-        // ACCOUNT half only. The server already filters, but doing it here too
-        // means a stale row written before the split cannot reach back and
-        // change this device's theme on the next load.
-        const db = accountScoped(sanitizePrefs(r.prefs));
-        if (Object.keys(db).length) setPrefs((p) => ({ ...p, ...db }));
-      })
-      .catch(() => {
-        /* not logged in / offline — cookie + defaults are fine */
-      });
-  }, []);
+    pullAccountPrefs(hasDevicePrefs);
+  }, [pullAccountPrefs]);
 
   // Send the pending prefs now. On page hide/unload we use a keepalive fetch so
   // the request survives the page going away (sendBeacon can't issue a PUT).
@@ -195,12 +231,9 @@ export function PrefsProvider({
       clearTimeout(saveTimer.current);
       saveTimer.current = null;
     }
-    const next = pendingSave.current;
-    if (!next) return;
+    const body = pendingSave.current;
+    if (!body || Object.keys(body).length === 0) return;
     pendingSave.current = null;
-    // Only the account half is ever sent. The device half is this browser's
-    // business and must not become a property of the mailbox again.
-    const body = accountScoped(next);
     if (onUnload && typeof fetch !== "undefined") {
       fetch("/api/settings", {
         method: "PUT",
@@ -213,9 +246,21 @@ export function PrefsProvider({
     }
   }, []);
 
+  /**
+   * Queue the ACCOUNT half of a patch for the database.
+   *
+   * A PATCH, accumulated — not the whole preference object. Sending everything
+   * meant every key went with an explicit value, so a write made before the
+   * mailbox's own settings had loaded wrote `signature: ""` and `signatures: []`
+   * straight over the real ones. Tapping a theme was enough to do it.
+   */
   const persist = useCallback(
-    (next: Prefs) => {
-      pendingSave.current = next;
+    (patch: Partial<Prefs>) => {
+      const forAccount = accountScoped(patch);
+      // A device-only change — a theme, the language — has no business touching
+      // the mailbox at all.
+      if (Object.keys(forAccount).length === 0) return;
+      pendingSave.current = { ...(pendingSave.current ?? {}), ...forAccount };
       if (saveTimer.current) clearTimeout(saveTimer.current);
       saveTimer.current = setTimeout(() => flushSave(false), 400);
     },
@@ -239,11 +284,8 @@ export function PrefsProvider({
 
   const update = useCallback(
     (patch: Partial<Prefs>) => {
-      setPrefs((p) => {
-        const next = { ...p, ...patch };
-        persist(next);
-        return next;
-      });
+      setPrefs((p) => ({ ...p, ...patch }));
+      persist(patch);
       // Receivers sanitize + merge; only the originating tab persists to the DB.
       try {
         crossTab.current?.postMessage(patch);

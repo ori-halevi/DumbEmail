@@ -140,6 +140,15 @@ export const api = {
     try {
       const { setActiveAccountEmail } = await import("./active-account");
       setActiveAccountEmail(r.account?.email ?? email);
+      // Tell the preference layer the mailbox changed. Signing in is a client
+      // navigation, so PrefsProvider is never remounted and would otherwise keep
+      // serving the previous account's settings for the rest of the session.
+      try {
+        window.dispatchEvent(new Event("de:account-changed"));
+      } catch {
+        /* no window (SSR) — nothing is listening anyway */
+      }
+
     } catch {
       /* storage unavailable — currentAccountId falls back to the sync heuristic */
     }
@@ -159,6 +168,15 @@ export const api = {
     try {
       const { setActiveAccountEmail } = await import("./active-account");
       setActiveAccountEmail(r.account.email);
+      // Tell the preference layer the mailbox changed. Signing in is a client
+      // navigation, so PrefsProvider is never remounted and would otherwise keep
+      // serving the previous account's settings for the rest of the session.
+      try {
+        window.dispatchEvent(new Event("de:account-changed"));
+      } catch {
+        /* no window (SSR) — nothing is listening anyway */
+      }
+
     } catch {
       /* storage unavailable — currentAccountId falls back to the sync heuristic */
     }
@@ -258,7 +276,10 @@ export const api = {
   accountData: () => req<MyDataDTO>("/api/account/data"),
 
   // ── User preferences (language, theme) — synced to the account in the DB ──
-  getSettings: () => req<{ prefs: Record<string, unknown> }>("/api/settings"),
+  getSettings: () =>
+    req<{ prefs: Record<string, unknown>; legacyDevice?: Record<string, unknown> }>(
+      "/api/settings",
+    ),
   putSettings: (prefs: Record<string, unknown>) =>
     req<{ ok: true; prefs: Record<string, unknown> }>("/api/settings", {
       method: "PUT",
