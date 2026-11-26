@@ -77,7 +77,16 @@ cd mobile && npm run icons           regenerate launcher icons from public/icon.
 cd mobile && npm run pack            build the APK payload (fails loudly, read why)
 cd mobile && npm run build           pack + sync + debug APK
 cd mobile && npm run release         signed APK + bundle
+cd mobile && npm run de -- <cmd>     drive the app on the phone (see below)
 ```
+
+**`npm run de` is how you test on the device without tapping.** It talks to the
+running app over CDP: `state` prints prefs/locale/theme/safe-area in one object;
+`lang he|en|system`, `theme <key>` and `pref '<json>'` put the app into a state;
+`go /path` navigates; `shot` pulls a screenshot; `log` tails the app's own
+logcat; `notify` posts a test notification; `restart` force-stops and relaunches.
+Debuggable builds only — the page installs the surface behind `data-debuggable`,
+which the server sets from `FLAG_DEBUGGABLE`.
 
 `npm test` is a real self-test with guards in it, not a formality. Run it.
 

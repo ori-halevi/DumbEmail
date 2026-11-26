@@ -124,6 +124,11 @@ public final class NodeRuntime {
                     boolean debuggable = (app.getApplicationInfo().flags
                             & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
                     if (debuggable) add(env, "DE_LOG_TAIL", "1");
+                    // The same fact, under its own name, because the
+                    // server also gates the DEBUG API on it and reading
+                    // "is the log tailed?" to mean "may I expose a
+                    // debug surface?" would be one fact doing two jobs.
+                    if (debuggable) add(env, "DE_DEBUGGABLE", "1");
                     // --- the Android environment contract -------------------
                     add(env, "TMPDIR", app.getCacheDir().getAbsolutePath());
                     // NOT setting NODE_COMPILE_CACHE. It is the documented

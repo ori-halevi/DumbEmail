@@ -13,7 +13,7 @@ import {
   type Prefs,
 } from "@/lib/prefs/prefs";
 import { THEMES } from "@/lib/themes";
-import { isNativeShell } from "@/lib/native";
+import { isNativeShell, isDebuggableBuild } from "@/lib/native";
 
 // Runs before first paint: apply the saved theme + language so non-default users
 // don't see a flash of the default before React hydrates. Handles the legacy
@@ -37,6 +37,8 @@ document.cookie='de_vw='+vw+';path=/;max-age=31536000;SameSite=Lax';
 // the in-app server's own origin, where Capacitor's bridge is NOT injected —
 // the server (which IS the app) is the only reliable source. See lib/native.ts.
 ${isNativeShell() ? "d.dataset.shell='native';" : ""}
+// A debuggable APK only. Gates the debug API — see lib/client/debug-api.ts.
+${isDebuggableBuild() ? "d.dataset.debuggable='1';" : ""}
 }catch(e){}})();`;
 
 const heebo = Heebo({

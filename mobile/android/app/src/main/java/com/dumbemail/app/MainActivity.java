@@ -10,6 +10,8 @@ import android.util.Log;
 import android.webkit.WebView;
 
 import androidx.activity.OnBackPressedCallback;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.browser.customtabs.CustomTabColorSchemeParams;
 import androidx.browser.customtabs.CustomTabsIntent;
 import androidx.core.app.ActivityCompat;
@@ -245,6 +247,48 @@ public class MainActivity extends BridgeActivity {
         intent.removeExtra(EXTRA_ROUTE); // don't re-navigate on every resume
         setPendingRoute(route);
         deliverPendingRoute();
+    }
+
+    /**
+     * Paint the system bars in the app's own theme.
+     *
+     * <p>The strips behind the status and navigation bars are the DECOR VIEW's
+     * background, and Capacitor sets it once from the Android theme — brand
+     * blue. So they stayed blue under all eight of the app's themes, with white
+     * icons that a pale theme barely shows. The page cannot reach them: the
+     * WebView is inset by the system bars (which is why nothing in this app is
+     * ever hidden behind them), so the page's background stops short.
+     *
+     * <p>The ICON colour is derived here rather than sent, because one
+     * background has exactly one readable answer and two messages could
+     * disagree. The threshold is luminance, not a light/dark theme flag: the
+     * app's "dim" and "dracula" are both dark but not equally so, and what
+     * matters is only whether white or black reads against this exact colour.
+     */
+    private void applySystemBars(String hex) {
+        final int color;
+        try {
+            color = android.graphics.Color.parseColor(hex);
+        } catch (Exception e) {
+            Log.w(TAG, "ignoring an unparseable system-bar colour");
+            return;
+        }
+        runOnUiThread(() -> {
+            try {
+                getWindow().getDecorView().setBackgroundColor(color);
+                boolean lightBackground =
+                        androidx.core.graphics.ColorUtils.calculateLuminance(color) > 0.5;
+                WindowInsetsControllerCompat bars =
+                        WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+                // "Light bars" means DARK icons — the name describes the
+                // background they are drawn for, not the icons themselves.
+                bars.setAppearanceLightStatusBars(lightBackground);
+                bars.setAppearanceLightNavigationBars(lightBackground);
+            } catch (Exception e) {
+                // A theme that cannot be applied must not take the app down.
+                Log.w(TAG, "could not apply the system-bar colour: " + e.getClass().getSimpleName());
+            }
+        });
     }
 
     /**
@@ -567,6 +611,8 @@ public class MainActivity extends BridgeActivity {
                                 cancelMailNotification(data.substring("notify:cancel:".length()));
                             } else if (data != null && data.startsWith("notify:")) {
                                 postMailNotification(data.substring("notify:".length()));
+                            } else if (data != null && data.startsWith("bars:")) {
+                                applySystemBars(data.substring("bars:".length()));
                             } else if (data != null && data.startsWith("lang:")) {
                                 // The page resolved the language (it owns the
                                 // "system" case). Everything Android draws is

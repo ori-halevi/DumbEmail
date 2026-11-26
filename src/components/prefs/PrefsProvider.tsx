@@ -11,6 +11,8 @@ import {
 } from "react";
 import { THEMES, isThemeKey, type ThemeKey } from "@/lib/themes";
 import { nativeSend } from "@/lib/client/native-channel";
+import { syncSystemBars } from "@/lib/client/native-system-bars";
+import { installDebugApi } from "@/lib/client/debug-api";
 import {
   DEFAULT_PREFS,
   DEVICE_PREFS_KEY,
@@ -30,7 +32,7 @@ import { makeT, type TFunction } from "@/lib/i18n";
 import { setFormatLocale } from "@/lib/client/format";
 import { api } from "@/lib/client/api";
 import { writePrefsCookie } from "@/lib/client/prefs-cookie";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 
 interface PrefsCtx {
   prefs: Prefs;
@@ -147,6 +149,10 @@ export function PrefsProvider({
       document.head.appendChild(meta);
     }
     meta.setAttribute("content", tc);
+    // And the Android shell's own bars, which that meta tag cannot reach: in a
+    // WebView there is no browser chrome for it to colour. Without this the
+    // status and navigation strips stay DumbEmail blue under every theme.
+    syncSystemBars(tc);
   }, [prefs.theme, pathname]);
 
   // Reflect the chat wallpaper onto <html> (drives the [data-wallpaper] presets).
@@ -305,6 +311,17 @@ export function PrefsProvider({
       }
     },
     [persist],
+  );
+
+  // The debug remote control, on a debuggable APK only. It is handed `update`
+  // itself — the same function the Settings screen calls — so it can never put
+  // the app in a state a user could not reach by tapping. See debug-api.ts.
+  const prefsRef = useRef(prefs);
+  prefsRef.current = prefs;
+  const router = useRouter();
+  useEffect(
+    () => installDebugApi(() => prefsRef.current, update, (path) => router.push(path)),
+    [update, router],
   );
 
   const setLang = useCallback((lang: LangPref) => update({ lang }), [update]);

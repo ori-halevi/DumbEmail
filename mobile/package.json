@@ -10,7 +10,8 @@
     "open": "cap open android",
     "icons": "node scripts/make-icons.mjs",
     "keystore": "node scripts/make-keystore.mjs",
-    "release": "npm run sync && cd android && gradlew.bat bundleRelease assembleRelease"
+    "release": "npm run sync && cd android && gradlew.bat bundleRelease assembleRelease",
+    "de": "node scripts/de.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^8.6.3",

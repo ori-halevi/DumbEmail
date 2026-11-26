@@ -20,3 +20,15 @@
 export function isNativeShell(): boolean {
   return process.platform === "android";
 }
+
+/**
+ * Is this a DEBUGGABLE build of the Android app?
+ *
+ * Set by NodeRuntime alongside DE_LOG_TAIL, which it already derives from
+ * `FLAG_DEBUGGABLE` — so a release APK never claims it, whatever anyone passes
+ * in. The page uses it to decide whether to install the debug API
+ * (`lib/client/debug-api.ts`); nothing user-facing depends on it.
+ */
+export function isDebuggableBuild(): boolean {
+  return isNativeShell() && process.env.DE_DEBUGGABLE === "1";
+}
