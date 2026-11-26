@@ -202,6 +202,31 @@ public final class NodeRuntime {
         }, "creds-push").start();
     }
 
+    /**
+     * Block until the in-app server answers, or give up.
+     *
+     * <p>Needed by background work that may be the thing that STARTED the
+     * process: {@link #start} returns as soon as node's thread is running, which
+     * is well before anything is listening. The page has its own version of this
+     * wait (the bootstrap polls {@code /api/health} and only then hands over);
+     * this is the same idea for callers with no page.
+     *
+     * @return true if it is up
+     */
+    public static boolean waitUntilReady(long timeoutMs) {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        for (;;) {
+            if (LocalApi.get("/api/health", 1500, 3000).code != 0) return true;
+            if (System.currentTimeMillis() >= deadline) return false;
+            try {
+                Thread.sleep(500);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+    }
+
     private static boolean post(String body) {
         HttpURLConnection c = null;
         try {

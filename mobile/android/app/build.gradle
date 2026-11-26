@@ -77,6 +77,11 @@ dependencies {
     // back to native. addJavascriptInterface would reach every frame in the
     // WebView, including the sandboxed iframe that renders untrusted email HTML.
     implementation "androidx.webkit:webkit:$androidxWebkitVersion"
+    // WorkManager — the periodic catch-up under the instant path. Android caps a
+    // dataSync foreground service at six hours a day, so something has to keep
+    // checking after that, and this is the only scheduler the platform will still
+    // run for a backgrounded app. See MailCheckWorker.
+    implementation "androidx.work:work-runtime:$androidxWorkVersion"
     implementation project(':capacitor-android')
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"

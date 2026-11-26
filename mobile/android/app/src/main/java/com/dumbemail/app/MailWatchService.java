@@ -8,14 +8,6 @@ import android.os.Build;
 import android.os.IBinder;
 import android.util.Log;
 
-import org.json.JSONArray;
-import org.json.JSONObject;
-
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
-import java.net.HttpURLConnection;
-import java.net.URL;
-import java.nio.charset.StandardCharsets;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -32,9 +24,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * allowed six hours in any 24 while the app is in the background; at the limit
  * the system calls {@link #onTimeout} and expects the service to stop, and
  * refuses to start another until the user opens the app again. So instant mail
- * is the fast path with a budget, not a permanent state — periodic work has to
- * cover the rest, and a promise of "always instant" would be a lie on modern
- * Android without a push server.
+ * is the fast path with a budget, not a permanent state. {@link MailCheckWorker}
+ * covers the rest, roughly every fifteen minutes — so the honest promise to a
+ * user is "instant most of the time, and within a quarter of an hour after that",
+ * not "always instant", which would be a lie on modern Android without a push
+ * server.
  */
 public class MailWatchService extends Service {
     private static final String TAG = "DumbEmailNode";
@@ -49,6 +43,16 @@ public class MailWatchService extends Service {
 
     private final AtomicBoolean running = new AtomicBoolean(false);
     private Thread worker;
+
+    /** Whether a watch is live right now. Static because {@link MailCheckWorker}
+     *  asks from outside the service: while the long poll is holding a connection
+     *  there is nothing for a periodic check to find, and connecting anyway would
+     *  spend a slot in the provider's small per-account limit to learn that. */
+    private static final AtomicBoolean live = new AtomicBoolean(false);
+
+    static boolean isRunning() {
+        return live.get();
+    }
 
     public static void start(Context ctx) {
         Intent i = new Intent(ctx, MailWatchService.class);
@@ -78,10 +82,12 @@ public class MailWatchService extends Service {
             // until the user opens the app.
             Log.e(TAG, "foreground service refused: " + e);
             running.set(false);
+            live.set(false);
             stopSelf();
             return START_NOT_STICKY;
         }
 
+        live.set(true);
         worker = new Thread(this::loop, "mail-watch");
         worker.start();
         Log.i(TAG, "mail watch started");
@@ -99,6 +105,7 @@ public class MailWatchService extends Service {
     @Override
     public void onDestroy() {
         running.set(false);
+        live.set(false);
         if (worker != null) worker.interrupt();
         Log.i(TAG, "mail watch stopped");
         super.onDestroy();
@@ -111,7 +118,7 @@ public class MailWatchService extends Service {
 
     private void loop() {
         while (running.get() && !Thread.currentThread().isInterrupted()) {
-            long backoff = 0;
+            long backoff;
             try {
                 backoff = pollOnce();
             } catch (Exception e) {
@@ -130,65 +137,26 @@ public class MailWatchService extends Service {
     }
 
     /** @return how long to wait before asking again; 0 to ask immediately. */
-    private long pollOnce() throws Exception {
-        HttpURLConnection c = null;
-        try {
-            URL u = new URL(NodeRuntime.ORIGIN + "/api/native/wait-for-mail?wait=" + WAIT_MS);
-            c = (HttpURLConnection) u.openConnection();
-            c.setRequestMethod("GET");
-            c.setConnectTimeout(5_000);
-            // Generously past the long poll itself: the runtime is the one
-            // holding the deadline, and cutting it short here would drop an IDLE
-            // connection a few seconds before it had anything to say.
-            c.setReadTimeout(WAIT_MS + 60_000);
-            c.setRequestProperty("x-de-native", NodeRuntime.shellToken());
+    private long pollOnce() {
+        LocalApi.Result r = LocalApi.get(
+                "/api/native/wait-for-mail?wait=" + WAIT_MS,
+                5_000,
+                // Generously past the long poll itself: the runtime is the one
+                // holding the deadline, and cutting it short here would drop an
+                // IMAP connection a few seconds before it had anything to say.
+                WAIT_MS + 60_000);
 
-            int code = c.getResponseCode();
-            if (code == 204) return 0;      // nothing arrived; ask again at once
-            if (code != 200) {
-                Log.i(TAG, "mail watch: HTTP " + code + "; backing off");
-                return BACKOFF_MS;
-            }
-            notifyAll(read(c));
-            return 0;
-        } catch (java.net.SocketTimeoutException e) {
-            // The runtime should always answer first; if it did not, treat it as
-            // an empty result rather than an error.
-            return 0;
-        } catch (java.io.IOException e) {
-            // Server not up yet, or the process is going down.
+        // 204 = there is nothing to watch: no credentials handed over yet, or
+        // signed out. It comes back instantly, so asking straight back would spin
+        // this thread flat out. An EXPIRED deadline is a 200 with no messages.
+        // 0 = the socket never answered, which at launch just means the server is
+        // still coming up.
+        if (r.code == 204 || r.code == 0) return BACKOFF_MS;
+        if (!r.isOk()) {
+            Log.i(TAG, "mail watch: HTTP " + r.code + "; backing off");
             return BACKOFF_MS;
-        } finally {
-            if (c != null) c.disconnect();
         }
-    }
-
-    private String read(HttpURLConnection c) throws Exception {
-        StringBuilder sb = new StringBuilder();
-        try (BufferedReader r = new BufferedReader(
-                new InputStreamReader(c.getInputStream(), StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = r.readLine()) != null) sb.append(line);
-        }
-        return sb.toString();
-    }
-
-    private void notifyAll(String json) {
-        try {
-            JSONObject o = new JSONObject(json);
-            JSONArray msgs = o.optJSONArray("messages");
-            if (msgs == null || msgs.length() == 0) return;
-            for (int i = 0; i < msgs.length(); i++) {
-                JSONObject m = msgs.getJSONObject(i);
-                String who = m.optString("fromName", "");
-                if (who.isEmpty()) who = m.optString("from", getString(R.string.channel_mail));
-                String subject = m.optString("subject", "");
-                // Keyed by sender, so a talkative correspondent replaces their own
-                // notification rather than stacking one per message.
-                Notifications.mail(this, who.hashCode(), who, subject, null);
-            }
-        } catch (Exception e) {
-            Log.e(TAG, "bad wait-for-mail payload: " + e);
-        }
+        MailNotifier.handle(this, r.body);
+        return 0;
     }
 }

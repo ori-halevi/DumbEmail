@@ -14,6 +14,9 @@ import { getMessagesMissingBody, setMessageBody } from "../src/lib/db/queries";
 import { toReaderHtml } from "../src/lib/mail/reader";
 import { findLinks, firstUrl, linkifyHtml } from "../src/lib/mail/linkify";
 import { formatHebrewDateTime } from "../src/lib/mail/hebrew-date";
+import { LOCATOR_PARAMS, parseLocator, threadKeyCandidates } from "../src/lib/native/mail-locator";
+import { threadKeyFor } from "../src/lib/imap/threading";
+import { readFileSync } from "node:fs";
 
 let failures = 0;
 const ok = (name: string) => console.log(`  ✓ ${name}`);
@@ -441,6 +444,76 @@ console.log("Hebrew mail dates (no Intl, small-icu safe):");
   }
 }
 
+// ── Notification locators: the Java shell and the page must agree ─────────────
+// A notification carries the mail's identity as a query string, built in
+// MailNotifier.java and read by mail-locator.ts. Java cannot import the TypeScript
+// names, so this is the thing that keeps them in step: drift here would not crash,
+// it would quietly land every tapped notification on the chat list.
+function checkLocators() {
+  console.log("");
+  console.log("notification locator (page ↔ Android shell):");
+
+  const java = readFileSync(
+    "mobile/android/app/src/main/java/com/dumbemail/app/MailNotifier.java",
+    "utf8",
+  );
+  for (const [field, param] of Object.entries(LOCATOR_PARAMS)) {
+    check(`${field} -> "${param}" is the name MailNotifier.java writes`, () => {
+      if (!new RegExp(`"${param}"`).test(java)) {
+        throw new Error(`MailNotifier.java has no "${param}" — one side was renamed`);
+      }
+    });
+  }
+
+  check("a locator round-trips out of the query string", () => {
+    const loc = parseLocator(
+      `?${LOCATOR_PARAMS.from}=bob%40x.com&${LOCATOR_PARAMS.reference}=%3Croot%40x%3E` +
+        `&${LOCATOR_PARAMS.subject}=Re%3A+hello`,
+    );
+    if (loc?.from !== "bob@x.com") throw new Error(`from=${loc?.from}`);
+    if (loc?.reference !== "<root@x>") throw new Error(`reference=${loc?.reference}`);
+    if (loc?.subject !== "Re: hello") throw new Error(`subject=${loc?.subject}`);
+  });
+
+  check("the locator names the mailbox the mail arrived in", () => {
+    // Without this the page resolves a notification against whichever mailbox it
+    // happens to be showing, which in a multi-account install is a coin flip.
+    const loc = parseLocator(`?${LOCATOR_PARAMS.mailbox}=me%40x.com&${LOCATOR_PARAMS.from}=b%40x.com`);
+    if (loc?.mailbox !== "me@x.com") throw new Error(`mailbox=${loc?.mailbox}`);
+  });
+
+  check("a locator with no identity reads as absent", () => {
+    if (parseLocator(`?${LOCATOR_PARAMS.nonce}=123`) !== null) {
+      throw new Error("an empty locator must not produce a lookup that always misses");
+    }
+  });
+
+  // The candidates exist to find a thread that threadKeyFor already stored, so
+  // whatever IT would key this mail as has to be one of them. Checked over the
+  // header shapes real mail actually arrives with, including the no-message-id
+  // fallback.
+  const envelopes = [
+    { messageId: "<a@x>", inReplyTo: null, references: [], subject: "hello" },
+    { messageId: "<b@x>", inReplyTo: "<a@x>", references: [], subject: "Re: hello" },
+    { messageId: "<c@x>", inReplyTo: "<b@x>", references: ["<a@x>", "<b@x>"], subject: "Re: hello" },
+    { messageId: null, inReplyTo: null, references: [], subject: "no ids at all" },
+  ];
+  for (const e of envelopes) {
+    check(`threadKeyFor's key is offered for ${JSON.stringify(e.subject)}`, () => {
+      const counterpartyEmail = "bob@x.com";
+      const want = threadKeyFor({ ...e, counterpartyEmail });
+      const got = threadKeyCandidates({
+        messageId: e.messageId ?? undefined,
+        inReplyTo: e.inReplyTo ?? undefined,
+        reference: e.references[0],
+        from: counterpartyEmail,
+        subject: e.subject,
+      });
+      if (!got.includes(want)) throw new Error(`want ${want}, candidates ${got.join(" | ")}`);
+    });
+  }
+}
+
 async function checkAsync(name: string, fn: () => Promise<void>) {
   try {
     await fn();
@@ -451,6 +524,9 @@ async function checkAsync(name: string, fn: () => Promise<void>) {
 }
 
 async function main() {
+  checkLocators();
+
+  console.log("");
   console.log("stable-id server↔client agreement:");
   const vectors: (string | number | null | undefined)[][] = [
     [A, "contact", "bob@x.com"],

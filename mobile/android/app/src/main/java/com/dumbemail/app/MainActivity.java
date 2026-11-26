@@ -79,7 +79,8 @@ public class MainActivity extends BridgeActivity {
         Notifications.createChannels(this);
         requestNotificationPermission();
         startMailWatchIfSignedIn();
-        // A notification may have launched us.
+        // A notification may have launched us. Nothing is on screen yet, so this
+        // only parks the route — the page collects it when it mounts.
         handleRouteIntent(getIntent());
     }
 
@@ -130,24 +131,70 @@ public class MainActivity extends BridgeActivity {
         } catch (Exception e) {
             Log.e(TAG, "could not start the mail watch: " + e);
         }
+        // The service is the fast path and Android caps it at six hours a day;
+        // this is what covers the rest. Scheduled here rather than at install so
+        // a signed-out app never wakes up to check a mailbox it does not have.
+        MailCheckWorker.schedule(this);
     }
 
-    /** Hand a tapped notification's destination to the web app, which owns routing. */
+    /**
+     * A tapped notification's destination, waiting for a page that can take it.
+     *
+     * <p>PULL, not push. The common case is the app not running at all: Android
+     * delivers the intent during {@code onCreate}, long before the in-app server
+     * is listening or the real page exists, so there is nothing to call into. And
+     * there is no moment at which native could reliably learn the page is ready.
+     * So the route is parked here and the page asks for it on load
+     * ({@code route:pending}); when the app IS already running we also hand it
+     * over at once, which is the same value taken from the same place.
+     */
+    private static String pendingRoute = null;
+
+    private static synchronized void setPendingRoute(String route) {
+        pendingRoute = route;
+    }
+
+    /** Read AND clear, atomically — both deliverers call it, and the route must
+     *  be used exactly once or a notification would navigate twice. */
+    private static synchronized String consumePendingRoute() {
+        String r = pendingRoute;
+        pendingRoute = null;
+        return r;
+    }
+
+    /** Park a tapped notification's destination, and hand it over if we can. */
     private void handleRouteIntent(Intent intent) {
         if (intent == null) return;
         final String route = intent.getStringExtra(EXTRA_ROUTE);
         if (route == null || route.isEmpty()) return;
         intent.removeExtra(EXTRA_ROUTE); // don't re-navigate on every resume
-        final WebView webView = getBridge().getWebView();
+        setPendingRoute(route);
+        deliverPendingRoute();
+    }
+
+    /** Hand the page its pending route — only if the page is really there. */
+    private void deliverPendingRoute() {
+        final WebView webView = getBridge() == null ? null : getBridge().getWebView();
         if (webView == null) return;
-        Log.i(TAG, "notification tapped; routing to " + route);
-        // The page may not have a router yet (still booting); falling back to a
-        // plain assign means a tapped notification always lands somewhere right.
-        final String js = "(function(r){try{"
-                + "if(window.__deNavigate){window.__deNavigate(r);}"
-                + "else{location.assign(r);}"
-                + "}catch(e){location.assign(r);}})(" + JSONObject.quote(route) + ")";
-        webView.post(() -> webView.evaluateJavascript(js, null));
+        webView.post(() -> {
+            String url = webView.getUrl();
+            // Still on the bootstrap page: the server has not come up, so this is
+            // not our app yet and `location.assign` would land on a URL the
+            // bootstrap's own origin cannot serve. Leave it parked; the real page
+            // asks as soon as it mounts.
+            if (url == null || !url.startsWith(NodeRuntime.ORIGIN)) return;
+            String r = consumePendingRoute();
+            if (r == null) return;
+            Log.i(TAG, "notification tapped; routing to " + r);
+            // The page may be loaded but not yet hydrated, so no __deNavigate.
+            // Assigning the route directly still lands somewhere right: it carries
+            // the locator, and the page reads it back out of its own URL.
+            final String js = "(function(r){try{"
+                    + "if(window.__deNavigate){window.__deNavigate(r);}"
+                    + "else{location.assign(r);}"
+                    + "}catch(e){location.assign(r);}})(" + JSONObject.quote(r) + ")";
+            webView.evaluateJavascript(js, null);
+        });
     }
 
     @Override
@@ -274,6 +321,17 @@ public class MainActivity extends BridgeActivity {
                                 // permanent notice for a signed-out app is worse
                                 // than no service.
                                 MailWatchService.stop(MainActivity.this);
+                                MailCheckWorker.cancel(MainActivity.this);
+                                // The next account's UIDs are a different
+                                // mailbox's numbering; keeping this one's
+                                // watermark would silence its first mail.
+                                WatchState.clear(MainActivity.this);
+                            } else if ("route:pending".equals(data)) {
+                                // The page just loaded and is asking whether a
+                                // notification brought it here. Empty is the
+                                // normal answer; see pendingRoute.
+                                String r = consumePendingRoute();
+                                reply.postMessage("route:" + (r == null ? "" : r));
                             } else if (data != null && data.startsWith("notify:")) {
                                 postMailNotification(data.substring("notify:".length()));
                             } else if ("textZoomOff".equals(data)) {

@@ -1,8 +1,7 @@
 import { NextResponse } from "next/server";
-import { getRuntimeCreds, shellTokenValid } from "@/lib/native/runtime-creds";
-import { getAccountByEmail } from "@/lib/db/queries";
-import { accountForRequest } from "@/lib/imap/relay-creds";
-import { connectForAccount } from "@/lib/imap/client";
+import type { ImapFlow } from "imapflow";
+import { closeMailbox, openNativeMailbox } from "@/lib/native/mail-session";
+import { summarizeMail } from "@/lib/native/new-mail";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -20,6 +19,16 @@ export const dynamic = "force-dynamic";
 // It is NOT a subscription: one answer per request, and the caller asks again.
 // That keeps all the state on one side — if the connection dies, the next
 // request simply builds a new one.
+//
+// An expired deadline answers 200 with no messages rather than 204, and carries
+// the mailbox's ceiling with it. That is what keeps the shell's watermark
+// current THROUGHOUT a long watch, so when this path's budget runs out and
+// [../check-mail] takes over, the two agree on where to carry on from. 204 now
+// means only one thing: there is nothing to watch at all.
+//
+// This is the FAST path, and it has a budget: Android grants a dataSync
+// foreground service six hours per day in the background, after which nothing
+// holds this poll open. [../check-mail] is the catch-up that covers the rest.
 
 /** Below this, the connection setup costs more than the wait is worth. */
 const MIN_WAIT_MS = 5_000;
@@ -29,54 +38,18 @@ const MIN_WAIT_MS = 5_000;
 const MAX_WAIT_MS = 9 * 60_000;
 const DEFAULT_WAIT_MS = 4 * 60_000;
 
-type NewMail = {
-  uid?: number;
-  from?: string;
-  fromName?: string;
-  subject?: string;
-  date?: string;
-};
-
 export async function GET(req: Request) {
-  if (!shellTokenValid(req)) {
-    return NextResponse.json({ error: "not found" }, { status: 404 });
-  }
-
-  const url = new URL(req.url);
-  const creds = getRuntimeCreds();
-  const requested = url.searchParams.get("email")?.toLowerCase();
-  const email = requested ?? Object.keys(creds)[0];
-  // 204 rather than an error: "nothing to watch" is a normal state (signed out,
-  // or credentials not handed over yet) and the caller should back off, not
-  // treat it as a fault.
-  if (!email || !creds[email]) return new Response(null, { status: 204 });
-
-  const row = getAccountByEmail(email);
-  if (!row) return new Response(null, { status: 204 });
+  const opened = await openNativeMailbox(req);
+  if (!opened.ok) return opened.res;
+  const { email, client } = opened;
 
   const waitMs = Math.min(
     MAX_WAIT_MS,
-    Math.max(MIN_WAIT_MS, Number(url.searchParams.get("wait")) || DEFAULT_WAIT_MS),
+    Math.max(
+      MIN_WAIT_MS,
+      Number(new URL(req.url).searchParams.get("wait")) || DEFAULT_WAIT_MS,
+    ),
   );
-
-  let account;
-  try {
-    account = accountForRequest(row, creds);
-  } catch {
-    return new Response(null, { status: 204 });
-  }
-
-  let client;
-  try {
-    client = await connectForAccount(account);
-  } catch (e) {
-    // Auth failures and network trouble look the same to the caller on purpose:
-    // it should back off either way, and the message would end up in a log.
-    return NextResponse.json(
-      { error: "connect failed", detail: (e as Error).message },
-      { status: 503 },
-    );
-  }
 
   try {
     // mailboxOpen, NOT getMailboxLock: imapflow only enters IDLE when no lock is
@@ -87,30 +60,32 @@ export async function GET(req: Request) {
 
     const arrived = await waitForExists(client, startCount, waitMs, req.signal);
     if (arrived == null) {
-      // Nothing happened before the deadline. An empty answer, not an error —
-      // the shell asks again.
-      return new Response(null, { status: 204 });
+      // Nothing happened before the deadline. Not an error, and not empty
+      // either: the ceiling goes back so the shell's watermark stays current
+      // while this path is the one watching. Nothing arrived, so uidNext is
+      // still what mailboxOpen reported.
+      return NextResponse.json({
+        email,
+        count: 0,
+        highestUid: (mailbox.uidNext ?? 1) - 1,
+        messages: [],
+      });
     }
 
-    const messages = await summarize(client, startCount + 1);
-    return NextResponse.json({ email, count: arrived - startCount, messages });
+    const messages = await summarizeMail(client, `${startCount + 1}:*`);
+    return NextResponse.json({
+      email,
+      count: arrived - startCount,
+      highestUid: Math.max(...messages.map((m) => m.uid ?? 0), 0),
+      messages,
+    });
   } catch (e) {
     return NextResponse.json(
       { error: "idle failed", detail: (e as Error).message },
       { status: 503 },
     );
   } finally {
-    // Always hang up: a leaked connection would sit in the provider's
-    // per-account limit until it timed out, and Gmail's limit is small.
-    try {
-      await client.logout();
-    } catch {
-      try {
-        client.close();
-      } catch {
-        /* already gone */
-      }
-    }
+    await closeMailbox(client);
   }
 }
 
@@ -123,7 +98,7 @@ export async function GET(req: Request) {
  * knows less about it.
  */
 function waitForExists(
-  client: Awaited<ReturnType<typeof connectForAccount>>,
+  client: ImapFlow,
   startCount: number,
   waitMs: number,
   signal: AbortSignal | undefined,
@@ -166,30 +141,4 @@ function waitForExists(
       signal.addEventListener("abort", onAbort);
     }
   });
-}
-
-/** Envelopes only — enough for a notification, and nothing that would put a
- *  message body somewhere it does not belong. */
-async function summarize(
-  client: Awaited<ReturnType<typeof connectForAccount>>,
-  fromSeq: number,
-): Promise<NewMail[]> {
-  const out: NewMail[] = [];
-  try {
-    for await (const msg of client.fetch(`${fromSeq}:*`, { envelope: true, uid: true })) {
-      const from = msg.envelope?.from?.[0];
-      out.push({
-        uid: msg.uid,
-        from: from?.address,
-        fromName: from?.name,
-        subject: msg.envelope?.subject,
-        date: msg.envelope?.date?.toISOString(),
-      });
-      // A burst of mail should still be one or two notifications, not fifty.
-      if (out.length >= 10) break;
-    }
-  } catch {
-    /* the connection may have dropped mid-fetch; the count alone is still useful */
-  }
-  return out;
 }
