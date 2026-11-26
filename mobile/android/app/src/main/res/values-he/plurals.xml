@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Hebrew distinguishes one / two / many, and Android's plural rules
+         carry all three — so "two" is its own form here rather than being
+         folded into "other" as it would be in English. -->
+    <plurals name="more_mail">
+        <item quantity="one">עוד הודעה חדשה אחת</item>
+        <item quantity="two">עוד שתי הודעות חדשות</item>
+        <item quantity="other">עוד %d הודעות חדשות</item>
+    </plurals>
+</resources>

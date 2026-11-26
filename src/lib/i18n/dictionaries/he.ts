@@ -492,6 +492,7 @@ export const he: Messages = {
   "settings.section.appearance": "מראה",
   "settings.appearance.deviceNote": "נשמר במכשיר הזה — זהה לכל התיבות שתתחבר/י אליהן כאן, ולא עובר למכשירים האחרים שלך.",
   "settings.section.sync": "סנכרון והתראות",
+  "settings.sync.deliveryHint": "דואר חדש מגיע לטלפון ברגע שהוא נשלח, כל עוד האפליקציה עוקבת. אנדרואיד מגביל כמה זמן אפליקציה רשאית להחזיק מעקב כזה, ואחרי כמה שעות היא בודקת בערך כל רבע שעה במקום.",
   "settings.sync.auto": "סנכרון אוטומטי ברקע",
   "settings.sync.autoHint": "משיכת דואר חדש אוטומטית כשהאפליקציה פתוחה",
   "settings.sync.interval": "תדירות בדיקה",

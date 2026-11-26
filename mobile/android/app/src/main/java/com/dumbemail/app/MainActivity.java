@@ -378,6 +378,9 @@ public class MainActivity extends BridgeActivity {
 
     private void installBackChannel() {
         final WebView webView = getBridge().getWebView();
+        // The WebView paints its own background before any page does. Capacitor
+        // leaves it white, which is the last white frame in the launch sequence.
+        if (webView != null) webView.setBackgroundColor(getColor(R.color.brand));
 
         // JS -> native. Origin-scoped on purpose: addJavascriptInterface would
         // expose this object to EVERY frame in the WebView, including the sandboxed

@@ -1,5 +1,6 @@
 "use client";
 
+import { consumeOpenedByNotification } from "@/lib/client/native-notification-route";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
@@ -987,10 +988,11 @@ export function ChatScreen({
   //
   // NOTE: this is FOREGROUND delivery only — it runs while the app is open and
   // visible (each tick warms the pooled IMAP connection, so polls stay cheap).
-  // Delivering messages while the app is CLOSED is a different mechanism entirely:
-  // it needs a server-side IMAP watcher (IDLE/poll holding the user's creds) + Web
-  // Push + Notification permission — which collides with the zero-state model
-  // (server stores nothing). That's a separate project; revisit this poll then.
+  //
+  // Delivery while the app is CLOSED now exists, and it is a different mechanism
+  // entirely: the Android build holds IMAP IDLE inside the app itself (see
+  // api/native/wait-for-mail and MailWatchService) with no server and no push.
+  // This poll is still what keeps an OPEN chat current.
   useEffect(() => {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout>;
@@ -1012,6 +1014,12 @@ export function ChatScreen({
       if (cancelled) return;
       timer = setTimeout(() => void tick(), Math.min(BASE * 2 ** fails, MAX));
     };
+    // Opened from a notification? Then the whole point is a message that just
+    // arrived, and waiting out a twelve-second first tick shows the user a
+    // conversation without it — which reads as the notification having lied.
+    if (consumeOpenedByNotification()) {
+      void refresh(false);
+    }
     timer = setTimeout(() => void tick(), BASE);
     // Returning to the tab shouldn't wait up to a full interval to catch up — poll
     // at once (through the same guarded refresh, so a mid-flight tick is a no-op),

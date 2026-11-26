@@ -5,9 +5,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>DumbEmail</title>
 <style>
-  :root { --bg:#0f1115; --fg:#e6e8ee; --dim:#8b93a7; --accent:#3ddc97; --bad:#ff6b6b; --line:#262b36; }
-  @media (prefers-color-scheme: light) {
-    :root { --bg:#f6f7f9; --fg:#14161a; --dim:#5b6475; --line:#e3e6ec; }
+  /* The brand blue, in every colour scheme.
+     This page sits between the splash (brand blue) and the app (whatever theme
+     the user chose), and it used to follow prefers-color-scheme — so a dark
+     phone running the default light theme went blue, then dark grey, then
+     white. Three transitions, two of them colours the app never uses. The mark's
+     blue is the one value that is honest in all eight themes, so the whole
+     pre-app sequence is now a single colour. */
+  :root {
+    --bg:#4a69c6; --fg:#ffffff; --dim:rgba(255,255,255,.82);
+    --accent:#ffffff; --bad:#ffe08a; --line:rgba(255,255,255,.28);
   }
   * { box-sizing: border-box; }
   html, body { height: 100%; }
@@ -32,6 +39,11 @@
   body.failed .err { display: block; }
   body.failed .loading { display: none; }
   .err h1 { color: var(--bad); }
+  #retry {
+    margin-top: 16px; padding: 10px 22px; border-radius: 999px;
+    border: 1px solid var(--line); background: rgba(255,255,255,.14);
+    color: var(--fg); font: inherit; font-weight: 600; cursor: pointer;
+  }
   code {
     display: block; margin-top: 14px; padding: 10px 12px; border: 1px solid var(--line);
     border-radius: 10px; font: 12px/1.5 ui-monospace, Menlo, monospace;
@@ -40,14 +52,18 @@
 </style>
 </head>
 <body>
-  <div class="spinner" role="status" aria-label="טוען"></div>
-  <div class="loading">
+  <div class="spinner" aria-hidden="true"></div>
+  <!-- aria-live on the WRAPPER, not on the spinner: the text is what changes,
+       and a screen reader otherwise announced "טוען" once and then nothing for
+       up to a minute, including the switch to the failure state. -->
+  <div class="loading" role="status" aria-live="polite">
     <h1>מתחיל</h1>
     <p id="status">מריץ את השרת שלך על המכשיר</p>
   </div>
-  <div class="err">
+  <div class="err" role="alert">
     <h1>השרת המקומי לא עלה</h1>
-    <p>הריצה הפנימית של Node לא ענתה. זה באג, לא בעיית רשת — שום דבר כאן לא תלוי באינטרנט.</p>
+    <p>הרכיב הפנימי שמריץ את האפליקציה לא ענה. זה באג, לא בעיית רשת — שום דבר כאן לא תלוי באינטרנט.</p>
+    <button id="retry" type="button">נסה שוב</button>
     <code id="detail"></code>
   </div>
 
@@ -59,6 +75,7 @@
 const ORIGIN = 'http://127.0.0.1:48291';
 const DEADLINE_MS = 60000;   // first launch extracts ~1800 files; be generous
 const EVERY_MS = 250;
+const SLOW_RETRY_MS = 2000;   // after the deadline: keep looking, without spinning
 
 const started = Date.now();
 const statusEl = document.getElementById('status');

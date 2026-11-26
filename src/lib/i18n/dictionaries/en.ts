@@ -491,6 +491,7 @@ export const en = {
   "settings.section.appearance": "Appearance",
   "settings.appearance.deviceNote": "Kept on this device — the same for every mailbox you sign in to here, and not carried to your other devices.",
   "settings.section.sync": "Sync & notifications",
+  "settings.sync.deliveryHint": "New mail reaches this phone the moment it arrives while the app is watching. Android limits how long an app may keep that up, so after a few hours it checks about every fifteen minutes instead.",
   "settings.sync.auto": "Background auto-sync",
   "settings.sync.autoHint": "Fetch new mail automatically while the app is open",
   "settings.sync.interval": "Check frequency",

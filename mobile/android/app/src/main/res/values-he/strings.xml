@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Hebrew for everything Android itself renders: the two notification channel
+  names the user sees in the system settings, the permanent foreground notice,
+  and the fallback for mail with no subject.
+
+  These follow the SYSTEM locale, not the app's own language switch. That is a
+  known gap rather than a choice — a user who set the app to Hebrew on an
+  English phone still gets English notifications — and closing it means pushing
+  the resolved locale across the native channel and applying it per-app. Worth
+  doing; not worth pretending is done.
+-->
+<resources>
+    <string name="channel_mail">דואר חדש</string>
+    <string name="channel_mail_desc">הגיעה הודעה לאחת מתיבות הדואר שלך.</string>
+    <string name="channel_watching">מעקב אחרי דואר</string>
+    <string name="channel_watching_desc">ההודעה הקבועה שאנדרואיד דורש כל עוד האפליקציה מחזיקה חיבור פתוח. אפשר להשתיק אותה בבטחה.</string>
+    <string name="watching_title">עוקב אחרי דואר חדש</string>
+    <string name="mail_no_subject">(ללא נושא)</string>
+</resources>

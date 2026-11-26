@@ -7,6 +7,7 @@ import { nativeRequest } from "@/lib/client/native-channel";
 import { parseLocator } from "@/lib/native/mail-locator";
 import {
   destinationFromShell,
+  markOpenedByNotification,
   resolveMailDestination,
   type MailDestination,
 } from "@/lib/client/native-notification-route";
@@ -50,6 +51,10 @@ export function NativeNotificationRouter() {
     // locator: it must not stay in history, or Back would return to it and
     // resolve the same notification all over again.
     const land = (dest: MailDestination, replaceCurrent: boolean) => {
+      // Tell the screen we are about to open that it was reached from a
+      // notification, so it refreshes at once instead of waiting out its first
+      // poll with the message conspicuously missing.
+      markOpenedByNotification();
       // A changed mailbox needs a hard navigation — prefs, theme and every cached
       // screen belong to the account we just left.
       if (dest.reload) window.location.assign(dest.route);
@@ -61,7 +66,12 @@ export function NativeNotificationRouter() {
     };
 
     window.__deNavigate = (route: string) => {
-      void destinationFromShell(route).then((dest) => land(dest, false));
+      // A rejection here used to mean the tap did nothing at all: the app came
+      // to the front on whatever screen it was last on, with no navigation and
+      // no explanation. The documented promise is to always land somewhere.
+      void destinationFromShell(route)
+        .catch(() => ({ route: "/chats", reload: false }) as MailDestination)
+        .then((dest) => land(dest, false));
     };
 
     if (!asked.current) {
@@ -70,11 +80,17 @@ export function NativeNotificationRouter() {
       if (fromUrl) {
         // The shell's own fallback: it found no __deNavigate (the page was still
         // loading) and navigated to the locator URL directly.
-        void resolveMailDestination(fromUrl).then((dest) => land(dest, true));
+        void resolveMailDestination(fromUrl)
+          .catch(() => ({ route: "/chats", reload: false }) as MailDestination)
+          .then((dest) => land(dest, true));
       } else {
         void (async () => {
           const pending = await nativeRequest("route:pending", "route:");
-          if (pending) land(await destinationFromShell(pending), false);
+          if (!pending) return;
+          const dest = await destinationFromShell(pending).catch(
+            () => ({ route: "/chats", reload: false }) as MailDestination,
+          );
+          land(dest, false);
         })();
       }
     }

@@ -17,6 +17,37 @@ import { api } from "./api";
 /** Where the chat list lives — the honest answer when we know nothing more. */
 const CHATS = "/chats";
 
+/**
+ * Marker left for the screen a notification is about to open.
+ *
+ * The chat screen polls for new mail on a timer whose FIRST tick is twelve
+ * seconds away. Arriving from a notification meant landing in the right
+ * conversation with the message you were just told about not there yet, no
+ * spinner and no explanation — which reads as the notification having lied.
+ * sessionStorage rather than a prop because the landing may be a hard
+ * navigation (an account switch), so nothing survives in memory.
+ */
+const OPENED_BY_NOTIFICATION = "de:opened-by-notification";
+
+export function markOpenedByNotification(): void {
+  try {
+    sessionStorage.setItem(OPENED_BY_NOTIFICATION, "1");
+  } catch {
+    /* storage unavailable — the screen just waits for its first tick */
+  }
+}
+
+/** Read AND clear: the next screen to mount is the one that was opened. */
+export function consumeOpenedByNotification(): boolean {
+  try {
+    const hit = sessionStorage.getItem(OPENED_BY_NOTIFICATION) === "1";
+    if (hit) sessionStorage.removeItem(OPENED_BY_NOTIFICATION);
+    return hit;
+  } catch {
+    return false;
+  }
+}
+
 export interface MailDestination {
   route: string;
   /** True when the active mailbox had to change to reach it, so the caller must
@@ -35,7 +66,18 @@ export interface MailDestination {
  * opening one level up.
  */
 export async function resolveMailDestination(loc: MailLocator): Promise<MailDestination> {
+  const wanted = normalizeEmail(loc.mailbox);
   const reload = await switchMailboxIfNeeded(loc.mailbox);
+
+  // If the mail belongs to a mailbox we could not switch to — offline, a cold
+  // server — resolving anyway is worse than giving up. The thread lookup is
+  // account-scoped so it misses, but the SENDER fallback is not: when the same
+  // person also writes to the mailbox that happens to be active, the user lands
+  // in a real conversation with the right name on it, in the wrong account,
+  // where the message they tapped does not exist and never will. The chat list
+  // is at least honestly unhelpful.
+  if (wanted && wanted !== getActiveAccountEmail()) return { route: CHATS, reload };
+
   return { route: (await routeInActiveMailbox(loc)) ?? CHATS, reload };
 }
 

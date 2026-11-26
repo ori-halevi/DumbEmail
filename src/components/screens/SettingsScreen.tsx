@@ -336,6 +336,27 @@ export function SettingsScreen({
 
         {/* Sync & notifications */}
         <Section icon={<RefreshCw className="h-4 w-4" />} title={t("settings.section.sync")}>
+          {/* The section is titled "Sync & notifications" and said nothing
+              whatever about notifications — so the fifteen-minute path, which is
+              a platform limit and not a fault, read as the app being broken.
+              Stating it is also the only honest alternative to implying
+              "always instant", which Android does not let anyone promise. */}
+          <div
+            className="px-4 py-2.5 text-[0.75rem] leading-relaxed"
+            style={{ color: "var(--muted)", borderBottom: "1px solid var(--border)" }}
+          >
+            {t("settings.sync.deliveryHint")}
+          </div>
+          {/* Same device-scope note as Appearance: the cadence below, and
+              Enter-to-send, belong to this phone and do not travel with the
+              mailbox. A user who read the note on one screen would otherwise
+              reasonably infer that everything ELSE follows the account. */}
+          <div
+            className="px-4 py-2.5 text-[0.75rem] leading-relaxed"
+            style={{ color: "var(--muted)", borderBottom: "1px solid var(--border)" }}
+          >
+            {t("settings.appearance.deviceNote")}
+          </div>
           <ToggleRow
             label={t("settings.sync.auto")}
             hint={t("settings.sync.autoHint")}

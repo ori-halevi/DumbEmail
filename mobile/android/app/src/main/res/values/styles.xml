@@ -12,6 +12,11 @@
         <item name="windowActionBar">false</item>
         <item name="windowNoTitle">true</item>
         <item name="android:background">@null</item>
+        <!-- The frame between the splash going away and the WebView's first
+             paint. Left at the platform default it was white on a light phone
+             and near-black on a dark one — in both cases a colour the app never
+             uses, flashing between two that it does. -->
+        <item name="android:windowBackground">@color/brand</item>
     </style>
 
     <!--
