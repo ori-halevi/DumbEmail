@@ -9,6 +9,8 @@ import android.os.Build;
 import android.os.IBinder;
 import android.util.Log;
 
+import androidx.core.app.NotificationManagerCompat;
+
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
@@ -83,6 +85,29 @@ public class MailWatchService extends Service {
 
     public static void stop(Context ctx) {
         ctx.stopService(new Intent(ctx, MailWatchService.class));
+    }
+
+    /**
+     * Redraw the ongoing notice — after the user changes the app's language.
+     *
+     * <p>It was built once, when the service started, and then nothing touches
+     * it: it is {@code setOngoing(true)} and simply sits in the shade. So a
+     * language switch leaves the one permanently-visible piece of app text in
+     * the old language until the service is next restarted, which may be days.
+     *
+     * <p>Does nothing when the service is not running. Posting the notice
+     * without the service behind it would leave an undismissable notification
+     * for something that is not happening.
+     */
+    static void refreshNotice(Context ctx) {
+        if (!isRunning()) return;
+        try {
+            NotificationManagerCompat.from(ctx).notify(FG_ID, Notifications.watching(ctx));
+        } catch (SecurityException e) {
+            // POST_NOTIFICATIONS not granted. The service's own notice is exempt
+            // while it runs, so this is only the redraw failing, not the watch.
+            Log.i(TAG, "could not redraw the watching notice: permission not granted");
+        }
     }
 
     @Override

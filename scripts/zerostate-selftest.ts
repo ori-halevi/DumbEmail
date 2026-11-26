@@ -27,7 +27,7 @@ import {
   mergeOps,
   type StateOp,
 } from "../src/lib/state-sync/model";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import {
   DEFAULT_PREFS,
   DEVICE_PREF_KEYS,
@@ -793,6 +793,52 @@ function checkWatermark() {
   });
 }
 
+// ── Hebrew notifications: the folder MUST be values-iw ──────────────────
+// Android packs a Hebrew locale as the LEGACY code "iw" when it matches
+// resources, so a `values-he` folder is never consulted — the strings sit in the
+// APK, `aapt2 dump resources` shows them, and not one of them ever reaches the
+// screen. That is not a hypothetical: it is how this app shipped until
+// 2026-11-26, and the only reason it was caught is that someone compared a
+// notification against AppCompat's own Hebrew, which is stored under `iw`.
+//
+// It fails silently in BOTH directions (rename the folder back and nothing
+// errors, it just quietly speaks English), which is exactly what a guard is for.
+function checkHebrewResources() {
+  console.log("");
+  console.log("Android Hebrew resources:");
+
+  const res = "mobile/android/app/src/main/res";
+  check("Hebrew lives in values-iw, not values-he", () => {
+    if (existsSync(`${res}/values-he`)) {
+      throw new Error(
+        "values-he exists: Android matches Hebrew as the legacy code 'iw', " +
+          "so nothing in values-he is ever used. Rename it to values-iw.",
+      );
+    }
+    if (!existsSync(`${res}/values-iw`)) throw new Error("values-iw is missing entirely");
+  });
+
+  // Both dictionaries stay in sync is a project rule for he/en in the page; the
+  // same rule applies here, where a missing key is an English word in an
+  // otherwise Hebrew notification.
+  const names = (file: string): string[] =>
+    [...readFileSync(file, "utf8").matchAll(/<(?:string|plurals) name="([^"]+)"/g)].map(
+      (m) => m[1],
+    );
+  for (const file of ["strings.xml", "plurals.xml"]) {
+    check(`${file}: every default key has a Hebrew one`, () => {
+      const missing = names(`${res}/values/${file}`).filter(
+        (n) => !names(`${res}/values-iw/${file}`).includes(n),
+      );
+      // app_name and the Capacitor-managed identifiers are deliberately untranslated.
+      const real = missing.filter(
+        (n) => !["app_name", "title_activity_main", "package_name", "custom_url_scheme"].includes(n),
+      );
+      if (real.length) throw new Error(`no Hebrew for: ${real.join(", ")}`);
+    });
+  }
+}
+
 // ── Notification locators: the Java shell and the page must agree ─────────────
 // A notification carries the mail's identity as a query string, built in
 // MailNotifier.java and read by mail-locator.ts. Java cannot import the TypeScript
@@ -995,6 +1041,7 @@ async function main() {
   checkWatermark();
   checkPrefScopes();
   checkLocators();
+  checkHebrewResources();
 
   console.log("");
   console.log("stable-id server↔client agreement:");

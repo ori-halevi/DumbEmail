@@ -96,6 +96,8 @@ final class MailNotifier {
     /** One extra notification for what the cap left out. Routed to the chat list,
      *  since it is about several conversations rather than one. */
     private static void postMore(Context ctx, String mailbox, int more, String accountLabel) {
+        // The user's chosen language, not the phone's — see AppLocale.
+        ctx = AppLocale.wrap(ctx);
         Notifications.mail(
                 ctx,
                 ("more/" + mailbox).hashCode(),
@@ -117,6 +119,7 @@ final class MailNotifier {
     }
 
     private static void post(Context ctx, JSONObject m, String mailbox, String accountLabel) {
+        ctx = AppLocale.wrap(ctx);
         String from = str(m, "from");
         String fromName = str(m, "fromName");
         String subject = str(m, "subject");

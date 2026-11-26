@@ -10,6 +10,7 @@ import {
   useState,
 } from "react";
 import { THEMES, isThemeKey, type ThemeKey } from "@/lib/themes";
+import { nativeSend } from "@/lib/client/native-channel";
 import {
   DEFAULT_PREFS,
   DEVICE_PREFS_KEY,
@@ -116,6 +117,16 @@ export function PrefsProvider({
     setFormatLocale(locale);
     document.documentElement.lang = locale;
     document.documentElement.dir = dirFor(locale);
+    // And tell the Android shell, which draws notifications from its OWN string
+    // resources and would otherwise pick them by the PHONE's language: an app
+    // set to Hebrew on an English phone notified in English, every time mail
+    // arrived. Sent on every load as well as on every change, so a reload or a
+    // navigation can never leave the shell on a stale answer — the same shape
+    // as the font-scale handshake, and for the same reason.
+    //
+    // `locale`, never the raw "system": this resolves it the way the APP does,
+    // and the app falls back to Hebrew where Android's own fallback is English.
+    nativeSend(`lang:${locale}`);
   }, [locale]);
 
   // Reflect theme onto <html> + the mobile browser chrome color. Re-applied on

@@ -4,11 +4,11 @@
   names the user sees in the system settings, the permanent foreground notice,
   and the fallback for mail with no subject.
 
-  These follow the SYSTEM locale, not the app's own language switch. That is a
-  known gap rather than a choice — a user who set the app to Hebrew on an
-  English phone still gets English notifications — and closing it means pushing
-  the resolved locale across the native channel and applying it per-app. Worth
-  doing; not worth pretending is done.
+  These used to follow the SYSTEM locale rather than the app's own language
+  switch, so an app set to Hebrew on an English phone notified in English. That
+  is closed: the page pushes its resolved locale over the native channel and
+  everything Android draws is looked up through AppLocale.wrap(). Which means
+  this file is now chosen by the USER's setting, not by the phone's.
 -->
 <resources>
     <string name="channel_mail">דואר חדש</string>

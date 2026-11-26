@@ -44,6 +44,10 @@ public final class Notifications {
      *  cannot override settings the user has since changed. */
     public static void createChannels(Context ctx) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        // The user's language, not the phone's. Re-creating a channel updates its
+        // NAME and description, which is how a language switch reaches the two
+        // entries Android shows in the system settings.
+        ctx = AppLocale.wrap(ctx);
         NotificationManager nm = ctx.getSystemService(NotificationManager.class);
         if (nm == null) return;
 
@@ -64,6 +68,7 @@ public final class Notifications {
 
     /** The ongoing notice a foreground service must show while it runs. */
     public static Notification watching(Context ctx) {
+        ctx = AppLocale.wrap(ctx);
         return new NotificationCompat.Builder(ctx, CHANNEL_WATCHING)
                 .setSmallIcon(R.drawable.ic_stat_mail)
                 .setContentTitle(ctx.getString(R.string.watching_title))
@@ -88,6 +93,7 @@ public final class Notifications {
      */
     public static void mail(Context ctx, int id, String title, String body, String route,
                             String accountLabel, String groupKey) {
+        ctx = AppLocale.wrap(ctx);
         NotificationCompat.Builder b = new NotificationCompat.Builder(ctx, CHANNEL_MAIL)
                 .setSmallIcon(R.drawable.ic_stat_mail)
                 .setColor(ctx.getColor(R.color.brand))
@@ -123,6 +129,7 @@ public final class Notifications {
      * most launchers — the notifications simply stay ungrouped.
      */
     public static void mailGroupSummary(Context ctx, String groupKey, String accountLabel) {
+        ctx = AppLocale.wrap(ctx);
         Notification n = new NotificationCompat.Builder(ctx, CHANNEL_MAIL)
                 .setSmallIcon(R.drawable.ic_stat_mail)
                 .setColor(ctx.getColor(R.color.brand))

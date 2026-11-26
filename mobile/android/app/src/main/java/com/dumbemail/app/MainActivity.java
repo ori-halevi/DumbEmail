@@ -248,6 +248,25 @@ public class MainActivity extends BridgeActivity {
     }
 
     /**
+     * Adopt the language the page chose, for the strings ANDROID renders.
+     *
+     * <p>Notifications are drawn from {@code res/values*}, which Android picks by
+     * the SYSTEM locale — so until now an app set to Hebrew on an English phone
+     * notified in English. The page pushes its resolved locale here on every load
+     * and whenever it changes.
+     *
+     * <p>Two things must be REDRAWN on a change, because neither re-reads itself:
+     * the channel names (they live in the system settings, and are only refreshed
+     * by re-creating the channel) and the foreground notice (drawn once, when the
+     * service started, and then simply sits there).
+     */
+    private void applyAppLanguage(String lang) {
+        if (!AppLocale.set(this, lang)) return;
+        Notifications.createChannels(this);
+        MailWatchService.refreshNotice(this);
+    }
+
+    /**
      * Open a link that leaves the app.
      *
      * <p>WHY NATIVE HAS TO DO THIS AT ALL. A mail body renders in a sandboxed
@@ -366,7 +385,7 @@ public class MainActivity extends BridgeActivity {
             Notifications.mail(
                     this,
                     o.optInt("id", 1),
-                    o.optString("title", getString(R.string.channel_mail)),
+                    o.optString("title", AppLocale.wrap(this).getString(R.string.channel_mail)),
                     o.optString("body", ""),
                     o.has("route") ? o.optString("route", null) : null,
                     null,
@@ -548,6 +567,11 @@ public class MainActivity extends BridgeActivity {
                                 cancelMailNotification(data.substring("notify:cancel:".length()));
                             } else if (data != null && data.startsWith("notify:")) {
                                 postMailNotification(data.substring("notify:".length()));
+                            } else if (data != null && data.startsWith("lang:")) {
+                                // The page resolved the language (it owns the
+                                // "system" case). Everything Android draws is
+                                // looked up through it — see AppLocale.
+                                applyAppLanguage(data.substring("lang:".length()));
                             } else if (data != null && data.startsWith("open:")) {
                                 openExternal(data.substring("open:".length()));
                             } else if ("textZoomOff".equals(data)) {
