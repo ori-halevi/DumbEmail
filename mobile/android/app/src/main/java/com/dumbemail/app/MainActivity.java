@@ -130,8 +130,15 @@ public class MainActivity extends BridgeActivity {
      * time the user opens the app.
      */
     private void startMailWatchIfSignedIn() {
-        if (CredentialStore.emails(this).isEmpty()) {
+        java.util.List<String> signedIn = CredentialStore.emails(this);
+        if (signedIn == null) {
+            // Unreadable this time. Start anyway and let the service reconcile
+            // once a read succeeds: refusing would mean one transient failure at
+            // launch leaves the user with no background mail until they reopen.
+            Log.w(TAG, "credentials unreadable at launch; starting the watch anyway");
+        } else if (signedIn.isEmpty()) {
             Log.i(TAG, "no mailbox signed in; not starting the mail watch");
+            stopMailWatch();
             return;
         }
         try {
@@ -143,6 +150,24 @@ public class MainActivity extends BridgeActivity {
         // this is what covers the rest. Scheduled here rather than at install so
         // a signed-out app never wakes up to check a mailbox it does not have.
         MailCheckWorker.schedule(this);
+    }
+
+    /**
+     * Stop watching, for good.
+     *
+     * <p>Called when the last mailbox goes. There are TWO ways that happens and
+     * only one of them used to be handled: "log out of everything" sends
+     * {@code creds:clear}, but an ordinary single-account logout of your ONLY
+     * account sends {@code creds:save:\{\}} — a save, not a clear. That left the
+     * permanent "watching for mail" notice on screen and WorkManager booting the
+     * whole server every fifteen minutes for a mailbox that was gone.
+     */
+    private void stopMailWatch() {
+        MailWatchService.stop(this);
+        MailCheckWorker.cancel(this);
+        // The next account's UIDs are a different mailbox's numbering; keeping
+        // this one's watermark would silence its first mail.
+        WatchState.clear(this);
     }
 
     /**
@@ -170,11 +195,49 @@ public class MainActivity extends BridgeActivity {
         return r;
     }
 
+    /**
+     * Is this a route we are willing to hand to the page?
+     *
+     * <p>ONLY AN IN-APP PATH. This Activity is exported — it has to be, it is the
+     * launcher entry — so ANY app on the device can start it with any extra it
+     * likes, with no permission of its own. Whatever arrives here reaches
+     * {@code location.assign} inside our own origin.
+     *
+     * <p>Verified on a device: an unvalidated {@code https://…} sent this way
+     * takes the user straight out of the app and into a browser at an attacker's
+     * URL, which is a convincing place to be asked for a password. A
+     * {@code javascript:} URL did NOT execute on this WebView — but that is the
+     * WebView's choice, made today, not a property of this code, and it is not
+     * something to build on.
+     *
+     * <p>The only legitimate producer is {@link MailNotifier}, which always emits
+     * "/chats?…", so nothing real is lost by refusing everything else. A leading
+     * "//" is rejected because it is protocol-relative, i.e. off-origin.
+     */
+    private static boolean isSafeRoute(String route) {
+        if (route == null || route.length() < 2 || route.length() > 2048) return false;
+        if (route.charAt(0) != '/') return false;
+        if (route.charAt(1) == '/' || route.charAt(1) == '\\') return false;
+        for (int i = 0; i < route.length(); i++) {
+            char c = route.charAt(i);
+            // Control characters, including the tab/newline that URL parsers strip
+            // before resolving — which is how "/	javascript:" style tricks work.
+            if (c < 0x20 || c == 0x7f) return false;
+        }
+        return true;
+    }
+
     /** Park a tapped notification's destination, and hand it over if we can. */
     private void handleRouteIntent(Intent intent) {
         if (intent == null) return;
         final String route = intent.getStringExtra(EXTRA_ROUTE);
-        if (route == null || route.isEmpty()) return;
+        if (!isSafeRoute(route)) {
+            if (route != null) Log.w(TAG, "refusing a route that is not an in-app path");
+            // Consume it anyway, so a hostile extra cannot sit on the intent and
+            // be re-read on the next resume.
+            if (intent.hasExtra(EXTRA_ROUTE)) intent.removeExtra(EXTRA_ROUTE);
+            return;
+        }
         intent.removeExtra(EXTRA_ROUTE); // don't re-navigate on every resume
         setPendingRoute(route);
         deliverPendingRoute();
@@ -193,7 +256,10 @@ public class MainActivity extends BridgeActivity {
             if (url == null || !url.startsWith(NodeRuntime.ORIGIN)) return;
             String r = consumePendingRoute();
             if (r == null) return;
-            Log.i(TAG, "notification tapped; routing to " + r);
+            // The route carries the sender's address and the subject. Those are
+            // exactly what new-mail.ts promises is "cached nowhere, logged
+            // nowhere", so log that a tap happened, not what it was about.
+            Log.i(TAG, "notification tapped; routing into the app");
             // The page may be loaded but not yet hydrated, so no __deNavigate.
             // Assigning the route directly still lands somewhere right: it carries
             // the locator, and the page reads it back out of its own URL.
@@ -278,6 +344,38 @@ public class MainActivity extends BridgeActivity {
         Log.i(TAG, "pushed fontScale=" + systemFontScale() + " to the page");
     }
 
+    /**
+     * Read the Keystore off the UI thread and reply from it.
+     *
+     * <p>{@link JavaScriptReplyProxy#postMessage} has to be called on the UI
+     * thread, so the decrypt happens on a worker and only the reply hops back.
+     *
+     * <p>An unreadable store replies with nothing at all rather than with an
+     * empty map: the page treats silence as "ask again" and an empty map as
+     * "there are no credentials", and the second one is a licence to overwrite
+     * the blob with whatever it has — which is how one mailbox's app password
+     * gets erased by another mailbox signing in.
+     */
+    private void answerCredsLoad(final WebView view, final JavaScriptReplyProxy reply) {
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final String payload;
+                try {
+                    String stored = CredentialStore.load(MainActivity.this);
+                    payload = "creds:" + (stored == null ? "" : stored);
+                } catch (CredentialStore.UnreadableException e) {
+                    Log.e(TAG, "credentials unreadable; not answering the page");
+                    return;
+                }
+                view.post(new Runnable() {
+                    @Override public void run() {
+                        reply.postMessage(payload);
+                    }
+                });
+            }
+        }, "creds-load").start();
+    }
+
     private void installBackChannel() {
         final WebView webView = getBridge().getWebView();
 
@@ -315,26 +413,33 @@ public class MainActivity extends BridgeActivity {
                                 // bound to the app's own origin, so the sandboxed
                                 // iframe that renders untrusted email HTML — and
                                 // anything else in the WebView — cannot reach it.
-                                String stored = CredentialStore.load(MainActivity.this);
-                                reply.postMessage("creds:" + (stored == null ? "" : stored));
+                                //
+                                // OFF THE UI THREAD. This is a Keystore AES-GCM
+                                // decrypt behind a lock the watcher threads also
+                                // take, and it runs at launch while the WebView is
+                                // laying out. Doing it here stalled the very thread
+                                // that has to deliver the answer, and the page gives
+                                // up after a few seconds — at which point it
+                                // believes there are no credentials at all.
+                                answerCredsLoad(view, reply);
                             } else if (data != null && data.startsWith("creds:save:")) {
-                                CredentialStore.save(MainActivity.this, data.substring("creds:save:".length()));
+                                String json = data.substring("creds:save:".length());
+                                boolean ok = CredentialStore.save(MainActivity.this, json);
                                 // Keep the runtime's copy in step: a sign-in or a
                                 // changed password must reach background mail too.
                                 NodeRuntime.pushCredentials(MainActivity.this);
                                 startMailWatchIfSignedIn();
+                                // The page deletes its own plaintext copy once the
+                                // Keystore has it, so it has to be told whether the
+                                // write actually happened.
+                                reply.postMessage("creds:saved:" + (ok ? "ok" : "fail"));
                             } else if ("creds:clear".equals(data)) {
                                 CredentialStore.clear(MainActivity.this);
                                 NodeRuntime.pushCredentials(MainActivity.this);
                                 // Nothing left to watch, and a service holding a
                                 // permanent notice for a signed-out app is worse
                                 // than no service.
-                                MailWatchService.stop(MainActivity.this);
-                                MailCheckWorker.cancel(MainActivity.this);
-                                // The next account's UIDs are a different
-                                // mailbox's numbering; keeping this one's
-                                // watermark would silence its first mail.
-                                WatchState.clear(MainActivity.this);
+                                stopMailWatch();
                             } else if ("route:pending".equals(data)) {
                                 // The page just loaded and is asking whether a
                                 // notification brought it here. Empty is the

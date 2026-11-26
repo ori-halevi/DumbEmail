@@ -16,6 +16,7 @@ import { findLinks, firstUrl, linkifyHtml } from "../src/lib/mail/linkify";
 import { formatHebrewDateTime } from "../src/lib/mail/hebrew-date";
 import { LOCATOR_PARAMS, parseLocator, threadKeyCandidates } from "../src/lib/native/mail-locator";
 import { threadKeyFor } from "../src/lib/imap/threading";
+import { safeWatermark } from "../src/lib/native/new-mail";
 import { readFileSync } from "node:fs";
 import {
   DEFAULT_PREFS,
@@ -454,6 +455,38 @@ console.log("Hebrew mail dates (no Intl, small-icu safe):");
   }
 }
 
+// ── The notification watermark may never claim more than was looked at ───────
+// The cursor only ever moves FORWARDS, so anything it passes is never notified
+// by any path again. That makes "how far may we advance it" the one piece of
+// arithmetic here whose mistakes are both invisible and permanent.
+function checkWatermark() {
+  console.log("");
+  console.log("new-mail watermark:");
+
+  check("a clean run advances to the mailbox ceiling", () => {
+    const got = safeWatermark([101, 102, 103], [101, 102, 103], 150);
+    if (got !== 150) throw new Error(`got ${got}, expected the ceiling 150`);
+  });
+
+  check("a dropped fetch stops BELOW the first message it failed to describe", () => {
+    // summarizeMail swallows a mid-fetch disconnect by contract, so a short
+    // answer is normal. Advancing to the ceiling here would silence 102 and 103
+    // for ever, in both the long poll and the periodic check.
+    const got = safeWatermark([101, 102, 103], [101], 150);
+    if (got !== 101) throw new Error(`got ${got}, expected 101`);
+  });
+
+  check("a fetch that returned nothing at all advances nothing", () => {
+    const got = safeWatermark([101, 102], [], 150);
+    if (got !== 100) throw new Error(`got ${got}, expected 100`);
+  });
+
+  check("out-of-order replies are judged by identity, not by position", () => {
+    const got = safeWatermark([101, 102, 103], [103, 101, 102], 150);
+    if (got !== 150) throw new Error(`got ${got}, expected the ceiling 150`);
+  });
+}
+
 // ── Notification locators: the Java shell and the page must agree ─────────────
 // A notification carries the mail's identity as a query string, built in
 // MailNotifier.java and read by mail-locator.ts. Java cannot import the TypeScript
@@ -624,6 +657,7 @@ async function checkAsync(name: string, fn: () => Promise<void>) {
 }
 
 async function main() {
+  checkWatermark();
   checkPrefScopes();
   checkLocators();
 

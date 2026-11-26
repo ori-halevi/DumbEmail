@@ -10,6 +10,7 @@ import { getRuntimeCreds, shellTokenValid } from "./runtime-creds";
 import { getAccountByEmail } from "../db/queries";
 import { accountForRequest } from "../imap/relay-creds";
 import { connectForAccount } from "../imap/client";
+import { assertProviderAvailable, recordConnect } from "../imap/provider-health";
 
 /** "Nothing to watch" — signed out, or credentials not handed over yet. A normal
  *  state, not a fault: 204 so the caller backs off instead of retrying hard. */
@@ -50,9 +51,54 @@ export async function openNativeMailbox(req: Request): Promise<MailboxOpen> {
     return { ok: false, res: NOTHING() };
   }
 
+  // THE WATCHER MUST BE VISIBLE TO THE CIRCUIT BREAKER, BOTH WAYS.
+  //
+  // Everything else reaches IMAP through `withPooledClient`, which is the only
+  // place that consults and feeds the provider breaker. This path connects
+  // directly — it needs an exclusive connection it can hold in IDLE for minutes,
+  // which a shared pool must not give out — and so it was invisible to the
+  // breaker in both directions: its logins were never counted, and it was never
+  // refused.
+  //
+  // That is the worst possible combination during a throttle. The breaker would
+  // correctly stop the foreground app from hammering Gmail, while this path kept
+  // logging in every few minutes per mailbox, feeding the very penalty the
+  // breaker was waiting out. Honouring it here costs nothing and closes the loop.
   try {
-    return { ok: true, email, client: await connectForAccount(account) };
+    assertProviderAvailable(account.imap_host);
   } catch (e) {
+    return {
+      ok: false,
+      res: NextResponse.json(
+        { error: "provider in back-off", detail: (e as Error).message },
+        { status: 503 },
+      ),
+    };
+  }
+
+  const startedAt = Date.now();
+  try {
+    const client = await connectForAccount(account);
+    recordConnect(account.imap_host, Date.now() - startedAt, true);
+    // A DURABLE error listener, for the whole life of this client.
+    //
+    // imapflow emits 'error' for any socket failure AFTER connect resolves. An
+    // EventEmitter 'error' with no listener does not reject a promise — it
+    // THROWS, out of an event-loop callback, where nothing can catch it. On a
+    // hosted server the container restarts; inside the APK the in-app server is
+    // the app, and NodeRuntime has already latched "started", so it never comes
+    // back: the UI stays up and every single action fails until the user
+    // force-stops.
+    //
+    // The route may add and remove its own listener (wait-for-mail does, to
+    // learn that its IDLE died). This one is never removed, so there is always
+    // at least one — which is the whole requirement.
+    client.on("error", (e: unknown) => {
+      console.error(`[native-mail] ${email}: ${(e as Error)?.message ?? e}`);
+    });
+    return { ok: true, email, client };
+  } catch (e) {
+    recordConnect(account.imap_host, Date.now() - startedAt, false);
     // Auth failure and network trouble look the same on purpose: the caller
     // backs off either way.
     return {

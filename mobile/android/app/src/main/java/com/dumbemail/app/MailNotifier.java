@@ -70,6 +70,12 @@ final class MailNotifier {
                     highest = Math.max(highest, m.optLong("uid", 0));
                     post(ctx, m, email, several ? email : null);
                 }
+                // Mail the runtime deliberately did not describe, because a
+                // burst should not be fifty notifications. Saying "and N more"
+                // is the honest version of a cap; staying silent about them was
+                // indistinguishable from never having received them.
+                int skipped = o.optInt("skipped", 0);
+                if (skipped > 0) postMore(ctx, email, skipped, several ? email : null);
             }
         } catch (Exception e) {
             // A payload we cannot read must not move the watermark: that would
@@ -80,10 +86,37 @@ final class MailNotifier {
         WatchState.setHighestUid(ctx, email, highest);
     }
 
+    /** One extra notification for what the cap left out. Routed to the chat list,
+     *  since it is about several conversations rather than one. */
+    private static void postMore(Context ctx, String mailbox, int more, String accountLabel) {
+        Notifications.mail(
+                ctx,
+                ("more/" + mailbox).hashCode(),
+                ctx.getResources().getQuantityString(R.plurals.more_mail, more, more),
+                "",
+                "/chats?" + P_NONCE + "=" + System.currentTimeMillis(),
+                accountLabel);
+    }
+
+    /** Why the runtime's wait ended: "arrived", "deadline", "dropped", or
+     *  "checked". Empty when the payload cannot be read. */
+    static String endedReason(String json) {
+        try {
+            return new JSONObject(json).optString("ended", "");
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
     private static void post(Context ctx, JSONObject m, String mailbox, String accountLabel) {
         String from = str(m, "from");
         String fromName = str(m, "fromName");
         String subject = str(m, "subject");
+
+        // Not your own mail. "Saved Messages" is built on real self-addressed
+        // email that lands in your own INBOX, so without this, writing yourself
+        // a note buzzes your phone a second later with your own name on it.
+        if (from != null && mailbox != null && from.equalsIgnoreCase(mailbox)) return;
 
         String title = fromName != null ? fromName
                 : (from != null ? from : ctx.getString(R.string.channel_mail));

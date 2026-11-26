@@ -181,7 +181,17 @@ public final class NodeRuntime {
         final Context app = ctx.getApplicationContext();
         new Thread(new Runnable() {
             @Override public void run() {
-                String creds = CredentialStore.load(app);
+                String creds;
+                try {
+                    creds = CredentialStore.load(app);
+                } catch (CredentialStore.UnreadableException e) {
+                    // Pushing "null" here would tell the runtime there are no
+                    // credentials and stop background mail, over what is probably
+                    // a transient failure. Say nothing instead; the next push
+                    // (a sign-in, a worker run, the next launch) will carry them.
+                    Log.e(TAG, "credentials unreadable; not pushing to the runtime");
+                    return;
+                }
                 String body = "{\"creds\":" + (creds == null || creds.isEmpty() ? "null" : creds) + "}";
                 // ~30s of patience: a cold start reaches "listening" in about a
                 // second, and an app update adds asset extraction on top.

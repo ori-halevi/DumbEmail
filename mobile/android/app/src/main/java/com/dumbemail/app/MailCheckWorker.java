@@ -85,8 +85,15 @@ public class MailCheckWorker extends Worker {
         Context ctx = getApplicationContext();
 
         java.util.List<String> mailboxes = CredentialStore.emails(ctx);
+        if (mailboxes == null) {
+            // Could not read the store THIS TIME. Cancelling here would turn a
+            // transient Keystore failure into "background mail is off for ever",
+            // so come back instead.
+            Log.w(TAG, "credentials unreadable; will try again");
+            return Result.retry();
+        }
         if (mailboxes.isEmpty()) {
-            // Signed out since this was scheduled. Stop asking.
+            // Genuinely signed out since this was scheduled. Stop asking.
             cancel(ctx);
             return Result.success();
         }

@@ -109,6 +109,13 @@ async function routeInActiveMailbox(loc: MailLocator): Promise<string | null> {
  * about a specific message.
  */
 export async function destinationFromShell(route: string): Promise<MailDestination> {
+  // Second lock on the same door MainActivity.isSafeRoute closes. The shell is
+  // started by an exported Activity, so the route began life as a string any
+  // app on the device could choose; nothing downstream of here should be the
+  // first thing to notice that it is not an in-app path.
+  if (!route.startsWith("/") || route.startsWith("//") || route.startsWith("/\\")) {
+    return { route: CHATS, reload: false };
+  }
   const q = route.indexOf("?");
   const loc = q === -1 ? null : parseLocator(route.slice(q));
   if (!loc) return { route, reload: false };

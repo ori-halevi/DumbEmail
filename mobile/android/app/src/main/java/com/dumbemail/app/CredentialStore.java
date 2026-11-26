@@ -82,28 +82,50 @@ public final class CredentialStore {
     }
 
     /** Replace the stored payload. Pass null or "" to clear. */
-    public static synchronized void save(Context ctx, String json) {
+    /**
+     * Replace the stored blob.
+     *
+     * <p>Written to a temporary file and renamed, never in place. The payload is
+     * the WHOLE email→credentials map, so a process killed between the two
+     * writes would not leave one odd account — it would leave a short file whose
+     * GCM tag no longer checks out, i.e. every mailbox signed out and every app
+     * password gone. An app being reclaimed in the background is ordinary, so
+     * that window has to not exist.
+     *
+     * @return true if the new blob is safely on disk
+     */
+    public static synchronized boolean save(Context ctx, String json) {
         if (json == null || json.isEmpty()) {
             clear(ctx);
-            return;
+            return true;
         }
+        File f = file(ctx);
+        File tmp = new File(f.getParentFile(), FILE + ".tmp");
         try {
             Cipher c = Cipher.getInstance(TRANSFORM);
             c.init(Cipher.ENCRYPT_MODE, key());
             byte[] iv = c.getIV();
             byte[] ct = c.doFinal(json.getBytes(StandardCharsets.UTF_8));
-            File f = file(ctx);
-            try (FileOutputStream out = new FileOutputStream(f)) {
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
                 out.write(iv);
                 out.write(ct);
+                out.flush();
+                // Rename alone only orders the directory entry; without this the
+                // bytes themselves may still be in flight when power is lost.
+                out.getFD().sync();
             }
+            if (!tmp.renameTo(f)) throw new IOException("could not replace " + f);
             //noinspection ResultOfMethodCallIgnored
             f.setReadable(false, false);
             //noinspection ResultOfMethodCallIgnored
             f.setReadable(true, true);
             Log.i(TAG, "credentials stored (" + ct.length + " bytes of ciphertext)");
+            return true;
         } catch (Exception e) {
             Log.e(TAG, "could not store credentials: " + e);
+            //noinspection ResultOfMethodCallIgnored
+            tmp.delete();
+            return false;
         }
     }
 
@@ -122,14 +144,33 @@ public final class CredentialStore {
             Cipher c = Cipher.getInstance(TRANSFORM);
             c.init(Cipher.DECRYPT_MODE, key(), new GCMParameterSpec(TAG_BITS, iv));
             return new String(c.doFinal(ct), StandardCharsets.UTF_8);
-        } catch (Exception e) {
-            // A failure here is almost always the key being gone — the user
-            // cleared app data, or restored onto another device. The ciphertext
-            // is then permanently unreadable, so drop it rather than failing
-            // every launch: the app falls back to asking them to sign in.
-            Log.e(TAG, "could not read credentials, discarding: " + e);
+        } catch (javax.crypto.AEADBadTagException | java.security.UnrecoverableKeyException
+                | android.security.keystore.KeyPermanentlyInvalidatedException e) {
+            // These three really do mean the ciphertext can never be read again:
+            // the key is gone or no longer matches. Dropping it is right — the
+            // app falls back to asking the user to sign in.
+            Log.e(TAG, "credentials are permanently unreadable, discarding: " + e);
             clear(ctx);
-            return null;
+            throw new UnreadableException(e);
+        } catch (Exception e) {
+            // ANYTHING ELSE is transient until proven otherwise: a KeyStore
+            // operation that failed under load, a provider hiccup after an OS
+            // upgrade, an IOException. This used to clear() here, which deleted
+            // the file AND the Keystore key — so one momentary failure inside a
+            // background job silently signed the user out of every mailbox and
+            // discarded app passwords that Google only ever shows once. Keep the
+            // blob; the next read will probably work.
+            Log.e(TAG, "could not read credentials (keeping them): " + e);
+            throw new UnreadableException(e);
+        }
+    }
+
+    /** The store could not be read THIS TIME. Distinct from "there is nothing
+     *  stored", which is a null return — the difference decides whether a caller
+     *  may overwrite the blob or tear the mail watch down. */
+    public static final class UnreadableException extends RuntimeException {
+        UnreadableException(Throwable cause) {
+            super(cause);
         }
     }
 
@@ -142,12 +183,23 @@ public final class CredentialStore {
      * is no second list to fall out of step when an account is added or removed.
      *
      * <p>The stored blob is the same email-keyed map the page builds, so the keys
-     * ARE the answer. Never returns null; a bad or absent blob is "none".
+     * ARE the answer.
+     *
+     * @return the addresses, an EMPTY list when nothing is stored, or NULL when
+     *         the store could not be read this time. The difference matters:
+     *         "none" means tear the mail watch down and stop the periodic work,
+     *         while "could not read" must change nothing — a transient Keystore
+     *         failure inside a background job should not look like a sign-out.
      */
     public static java.util.List<String> emails(Context ctx) {
         java.util.List<String> out = new java.util.ArrayList<>();
+        String stored;
         try {
-            String stored = load(ctx);
+            stored = load(ctx);
+        } catch (UnreadableException e) {
+            return null;
+        }
+        try {
             if (stored == null || stored.isEmpty()) return out;
             org.json.JSONObject o = new org.json.JSONObject(stored);
             for (java.util.Iterator<String> it = o.keys(); it.hasNext(); ) {

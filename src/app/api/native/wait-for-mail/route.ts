@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import type { ImapFlow } from "imapflow";
 import { closeMailbox, openNativeMailbox } from "@/lib/native/mail-session";
-import { summarizeMail } from "@/lib/native/new-mail";
+import { collectNewMail, type NewMailBatch } from "@/lib/native/new-mail";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -17,18 +17,20 @@ export const dynamic = "force-dynamic";
 // connection costs far less battery than waking up to ask.
 //
 // It is NOT a subscription: one answer per request, and the caller asks again.
-// That keeps all the state on one side — if the connection dies, the next
-// request simply builds a new one.
 //
-// An expired deadline answers 200 with no messages rather than 204, and carries
-// the mailbox's ceiling with it. That is what keeps the shell's watermark
-// current THROUGHOUT a long watch, so when this path's budget runs out and
-// [../check-mail] takes over, the two agree on where to carry on from. 204 now
-// means only one thing: there is nothing to watch at all.
+// THE TRUTH IS THE WATERMARK, NOT THE IDLE EVENT. The shell sends `?since=`,
+// the same UID cursor [../check-mail] uses, and the answer is always "everything
+// unread above it" (see collectNewMail). The IDLE notification is only a
+// doorbell: it says look now, it does not say what arrived. That distinction is
+// what makes the gaps safe — the seconds between one answer and the next
+// request, a back-off after an error, mail archived on another device — because
+// each of them is covered by the next search rather than having to be noticed
+// as it happened.
 //
 // This is the FAST path, and it has a budget: Android grants a dataSync
 // foreground service six hours per day in the background, after which nothing
-// holds this poll open. [../check-mail] is the catch-up that covers the rest.
+// holds this poll open. [../check-mail] runs the same query on a timer and
+// covers the rest.
 
 /** Below this, the connection setup costs more than the wait is worth. */
 const MIN_WAIT_MS = 5_000;
@@ -38,17 +40,22 @@ const MIN_WAIT_MS = 5_000;
 const MAX_WAIT_MS = 9 * 60_000;
 const DEFAULT_WAIT_MS = 4 * 60_000;
 
+/** Why the wait stopped. The shell needs this to decide whether to ask again at
+ *  once or to back off. */
+type Ended = "arrived" | "deadline" | "dropped";
+
+const NOTHING: NewMailBatch = { messages: [], skipped: 0, highestUid: 0 };
+
 export async function GET(req: Request) {
   const opened = await openNativeMailbox(req);
   if (!opened.ok) return opened.res;
   const { email, client } = opened;
 
+  const params = new URL(req.url).searchParams;
+  const since = Math.max(0, Number(params.get("since")) || 0);
   const waitMs = Math.min(
     MAX_WAIT_MS,
-    Math.max(
-      MIN_WAIT_MS,
-      Number(new URL(req.url).searchParams.get("wait")) || DEFAULT_WAIT_MS,
-    ),
+    Math.max(MIN_WAIT_MS, Number(params.get("wait")) || DEFAULT_WAIT_MS),
   );
 
   try {
@@ -56,29 +63,32 @@ export async function GET(req: Request) {
     // held, so holding one would block the very thing this route exists to do.
     // We own this connection exclusively, so there is nothing to lock against.
     const mailbox = await client.mailboxOpen("INBOX");
-    const startCount = mailbox.exists ?? 0;
 
-    const arrived = await waitForExists(client, startCount, waitMs, req.signal);
-    if (arrived == null) {
-      // Nothing happened before the deadline. Not an error, and not empty
-      // either: the ceiling goes back so the shell's watermark stays current
-      // while this path is the one watching. Nothing arrived, so uidNext is
-      // still what mailboxOpen reported.
-      return NextResponse.json({
-        email,
-        count: 0,
-        highestUid: (mailbox.uidNext ?? 1) - 1,
-        messages: [],
-      });
+    // Arm the doorbell BEFORE looking, or mail landing between the look and the
+    // listener would wait out the whole deadline for no reason.
+    const bell = ringOnChange(client, waitMs, req.signal);
+
+    // Look first. Anything already above the watermark arrived while nobody was
+    // holding a connection — the ordinary case after a back-off, a restart, or
+    // simply the second or two between one answer and the next request.
+    let batch = await collectNewMail(client, since, mailbox.uidNext);
+    if (batch.messages.length > 0) {
+      bell.cancel();
+      return answer(email, batch, "arrived");
     }
 
-    const messages = await summarizeMail(client, `${startCount + 1}:*`);
-    return NextResponse.json({
-      email,
-      count: arrived - startCount,
-      highestUid: Math.max(...messages.map((m) => m.uid ?? 0), 0),
-      messages,
-    });
+    const ended = await bell.promise;
+    if (ended === "dropped") {
+      // The connection died rather than the deadline passing. Answering 200
+      // without saying so is what turned a dropped socket into a login storm:
+      // the shell saw an ordinary empty answer, asked again immediately, and the
+      // cycle ran as fast as TCP allowed. Nothing is recorded either — a
+      // highestUid of 0 is ignored by the shell's watermark.
+      return answer(email, NOTHING, "dropped");
+    }
+
+    batch = await collectNewMail(client, since, client.mailbox ? client.mailbox.uidNext : undefined);
+    return answer(email, batch, ended);
   } catch (e) {
     return NextResponse.json(
       { error: "idle failed", detail: (e as Error).message },
@@ -89,56 +99,70 @@ export async function GET(req: Request) {
   }
 }
 
+function answer(email: string, batch: NewMailBatch, ended: Ended) {
+  return NextResponse.json({
+    email,
+    ended,
+    count: batch.messages.length,
+    skipped: batch.skipped,
+    highestUid: batch.highestUid,
+    messages: batch.messages,
+  });
+}
+
 /**
- * Resolve with the new message count when the mailbox grows, or null on
- * timeout, abort, or the connection dropping.
+ * The doorbell: resolve when the mailbox changes, the deadline passes, or the
+ * connection goes away.
  *
- * Null for all three because the caller does the same thing in every case: ask
- * again. Distinguishing them here would only move the decision somewhere that
- * knows less about it.
+ * It deliberately does NOT compare counts. It used to — "resolve only if
+ * `exists` is greater than it was when we opened" — and that silently stopped
+ * working the moment the mailbox got shorter, because five messages archived on
+ * a laptop meant the next five arrivals never climbed back above the old mark.
+ * What arrived is a question for the UID search; this only reports that
+ * something happened.
  */
-function waitForExists(
+function ringOnChange(
   client: ImapFlow,
-  startCount: number,
   waitMs: number,
   signal: AbortSignal | undefined,
-): Promise<number | null> {
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = (value: number | null) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolve(value);
-    };
-
-    const onExists = (data: { count?: number }) => {
-      const count = data?.count ?? 0;
-      // Only growth counts. An `exists` can also fire after an expunge, and
-      // waking the user for a message they just deleted elsewhere is worse than
-      // missing it.
-      if (count > startCount) finish(count);
-    };
-    const onClose = () => finish(null);
-    const onError = () => finish(null);
-    const onAbort = () => finish(null);
-
-    const timer = setTimeout(() => finish(null), waitMs);
-
-    function cleanup() {
-      clearTimeout(timer);
-      client.off("exists", onExists);
-      client.off("close", onClose);
-      client.off("error", onError);
-      signal?.removeEventListener("abort", onAbort);
-    }
-
-    client.on("exists", onExists);
-    client.on("close", onClose);
-    client.on("error", onError);
-    if (signal) {
-      if (signal.aborted) return finish(null);
-      signal.addEventListener("abort", onAbort);
-    }
+): { promise: Promise<Exclude<Ended, never>>; cancel: () => void } {
+  let settle: (e: Ended) => void = () => {};
+  const promise = new Promise<Ended>((resolve) => {
+    settle = resolve;
   });
+
+  let settled = false;
+  const finish = (value: Ended) => {
+    if (settled) return;
+    settled = true;
+    cleanup();
+    settle(value);
+  };
+
+  const onExists = () => finish("arrived");
+  // A dropped connection and an aborted request are the same thing here: the
+  // answer is worthless, and the shell must not read it as an empty mailbox.
+  const onGone = () => finish("dropped");
+  const timer = setTimeout(() => finish("deadline"), waitMs);
+
+  function cleanup() {
+    clearTimeout(timer);
+    client.off("exists", onExists);
+    client.off("close", onGone);
+    client.off("error", onGone);
+    signal?.removeEventListener("abort", onGone);
+  }
+
+  client.on("exists", onExists);
+  client.on("close", onGone);
+  // Removing this in cleanup() is safe only because mail-session attaches its
+  // own durable 'error' listener: an emitter left with none would THROW out of
+  // the event loop and, inside the APK, take the whole server down with it.
+  client.on("error", onGone);
+  if (signal) {
+    if (signal.aborted) finish("dropped");
+    else signal.addEventListener("abort", onGone);
+  }
+
+  return { promise, cancel: () => finish("deadline") };
 }

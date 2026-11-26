@@ -143,6 +143,13 @@ public class MailWatchService extends Service {
     private synchronized void reconcile() {
         if (!running.get()) return;
         final List<String> emails = CredentialStore.emails(this);
+        if (emails == null) {
+            // The credential store could not be read this time. That is NOT the
+            // same as "no mailboxes": acting on it would stop every watcher over
+            // a transient Keystore failure. Leave the set alone.
+            Log.w(TAG, "credentials unreadable; leaving the watcher set as it is");
+            return;
+        }
 
         for (final String email : emails) {
             if (watchers.containsKey(email)) continue;
@@ -198,8 +205,15 @@ public class MailWatchService extends Service {
 
     /** @return how long to wait before asking again; 0 to ask immediately. */
     private long pollOnce(String email) {
+        // The watermark goes WITH the request. The runtime answers "everything
+        // unread above this", so the gap between one answer and the next request
+        // — and any back-off in between — is covered by the next search instead
+        // of having to be noticed as it happened.
+        long since = WatchState.highestUid(this, email);
         LocalApi.Result r = LocalApi.get(
-                "/api/native/wait-for-mail?wait=" + WAIT_MS + "&email=" + Uri.encode(email),
+                "/api/native/wait-for-mail?wait=" + WAIT_MS
+                        + "&since=" + since
+                        + "&email=" + Uri.encode(email),
                 5_000,
                 // Generously past the long poll itself: the runtime is the one
                 // holding the deadline, and cutting it short here would drop an
@@ -216,7 +230,15 @@ public class MailWatchService extends Service {
             Log.i(TAG, "mail watch: HTTP " + r.code + "; backing off");
             return BACKOFF_MS;
         }
+
         MailNotifier.handle(this, r.body);
-        return 0;
+
+        // "dropped" means the IMAP connection died rather than the deadline
+        // passing, so the answer came back in milliseconds. Asking again at once
+        // would be a full TCP + TLS + LOGIN every few milliseconds, per mailbox
+        // — which is precisely the login volume that earns a per-IP throttle
+        // from the provider. Only a wait that actually ran its course, or one
+        // that delivered something, has earned an immediate retry.
+        return "dropped".equals(MailNotifier.endedReason(r.body)) ? BACKOFF_MS : 0;
     }
 }

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Shown when more mail arrived than the notifier describes individually.
+         A cap that says nothing about what it left out reads, to the user, as
+         mail that never arrived. -->
+    <plurals name="more_mail">
+        <item quantity="one">1 more new message</item>
+        <item quantity="other">%d more new messages</item>
+    </plurals>
+</resources>

@@ -78,6 +78,20 @@ function clearLocal(): void {
 // ------------------------------------------------------------- native backend
 let nativeCache: CredsMap | null = null;
 let hydration: Promise<void> | null = null;
+/** True only after the shell has actually ANSWERED a read. See `writeMap`. */
+let hydrated = false;
+
+/**
+ * How long to wait for the Keystore.
+ *
+ * Generous on purpose. The reply crosses the native channel and, at launch,
+ * queues behind the WebView's own work; the shell now does the decrypt off the
+ * UI thread, but a cold start still has a node boot and an asset extraction
+ * competing with it. The old five seconds was reachable, and the consequence of
+ * giving up was not "try later" — it was the app concluding there were no
+ * credentials at all.
+ */
+const CREDS_READ_TIMEOUT_MS = 20_000;
 
 async function hydrate(): Promise<void> {
   if (!hasNativeChannel()) {
@@ -86,8 +100,13 @@ async function hydrate(): Promise<void> {
     nativeCache = readLocal();
     return;
   }
-  const raw = await nativeRequest("creds:load", "creds:");
-  let map = raw ? parseMap(safeParse(raw)) : {};
+  const raw = await nativeRequest("creds:load", "creds:", CREDS_READ_TIMEOUT_MS);
+  // null means the shell did not answer — NOT that the store is empty. An empty
+  // answer is "", which is a real answer and does mean empty. Conflating the two
+  // is what let a slow read become a licence to overwrite the store: see the
+  // refusal in writeMap.
+  if (raw === null) throw new Error("the shell did not answer creds:load");
+  let map = parseMap(safeParse(raw));
 
   // One-time migration: an install that signed in before the Keystore existed
   // still has its credentials in localStorage. Move them in rather than making
@@ -102,6 +121,7 @@ async function hydrate(): Promise<void> {
   }
   clearLocal();
   nativeCache = map;
+  hydrated = true;
 }
 
 function safeParse(s: string): unknown {
@@ -121,8 +141,20 @@ function safeParse(s: string): unknown {
  */
 export function credsReady(): Promise<void> {
   if (!isNativeShell()) return Promise.resolve();
-  if (!hydration) hydration = hydrate();
-  return hydration;
+  if (!hydration) {
+    // Clear the latch on failure so the NEXT caller retries. Caching a rejected
+    // — or worse, a falsely-empty — hydration for the life of the page meant one
+    // slow read at launch left every relay call credential-less until the user
+    // force-stopped the app.
+    hydration = hydrate().catch((e) => {
+      hydration = null;
+      throw e;
+    });
+  }
+  // Never reject outward: callers await this before a relay call, and a rejection
+  // there would surface as a crash rather than as the re-auth prompt that an
+  // empty map already produces.
+  return hydration.catch(() => {});
 }
 
 // ----------------------------------------------------------------- public API
@@ -137,6 +169,15 @@ function readMap(): CredsMap {
 function writeMap(map: CredsMap): void {
   if (!isNativeShell()) {
     writeLocal(map);
+    return;
+  }
+  // REFUSE TO WRITE WHAT WE NEVER READ. The stored blob is the whole
+  // email→credentials map, so every write replaces every account. If the read
+  // failed, `map` was built from an empty starting point — and saving it would
+  // erase the OTHER mailbox's app password, which Google shows exactly once.
+  // Losing this write is recoverable; losing that password is not.
+  if (!hydrated) {
+    console.warn("[creds] refusing to write: the credential store was never read");
     return;
   }
   nativeCache = map;
