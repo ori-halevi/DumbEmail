@@ -7,7 +7,8 @@ import { usePrefs } from "@/components/prefs/PrefsProvider";
 import { api } from "@/lib/client/api";
 import { clientWipe } from "@/lib/client/db/client-db";
 import { clearSnapshots } from "@/lib/client/snapshot";
-import { PREFS_COOKIE, LEGACY_THEME_KEY } from "@/lib/prefs/prefs";
+import { LEGACY_THEME_KEY } from "@/lib/prefs/prefs";
+import { keepOnlyDevicePrefs } from "@/lib/client/prefs-cookie";
 
 // "Fresh start" wipe. Clears EVERYTHING the user's data lives in — the server
 // cache + prefs (api.wipe), the browser's OPFS store (clientWipe), the instant-
@@ -25,12 +26,23 @@ export function WipeDialog({ email, onClose }: { email: string; onClose: () => v
   const [step, setStep] = useState<Step>("confirm");
   const [busy, setBusy] = useState(false);
 
-  // Reset the prefs cookie + legacy theme key so the post-reload render starts at
-  // defaults (the server prefs were just cleared; without this the stale cookie
-  // would repopulate them on the next SSR — see PrefsProvider).
+  /**
+   * Drop the ACCOUNT half of the cached preferences, and keep the device half.
+   *
+   * A fresh start is about the mailbox — the cached mail, the server's copy of
+   * the account's settings. It is not a request to forget that this person
+   * prefers a dark app in Hebrew, which is a property of the device and of
+   * their eyes, not of the data being wiped. So the theme, the language and the
+   * wallpaper survive, and the cookie is rewritten rather than deleted.
+   *
+   * (Deleting it outright used to be the behaviour, and after the device/account
+   * split it no longer even achieved what its comment claimed: the localStorage
+   * mirror put the theme straight back, so the only visible effect was a flash
+   * of default light on the way through.)
+   */
   function clearPrefsClientState() {
     try {
-      document.cookie = `${PREFS_COOKIE}=;path=/;max-age=0;samesite=lax`;
+      keepOnlyDevicePrefs();
       localStorage.removeItem(LEGACY_THEME_KEY);
     } catch {
       /* storage unavailable — DB defaults still win on reload */

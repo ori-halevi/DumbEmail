@@ -32,6 +32,16 @@ export interface NewMailBatch {
   /** How many more were new but not described, so the caller can say so. */
   skipped: number;
   /**
+   * The mailbox's UIDVALIDITY when this batch was read.
+   *
+   * A UID only means anything inside one incarnation of a mailbox. If the
+   * provider rebuilds it, UIDs restart and a saved watermark of 48,000 is
+   * suddenly above everything that exists — and because the watermark only ever
+   * moves forwards, the catch-up path would report nothing for that mailbox
+   * again, ever. Carrying this lets the shell notice and start over.
+   */
+  uidValidity: string;
+  /**
    * The highest UID it is SAFE to record as handled.
    *
    * Never above a message we failed to describe. This is the single most
@@ -63,14 +73,17 @@ export interface NewMailBatch {
 export async function collectNewMail(
   client: ImapFlow,
   since: number,
-  uidNext: number | undefined,
+  mailbox: { uidNext?: number; uidValidity?: bigint | number } | undefined,
 ): Promise<NewMailBatch> {
-  const ceiling = Math.max(since, (uidNext ?? 1) - 1);
+  const ceiling = Math.max(since, (mailbox?.uidNext ?? 1) - 1);
+  // A string: UIDVALIDITY is a 32-bit unsigned value that imapflow hands back as
+  // a BigInt, and it only ever needs to be compared for equality.
+  const uidValidity = String(mailbox?.uidValidity ?? "");
 
   // No watermark yet: the first run after an install or a sign-out. There is no
   // way to tell new mail from the whole mailbox, and ten notifications for last
   // week's mail is the wrong answer — so record the position and report nothing.
-  if (since <= 0) return { messages: [], skipped: 0, highestUid: ceiling };
+  if (since <= 0) return { messages: [], skipped: 0, highestUid: ceiling, uidValidity };
 
   // Unread only. Mail already read on a laptop is not news, and the ceiling
   // still advances past it, so it is skipped once rather than re-examined for
@@ -79,7 +92,7 @@ export async function collectNewMail(
   // `N:*` is defined to return the last message even when its UID is below N,
   // so the range alone is not a filter.
   const fresh = (found || []).filter((u) => u > since).sort((a, b) => a - b);
-  if (fresh.length === 0) return { messages: [], skipped: 0, highestUid: ceiling };
+  if (fresh.length === 0) return { messages: [], skipped: 0, highestUid: ceiling, uidValidity };
 
   // The NEWEST, not the oldest. Truncating from the wrong end meant that after a
   // night offline the user was told about the ten least interesting messages and
@@ -92,6 +105,7 @@ export async function collectNewMail(
   // must not be mistaken for "there was nothing there".
   return {
     messages,
+    uidValidity,
     skipped: fresh.length - intended.length,
     highestUid: safeWatermark(
       intended,
@@ -174,6 +188,6 @@ export async function summarizeMail(
 function headerValue(raw: Buffer | undefined, name: string): string | null {
   if (!raw) return null;
   const text = raw.toString("utf8").replace(/\r?\n[ \t]+/g, " ");
-  const m = text.match(new RegExp(`^${name}:\s*(.*)$`, "im"));
+  const m = text.match(new RegExp(`^${name}:\\s*(.*)$`, "im"));
   return m ? m[1].trim() : null;
 }

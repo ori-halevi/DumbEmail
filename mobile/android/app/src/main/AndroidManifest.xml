@@ -1,8 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!--
+      allowBackup="false", deliberately.
+
+      NodeRuntime puts the database and the device secrets in
+      getNoBackupFilesDir() precisely so they are NOT swept into the user's
+      Google backup and restored onto another device. But the mail is not only
+      in that database: the page keeps its cached threads and messages in the
+      WebView's own storage, which lives under a directory Auto Backup DOES
+      include — along with shared_prefs, which names the signed-in mailboxes.
+      So the app's stated guarantee, that the user's mail does not leave the
+      device, was being quietly broken by a manifest default.
+
+      Turning it off rather than writing extraction rules, because there is
+      nothing here worth restoring: the credentials cannot come back (their
+      Keystore key never leaves the original device), and everything else is a
+      cache that rebuilds itself from the real mailbox on first sync.
+    -->
     <application
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"

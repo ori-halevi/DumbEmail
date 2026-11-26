@@ -115,6 +115,15 @@ public final class NodeRuntime {
                     // and anything still sitting in a pipe dies with the process.
                     File log = new File(app.getCacheDir(), "node.log");
                     add(env, "DE_LOG_PATH", log.getAbsolutePath());
+                    // Mirror node's output into logcat only in a debug build:
+                    // the tail thread polls for the life of the process, which
+                    // the foreground service keeps alive for hours.
+                    // Asked of the app itself rather than of a generated
+                    // BuildConfig: "is this build debuggable" IS the question,
+                    // and it needs no extra build feature to answer.
+                    boolean debuggable = (app.getApplicationInfo().flags
+                            & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+                    if (debuggable) add(env, "DE_LOG_TAIL", "1");
                     // --- the Android environment contract -------------------
                     add(env, "TMPDIR", app.getCacheDir().getAbsolutePath());
                     // NOT setting NODE_COMPILE_CACHE. It is the documented
@@ -160,6 +169,12 @@ public final class NodeRuntime {
                     // server is not listening yet — pushCredentials waits for it.
                     pushCredentials(app);
                 } catch (Throwable t) {
+                    // Let a later attempt (a Worker run, a new Activity) try
+                    // again rather than being told "already started" by a
+                    // runtime that never came up.
+                    synchronized (NodeRuntime.class) {
+                        started = false;
+                    }
                     Log.e(TAG, "failed to start the node runtime", t);
                 }
             }
@@ -288,8 +303,21 @@ public final class NodeRuntime {
         byte[] raw = new byte[32];
         new SecureRandom().nextBytes(raw);
         String value = Base64.encodeToString(raw, Base64.NO_WRAP);
-        try (OutputStream os = new FileOutputStream(f)) {
+        // Written beside and renamed, for the same reason as the credential
+        // blob: a torn write here leaves a short but non-empty file, which reads
+        // back as a perfectly valid-looking secret that is simply the wrong one.
+        // Every session signed with the old AUTH_SECRET would be rejected, and
+        // anything encrypted with the old FIELD_ENCRYPTION_KEY unreadable.
+        File tmp = new File(dir, name + ".tmp");
+        try (FileOutputStream os = new FileOutputStream(tmp)) {
             os.write(value.getBytes("UTF-8"));
+            os.flush();
+            os.getFD().sync();
+        }
+        if (!tmp.renameTo(f)) {
+            //noinspection ResultOfMethodCallIgnored
+            tmp.delete();
+            throw new IOException("could not write the device secret " + name);
         }
         // Belt and braces: the sandbox already hides this from other apps.
         //noinspection ResultOfMethodCallIgnored
@@ -316,11 +344,35 @@ public final class NodeRuntime {
             Log.i(TAG, "assets already extracted for " + want);
             return;
         }
+
+        // EXTRACT BESIDE, THEN SWAP. This used to delete the installed server
+        // first and copy into the hole. If the copy then failed — a phone near
+        // full is the realistic case, and an app update is exactly when this
+        // runs — the previous, working payload was already gone, nothing retried
+        // it, and the app was bricked until the user freed space and force-stopped.
+        File staging = new File(root.getParentFile(), root.getName() + ".new");
+        deleteRecursively(staging);
+        if (!staging.mkdirs() && !staging.isDirectory()) {
+            throw new IOException("cannot create " + staging);
+        }
+        int n;
+        try {
+            n = copyAssetDir(ctx.getAssets(), ASSET_DIR, staging);
+            try (OutputStream os = new FileOutputStream(new File(staging, STAMP))) {
+                os.write(want.getBytes("UTF-8"));
+            }
+        } catch (IOException e) {
+            // Leave what is on disk alone; the old build still boots.
+            deleteRecursively(staging);
+            throw e;
+        }
+
+        // The swap itself. Only now is the old copy at risk, and only for the
+        // moment between the two renames — after which a retry re-extracts.
         deleteRecursively(root);
-        if (!root.mkdirs() && !root.isDirectory()) throw new IOException("cannot create " + root);
-        int n = copyAssetDir(ctx.getAssets(), ASSET_DIR, root);
-        try (OutputStream os = new FileOutputStream(stamp)) {
-            os.write(want.getBytes("UTF-8"));
+        if (!staging.renameTo(root)) {
+            deleteRecursively(staging);
+            throw new IOException("could not move the extracted server into place");
         }
         Log.i(TAG, "extracted " + n + " file(s) for " + want);
     }

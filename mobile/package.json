@@ -11,5 +11,10 @@
     "icons": "node scripts/make-icons.mjs",
     "keystore": "node scripts/make-keystore.mjs",
     "release": "npm run sync && cd android && gradlew.bat bundleRelease assembleRelease"
+  },
+  "dependencies": {
+    "@capacitor/android": "^8.6.3",
+    "@capacitor/cli": "^8.6.3",
+    "@capacitor/core": "^8.6.3"
   }
 }

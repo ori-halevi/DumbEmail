@@ -114,11 +114,36 @@ public class MailWatchService extends Service {
         return START_STICKY;
     }
 
-    /** Android 15+: the dataSync budget is spent. Stop promptly — the system
-     *  throws if we do not. */
+    /**
+     * The foreground-service budget is spent. Stop promptly — the system kills
+     * the app if we do not.
+     *
+     * <p>BOTH OVERLOADS, and the two-argument one is the one that matters here.
+     * {@code onTimeout(int)} is documented in the platform source as the
+     * callback for {@code FOREGROUND_SERVICE_TYPE_SHORT_SERVICE} only; every
+     * other type, {@code dataSync} included, gets {@code onTimeout(int, int)},
+     * added in API 35. This service declares dataSync and targets 36, so for a
+     * year the override that existed could never fire and the one that would
+     * was not implemented — and the platform's own words for not stopping in
+     * time are "the app will crash".
+     *
+     * <p>The one-argument version is kept because it costs nothing and is the
+     * right answer if this service ever becomes a short service.
+     */
     @Override
     public void onTimeout(int startId) {
-        Log.i(TAG, "dataSync budget exhausted; stopping the mail watch");
+        stopForBudget();
+    }
+
+    @Override
+    public void onTimeout(int startId, int fgsType) {
+        stopForBudget();
+    }
+
+    private void stopForBudget() {
+        Log.i(TAG, "foreground budget exhausted; stopping the mail watch");
+        // Nothing is lost by stopping: MailCheckWorker keeps mail arriving on a
+        // timer, and it asks the same question from the same watermark.
         stopSelf();
     }
 

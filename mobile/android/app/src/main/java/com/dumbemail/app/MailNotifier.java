@@ -52,9 +52,11 @@ final class MailNotifier {
     static void handle(Context ctx, String json) {
         long highest = 0;
         String email = null;
+        String uidValidity = null;
         try {
             JSONObject o = new JSONObject(json);
             email = str(o, "email");
+            uidValidity = str(o, "uidValidity");
             // The runtime reports the mailbox ceiling even when it reports no
             // messages (mail the user had already read elsewhere, say), so the
             // watermark advances past what we deliberately skipped.
@@ -83,7 +85,7 @@ final class MailNotifier {
             Log.e(TAG, "bad new-mail payload: " + e);
             return;
         }
-        WatchState.setHighestUid(ctx, email, highest);
+        WatchState.setHighestUid(ctx, email, highest, uidValidity);
     }
 
     /** One extra notification for what the cap left out. Routed to the chat list,

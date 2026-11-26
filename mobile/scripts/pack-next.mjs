@@ -118,7 +118,20 @@ for (const [label, src] of [
   const buildAt = fs.statSync(path.join(SRC_STANDALONE, "server.js")).mtimeMs;
   let newest = 0;
   let newestFile = "";
-  for (const dir of ["src", "public"]) {
+  // next.config, package.json and the build scripts all change what `next build`
+  // produces, so an edit to one of them makes the existing build stale just as
+  // surely as an edit under src/. Leaving them out meant the guard could still
+  // be walked past in exactly the way it exists to prevent.
+  for (const file of ["next.config.ts", "next.config.js", "next.config.mjs", "package.json"]) {
+    const abs = path.join(ROOT, file);
+    if (!fs.existsSync(abs)) continue;
+    const m = fs.statSync(abs).mtimeMs;
+    if (m > newest) {
+      newest = m;
+      newestFile = file;
+    }
+  }
+  for (const dir of ["src", "public", "scripts"]) {
     for (const rel of walk(path.join(ROOT, dir))) {
       const m = fs.statSync(path.join(ROOT, dir, rel)).mtimeMs;
       if (m > newest) {

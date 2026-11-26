@@ -2,8 +2,15 @@
 <!--
   The themed-icon layer (Android 13+), for users who ask the launcher to tint
   every icon to their wallpaper. The system supplies the colours, so this is the
-  shape alone — at the same 0.45 coverage as the foreground, so a themed icon is
-  the same size as the normal one.
+  shape alone.
+
+  0.6621, not 0.45. Those are different things and swapping them is a silent
+  error: 0.45 is the share of the canvas the art should COVER, and the factor
+  that achieves it is (0.45 * 512) / 348 — which is what make-icons.mjs computes
+  for the normal foreground. Using the coverage directly as a scale made the
+  themed icon about two thirds the size of the normal one, so on any Android 13+
+  home screen with icon theming on, this app's envelope sat visibly smaller than
+  every neighbour's.
 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
@@ -13,8 +20,8 @@
     <group
         android:pivotX="256"
         android:pivotY="256"
-        android:scaleX="0.45"
-        android:scaleY="0.45">
+        android:scaleX="0.6621"
+        android:scaleY="0.6621">
         <!-- The envelope, as one silhouette: the casing stroke of the brand mark,
              with the two-tone colours dropped. Android only uses this shape. -->
         <path

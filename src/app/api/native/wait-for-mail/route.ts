@@ -44,7 +44,7 @@ const DEFAULT_WAIT_MS = 4 * 60_000;
  *  once or to back off. */
 type Ended = "arrived" | "deadline" | "dropped";
 
-const NOTHING: NewMailBatch = { messages: [], skipped: 0, highestUid: 0 };
+const NOTHING: NewMailBatch = { messages: [], skipped: 0, highestUid: 0, uidValidity: "" };
 
 export async function GET(req: Request) {
   const opened = await openNativeMailbox(req);
@@ -71,7 +71,7 @@ export async function GET(req: Request) {
     // Look first. Anything already above the watermark arrived while nobody was
     // holding a connection — the ordinary case after a back-off, a restart, or
     // simply the second or two between one answer and the next request.
-    let batch = await collectNewMail(client, since, mailbox.uidNext);
+    let batch = await collectNewMail(client, since, mailbox);
     if (batch.messages.length > 0) {
       bell.cancel();
       return answer(email, batch, "arrived");
@@ -87,7 +87,7 @@ export async function GET(req: Request) {
       return answer(email, NOTHING, "dropped");
     }
 
-    batch = await collectNewMail(client, since, client.mailbox ? client.mailbox.uidNext : undefined);
+    batch = await collectNewMail(client, since, client.mailbox || undefined);
     return answer(email, batch, ended);
   } catch (e) {
     return NextResponse.json(
@@ -105,6 +105,7 @@ function answer(email: string, batch: NewMailBatch, ended: Ended) {
     ended,
     count: batch.messages.length,
     skipped: batch.skipped,
+    uidValidity: batch.uidValidity,
     highestUid: batch.highestUid,
     messages: batch.messages,
   });

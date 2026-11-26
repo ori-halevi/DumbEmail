@@ -33,12 +33,13 @@ export async function GET(req: Request) {
 
   try {
     const mailbox = await client.mailboxOpen("INBOX", { readOnly: true });
-    const batch = await collectNewMail(client, since, mailbox.uidNext);
+    const batch = await collectNewMail(client, since, mailbox);
     return NextResponse.json({
       email,
       ended: "checked",
       count: batch.messages.length,
       skipped: batch.skipped,
+      uidValidity: batch.uidValidity,
       highestUid: batch.highestUid,
       messages: batch.messages,
     });

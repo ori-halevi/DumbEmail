@@ -32,3 +32,28 @@ export function writePrefsCookie(prefs: Partial<Prefs>): void {
     /* cookies disabled — prefs still live in state, localStorage and the DB */
   }
 }
+
+/**
+ * Keep the device half of the cookie, drop the account half.
+ *
+ * For a "fresh start" wipe: the mailbox's settings go with the mailbox, while
+ * the theme and the language stay, because the person and the screen have not
+ * changed.
+ *
+ * NOT used when switching accounts — there the server answers with a
+ * Set-Cookie, so anything written here would simply be overwritten a moment
+ * later. See prefsForAccountSwitch.
+ */
+export function keepOnlyDevicePrefs(): void {
+  try {
+    // parseRAWPrefsCookie: document.cookie is percent-encoded, and parsing it
+    // as plain JSON throws — which would look like "no preferences" and make
+    // this function erase the cookie it was asked to prune.
+    const current = parseRawPrefsCookie(
+      document.cookie.match(new RegExp(`(?:^|; )${PREFS_COOKIE}=([^;]*)`))?.[1],
+    );
+    writePrefsCookie(deviceScoped(current));
+  } catch {
+    /* nothing readable to prune */
+  }
+}

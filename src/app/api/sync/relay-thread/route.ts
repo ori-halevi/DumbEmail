@@ -1,4 +1,10 @@
 import { NextResponse } from "next/server";
+// NOTE on Buffer.from() around BLOB columns below: better-sqlite3 returns a
+// Buffer, node:sqlite (the Android engine) returns a plain Uint8Array. Only
+// Buffer has the base64 encoding, so `.toString("base64")` on the latter
+// returns "137,80,78,71…" — a decimal byte list that decodes to nothing. It
+// fails quietly: the client's atob throws, the part is skipped, and every
+// inline image falls back to a full round trip instead of the cached bytes.
 import type { NextRequest } from "next/server";
 import { requireActiveAccount } from "@/lib/auth/session";
 import { createMemoryDb, runWithDb } from "@/lib/db";
@@ -134,7 +140,7 @@ export async function POST(req: NextRequest) {
         messageId: r.message_id,
         index: r.idx,
         contentType: r.content_type,
-        dataBase64: r.data.toString("base64"),
+        dataBase64: Buffer.from(r.data).toString("base64"),
       });
     }
     const messageDTOs = msgs.map(messageDTO);

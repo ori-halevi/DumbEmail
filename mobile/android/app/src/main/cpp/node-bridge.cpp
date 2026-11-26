@@ -73,7 +73,7 @@ static void* log_tail(void*) {
 // Going through a file removes the race: once write() returns, the bytes are the
 // kernel's and survive the process. The tail thread is then only a convenience
 // for watching live, and losing its tail costs nothing.
-static void redirect_stdio_to_file(const std::string& log_path) {
+static void redirect_stdio_to_file(const std::string& log_path, bool tail_to_logcat) {
   setvbuf(stdout, nullptr, _IOLBF, 0);  // line-buffered: flush per console.log
   setvbuf(stderr, nullptr, _IONBF, 0);  // unbuffered: never lose a crash message
 
@@ -88,7 +88,17 @@ static void redirect_stdio_to_file(const std::string& log_path) {
   LOGI("node stdout/stderr -> %s", log_path.c_str());
 
   g_log_path = log_path;
-  if (pthread_create(&g_log_thread, nullptr, log_tail, nullptr) == 0) {
+  // Only when someone is actually watching. This thread wakes five times a
+  // second for the life of the process, and the process is deliberately kept
+  // alive for hours by the foreground service — so in a release build it is a
+  // permanent battery cost for output nobody can read. The file still has
+  // everything either way; this only mirrors it into logcat.
+  // Passed in, NOT read from the environment: this runs before the env array is
+  // applied with setenv(), so getenv() here would always answer "unset" and the
+  // tail would be silently off even in a debug build.
+  if (!tail_to_logcat) {
+    LOGI("log tail disabled; node output is in the file only");
+  } else if (pthread_create(&g_log_thread, nullptr, log_tail, nullptr) == 0) {
     pthread_detach(g_log_thread);
   } else {
     LOGE("log tail thread failed to start; the file still has everything");
@@ -194,13 +204,14 @@ Java_com_dumbemail_app_NodeRuntime_nativeStart(
   }
 
   // Redirect stdio BEFORE anything node-related can write, but only after we
-  // know where the log goes.
+  // know where the log goes — and whether anyone is watching it.
+  std::string log_path;
+  bool tail_to_logcat = false;
   for (const auto& kv : vars) {
-    if (kv.first == "DE_LOG_PATH" && !kv.second.empty()) {
-      redirect_stdio_to_file(kv.second);
-      break;
-    }
+    if (kv.first == "DE_LOG_PATH") log_path = kv.second;
+    else if (kv.first == "DE_LOG_TAIL" && !kv.second.empty()) tail_to_logcat = true;
   }
+  if (!log_path.empty()) redirect_stdio_to_file(log_path, tail_to_logcat);
 
   for (const auto& kv : vars) {
     if (kv.first.empty()) continue;

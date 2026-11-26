@@ -52,7 +52,20 @@ const svg = readFileSync(SOURCE, "utf8");
 
 /** The envelope on its own: everything but the rounded background plate. */
 function artwork() {
-  const body = svg.slice(svg.indexOf("<g stroke-width=\"30\""), svg.lastIndexOf("</svg>"));
+  // Fail loudly if the mark is ever re-exported in a shape this does not
+  // recognise. `indexOf` returns -1 on a miss and `slice(-1)` then yields a
+  // one-character body, so the script would cheerfully write blank launcher
+  // icons and report success — in a tree whose other scripts fail on purpose.
+  const start = svg.indexOf('<g stroke-width="30"');
+  const end = svg.lastIndexOf("</svg>");
+  if (start < 0 || end < start) {
+    throw new Error(
+      `cannot find the envelope group in ${SOURCE}.
+` +
+        "  The mark was re-exported in a different shape; update this slice.",
+    );
+  }
+  const body = svg.slice(start, end);
   const scale = (FOREGROUND_COVERAGE * 512) / ART_SPAN;
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <g transform="translate(256 256) scale(${scale.toFixed(4)}) translate(-256 -256)">
