@@ -464,6 +464,101 @@ console.log("Hebrew mail dates (no Intl, small-icu safe):");
   }
 }
 
+// ── The local layer, projected onto what the screens read ──────────────
+// These run the REAL statements against the REAL schema, because the failures
+// here are ones reading cannot catch: a clause SQLite refuses to parse, a
+// parameter in the wrong position, a sub-select that silently matches nothing.
+function checkStateProjection() {
+  console.log("");
+  console.log("local-layer projection (real SQL, real schema):");
+
+  // Its OWN rows, rather than the shared fixtures: this ran before those
+  // existed and quietly tested nothing against an empty table. A check that
+  // depends on another check having run first is a check that will lie later.
+  // Explicit SQL rather than insertRowColumnAware, which pins every row to the
+  // shared account `A` — so these would have landed in the wrong account and
+  // INSERT OR IGNORE would have swallowed it, leaving the checks below passing
+  // against nothing.
+  const ACC = "state-acct";
+  const now = Date.now();
+  db.prepare(
+    `INSERT INTO accounts (id, email, app_password_enc, imap_host, imap_port, created_at, status, auth_type)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(ACC, "state@x.com", "enc", "imap.x", 993, now, "active", "password");
+  db.prepare(`INSERT INTO contacts (id, account_id, email, name) VALUES (?, ?, ?, ?)`).run(
+    "sc1",
+    ACC,
+    // Deliberately mixed case: addresses are matched case-insensitively.
+    "Bob@X.com",
+    "Bob",
+  );
+  db.prepare(
+    `INSERT INTO threads (id, account_id, contact_id, thread_key, subject) VALUES (?, ?, ?, ?, ?)`,
+  ).run("st1", ACC, "sc1", "mid:<AbC@x>", "hi");
+
+  const contactStep = `INSERT INTO contact_state (account_id, contact_id, pinned, custom_name)
+    SELECT ?, id, ?, ? FROM (SELECT id FROM contacts WHERE account_id = ? AND LOWER(email) = ?) WHERE true
+    ON CONFLICT(account_id, contact_id) DO UPDATE SET pinned = excluded.pinned, custom_name = excluded.custom_name`;
+  const threadStep = `INSERT INTO thread_state (account_id, thread_id, pinned)
+    SELECT ?, id, ? FROM (SELECT id FROM threads WHERE account_id = ? AND thread_key = ?) WHERE true
+    ON CONFLICT(account_id, thread_id) DO UPDATE SET pinned = excluded.pinned`;
+
+  check("the projection statement is one SQLite will accept", () => {
+    // `INSERT ... SELECT ... ON CONFLICT` does not parse without a WHERE to end
+    // the select on — SQLite cannot otherwise tell which clause the ON CONFLICT
+    // belongs to. Dropping that `WHERE true` as noise breaks every write here.
+    db.prepare(contactStep);
+    db.prepare(threadStep);
+  });
+
+  check("a decision reaches the row the screens read", () => {
+    db.prepare(contactStep).run(ACC, 1, "בוב מהעבודה", ACC, "bob@x.com");
+    const row = db
+      .prepare(`SELECT pinned, custom_name FROM contact_state WHERE contact_id = 'sc1'`)
+      .get() as { pinned: number; custom_name: string };
+    if (row?.pinned !== 1 || !row.custom_name) throw new Error(JSON.stringify(row));
+  });
+
+  check("a decision about an UNSYNCED conversation waits instead of vanishing", () => {
+    // The reason local_state and thread_state are separate tables. On a new
+    // device every decision arrives before the mail it refers to.
+    const before = (db.prepare(`SELECT COUNT(*) n FROM thread_state`).get() as { n: number }).n;
+    db.prepare(threadStep).run(ACC, 1, ACC, "mid:<not-synced-here@x>");
+    const after = (db.prepare(`SELECT COUNT(*) n FROM thread_state`).get() as { n: number }).n;
+    if (after !== before) throw new Error("it invented a row for a thread that is not here");
+  });
+
+  check("a thread key is matched case-sensitively", () => {
+    // It is "mid:<Message-ID>", and a Message-ID is case-sensitive. Folding it
+    // like an address would match nothing, so every pin and rename on a
+    // conversation would quietly disappear.
+    db.prepare(threadStep).run(ACC, 1, ACC, "mid:<AbC@x>");
+    db.prepare(threadStep).run(ACC, 0, ACC, "mid:<abc@x>");
+    const row = db.prepare(`SELECT pinned FROM thread_state WHERE thread_id = 'st1'`).get() as {
+      pinned: number;
+    };
+    if (row?.pinned !== 1) {
+      throw new Error(`a differently-cased key matched the same thread: ${JSON.stringify(row)}`);
+    }
+  });
+
+  check("an older record cannot overwrite a newer local decision", () => {
+    // A reply from the mailbox can arrive after the user has changed the same
+    // field again on this device.
+    const w = `INSERT INTO local_state (account_id, key, field, value, ts, device)
+      VALUES (?,?,?,?,?,?) ON CONFLICT(account_id, key, field) DO UPDATE SET
+        value = excluded.value, ts = excluded.ts, device = excluded.device
+      WHERE excluded.ts > local_state.ts
+         OR (excluded.ts = local_state.ts AND excluded.device > local_state.device)`;
+    db.prepare(w).run(ACC, "contact:bob@x.com", "pinned", "true", 200, "phone");
+    db.prepare(w).run(ACC, "contact:bob@x.com", "pinned", "false", 100, "laptop");
+    const row = db
+      .prepare(`SELECT value, ts FROM local_state WHERE key = 'contact:bob@x.com'`)
+      .get() as { value: string; ts: number };
+    if (row?.ts !== 200 || row.value !== "true") throw new Error(JSON.stringify(row));
+  });
+}
+
 // ── The local layer, merged across devices ───────────────────────────────────
 // This travels in the user's own mailbox, so every device folds the same log and
 // they must all reach the same answer. A merge that is order-dependent, or that
@@ -843,6 +938,7 @@ async function checkAsync(name: string, fn: () => Promise<void>) {
 
 async function main() {
   checkStateMerge();
+  checkStateProjection();
   checkWatermark();
   checkPrefScopes();
   checkLocators();

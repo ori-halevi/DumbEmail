@@ -284,6 +284,46 @@ CREATE TABLE IF NOT EXISTS sync_state (
   last_sync_at     INTEGER,
   PRIMARY KEY(account_id, mailbox)
 );
+
+-- The 🟡 local layer, merged: the authoritative record of every decision the
+-- user has made ON TOP of their mail, from any of their devices.
+--
+-- Keyed by NATURAL keys ("contact:bob@x.com", "thread:mid:<a@x>") rather than by
+-- the local contact/thread ids, because those are derived from an account id
+-- that is a randomUUID() per database — the same mailbox has different ones on a
+-- phone and a laptop. See lib/state-sync/model.ts.
+--
+-- contact_state and thread_state remain what the screens read; they are a
+-- PROJECTION of this, re-applied after every sync. That split is what lets a
+-- decision about a conversation this device has not synced yet survive until it
+-- has: the record is kept here, and lands when the row appears.
+CREATE TABLE IF NOT EXISTS local_state (
+  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  key        TEXT NOT NULL,
+  field      TEXT NOT NULL,
+  -- JSON-encoded, so that null (cleared), false, 0 and "" stay distinguishable
+  -- from each other and from "never set".
+  value      TEXT,
+  ts         INTEGER NOT NULL,
+  device     TEXT NOT NULL,
+  PRIMARY KEY (account_id, key, field)
+);
+
+-- Decisions made on THIS device that have not reached the mailbox yet.
+--
+-- One row per field, replaced rather than appended: the merge is last-write-wins
+-- per field, so only the newest pending value for a field has any effect, and
+-- keeping the rest would send a history nobody reads. That also bounds the table
+-- by the size of the layer instead of by how often the user fiddles.
+CREATE TABLE IF NOT EXISTS state_outbox (
+  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  key        TEXT NOT NULL,
+  field      TEXT NOT NULL,
+  value      TEXT,
+  ts         INTEGER NOT NULL,
+  device     TEXT NOT NULL,
+  PRIMARY KEY (account_id, key, field)
+);
 `;
 
 // The mail tables, by name — used to (a) strip/verify them OFF the server disk DB
@@ -298,6 +338,11 @@ export const MAIL_TABLES = [
   "contact_state",
   "contacts",
   "sync_state",
+  // The local layer is ABOUT the user's mail — the names they gave their
+  // correspondents, the subjects they renamed — so it belongs on the same side
+  // of the line as the mail itself and is dropped from the server's disk DB.
+  "local_state",
+  "state_outbox",
 ] as const;
 
 // The FULL schema (durable + mail) — for the browser OPFS worker and the relay's
