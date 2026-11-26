@@ -177,8 +177,55 @@ export interface StateDoc {
   ops: StateOp[];
 }
 
+/**
+ * The line that separates the explanation from the data.
+ *
+ * The record is a plain-text message whose body is READ BY A PERSON FIRST and
+ * by the app second. That order is the point: this folder sits in the user's own
+ * mailbox, where they will meet it in Gmail as an unfamiliar label full of
+ * unfamiliar messages — and an opaque message is a message you delete. A blob of
+ * JSON explains nothing; a few sentences that say what this is and what deleting
+ * it costs are the only warning that reaches the moment the decision is made.
+ *
+ * One marker line rather than a multipart message, because the reader then has
+ * no boundary parsing to get wrong, and the human half stays readable in every
+ * mail client without one of them deciding to show the JSON instead.
+ */
+export const DATA_MARKER = "----- DumbEmail data below. Do not edit. -----";
+
+/**
+ * What a person sees when they open one of these.
+ *
+ * Hebrew and English as separate paragraphs, never mixed in one sentence —
+ * plain-text mail gives no control over bidi, so an inlined English run inside a
+ * Hebrew line is exactly the tear the app's own rule forbids.
+ */
+const EXPLANATION = [
+  "ההודעה הזאת נוצרה על ידי אפליקציית הדואר שלך, והיא לא נשלחה לאף אחד.",
+  "היא שומרת את ההגדרות שלך: שמות שנתת לאנשים, שיחות שנעצו, השתקות ומחיקות.",
+  "כך ההגדרות עוברות בין המכשירים שלך בלי שאף שרת יחזיק אותן.",
+  "",
+  "מחיקת התיקייה הזאת תמחק את ההגדרות האלה. הדואר עצמו לא ייפגע.",
+  "",
+  "This message was created by your mail app and was never sent to anyone.",
+  "It stores your settings: the names you gave people, pinned conversations,",
+  "mutes and deletions, so they can travel between your own devices without",
+  "any server holding them.",
+  "",
+  "Deleting this folder deletes those settings. Your mail itself is untouched.",
+];
+
+/** Mail line endings. */
+const CRLF = "\r\n";
+
+/** The body of a record: the explanation, the marker, then the data. */
 export function encodeDoc(ops: StateOp[]): string {
-  return JSON.stringify({ v: 1, ops } satisfies StateDoc);
+  return [
+    ...EXPLANATION,
+    "",
+    DATA_MARKER,
+    JSON.stringify({ v: 1, ops } satisfies StateDoc),
+  ].join(CRLF);
 }
 
 /**
@@ -191,9 +238,22 @@ export function encodeDoc(ops: StateOp[]): string {
  * layer, so anything unreadable is skipped and the rest still merges.
  */
 export function decodeDoc(text: string): StateOp[] {
+  // Everything after the FIRST marker is the data.
+  //
+  // First, not last: the explanation above it is fixed text that never contains
+  // the marker, but the DATA can — a contact the user named after it, say. With
+  // lastIndexOf this split in the middle of its own JSON and dropped the whole
+  // batch of settings silently. Found by the self-test, not by reading it.
+  //
+  // A record written before the explanation existed has no marker at all and is
+  // pure JSON, so fall back to the whole body rather than stranding settings the
+  // user already has.
+  const at = text.indexOf(DATA_MARKER);
+  const json = at === -1 ? text : text.slice(at + DATA_MARKER.length);
+
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    parsed = JSON.parse(json.trim());
   } catch {
     return [];
   }

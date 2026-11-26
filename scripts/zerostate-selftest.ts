@@ -20,6 +20,7 @@ import { safeWatermark } from "../src/lib/native/new-mail";
 import {
   compact,
   contactKey,
+  DATA_MARKER,
   decodeDoc,
   encodeDoc,
   mergeOps,
@@ -571,6 +572,37 @@ function checkStateMerge() {
     }
     const mixed = JSON.stringify({ v: 1, ops: [op(KEY, "pinned", true, 1, "a"), { k: 5 }] });
     if (decodeDoc(mixed).length !== 1) throw new Error("one bad op discarded the good ones");
+  });
+
+  check("the record WARNS the reader before it carries any data", () => {
+    // This is the only warning that reaches the moment the decision is made:
+    // the user meets this folder in Gmail, not in the app. Losing the text to a
+    // refactor would leave an opaque blob, and an opaque message is one you
+    // delete — taking every name they ever gave anyone with it.
+    const body = encodeDoc([op(KEY, "pinned", true, 1, "a")]);
+    const explanation = body.slice(0, body.indexOf(DATA_MARKER));
+    if (!explanation.includes("מחיקת")) throw new Error("the Hebrew warning is gone");
+    if (!/Deleting this folder/i.test(explanation)) {
+      throw new Error("the English warning is gone");
+    }
+    if (body.indexOf(DATA_MARKER) <= 0) {
+      throw new Error("the data must come AFTER the explanation, not before it");
+    }
+  });
+
+  check("an older record with no explanation still reads", () => {
+    // Records written before the explanation existed are pure JSON. Refusing
+    // them would strand settings the user already has.
+    const legacy = JSON.stringify({ v: 1, ops: [op(KEY, "pinned", true, 1, "a")] });
+    if (decodeDoc(legacy).length !== 1) throw new Error("a legacy record was stranded");
+  });
+
+  check("a marker inside the DATA does not confuse the reader", () => {
+    const tricky = op(KEY, "custom_name", `a name containing ${DATA_MARKER}`, 1, "a");
+    const back = decodeDoc(encodeDoc([tricky]));
+    if (back.length !== 1 || back[0].v !== tricky.v) {
+      throw new Error(`lost to its own marker: ${JSON.stringify(back)}`);
+    }
   });
 
   check("a document round-trips", () => {
