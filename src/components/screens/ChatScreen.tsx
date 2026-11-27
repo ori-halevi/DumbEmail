@@ -6062,15 +6062,117 @@ function Bubble({
     if (pressTimer.current) clearTimeout(pressTimer.current);
     pressTimer.current = null;
   };
-  const onTouchStart = (e: React.TouchEvent) => {
-    if (pending) return;
+  // The pointer stream is the one that always finishes.
+  //
+  // When the WebView claims a gesture for itself it fires `pointercancel` —
+  // but, at least on this engine, no `touchcancel`. A bubble mid-swipe would
+  // then sit stranded with no finger left to free it (measured: one touchstart,
+  // one touchmove, and nothing more). So the end of a gesture is taken from
+  // whichever stream reports it first, and the touch handlers below are left to
+  // do the actual tracking.
+  // ── The gesture, driven by POINTER events ─────────────────────────────────
+  //
+  // Touch events are not delivered reliably here. Measured on the device: a
+  // swipe that begins on the body of a message produces exactly one touchstart
+  // and one touchmove, and then nothing — no touchend, no touchcancel — because
+  // the WebView decides the finger is its own (the mail's paper canvas is
+  // horizontally scrollable, and its own text selection is waiting on the same
+  // pixels). The bubble was left stranded mid-swipe with no event left to free
+  // it, which is exactly what it looked like.
+  //
+  // The POINTER stream survives all of that: it finishes with pointerup, or
+  // says so with pointercancel. So the gesture reads pointers, and move/up/
+  // cancel are listened for on the WINDOW — the original target can be
+  // re-rendered, detached or claimed, and the gesture still ends.
+  const release = useRef<(() => void) | null>(null);
+  useEffect(() => () => release.current?.(), []);
+
+  const resetSwipe = () => {
+    swipeXRef.current = 0;
+    setSwiping(false);
+    setSwipeX(0);
+  };
+
+  /** The gesture was taken away rather than completed: no reply. */
+  const abortGesture = () => {
+    release.current?.();
+    cancelPress();
+    touchRef.current = null;
+    resetSwipe();
+  };
+
+  const finishGesture = () => {
+    release.current?.();
+    cancelPress();
+    lastTouchRef.current = Date.now();
+    const start = touchRef.current;
+    touchRef.current = null;
+    if (start?.mode === "swipe") {
+      if (swipeXRef.current >= SWIPE_TRIGGER && !selectionMode) onReply();
+      suppressClickRef.current = true;
+    }
+    resetSwipe();
+  };
+
+  const trackPointer = (id: number) => {
+    const onMove = (e: PointerEvent) => {
+      if (e.pointerId !== id) return;
+      const startPoint = touchRef.current;
+      if (!startPoint) return;
+      const dx = e.clientX - startPoint.x;
+      const dy = e.clientY - startPoint.y;
+      if (startPoint.mode === "none" && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) {
+        cancelPress(); // any travel cancels the long-press
+        startPoint.mode = Math.abs(dx) > Math.abs(dy) ? "swipe" : "scroll";
+      }
+      if (startPoint.mode === "swipe" && !selectionMode) {
+        // Only a swipe in the conventional (rightward) direction arms reply, so
+        // scrolling wide content the other way never pops a stray reply chip.
+        const clamped = Math.max(0, Math.min(90, dx));
+        swipeXRef.current = clamped;
+        setSwiping(true);
+        setSwipeX(clamped);
+      }
+    };
+    const onUp = (e: PointerEvent) => {
+      if (e.pointerId !== id) return;
+      finishGesture();
+    };
+    const onCancel = (e: PointerEvent) => {
+      if (e.pointerId !== id) return;
+      abortGesture();
+    };
+    // A second finger is a pinch (the rich-mail bubble reads it as "open this
+    // properly"), never a swipe — so the swipe gives way rather than tracking
+    // one finger of it.
+    const onExtra = (e: PointerEvent) => {
+      if (e.pointerId !== id && e.pointerType === "touch") abortGesture();
+    };
+    window.addEventListener("pointermove", onMove, true);
+    window.addEventListener("pointerup", onUp, true);
+    window.addEventListener("pointercancel", onCancel, true);
+    window.addEventListener("pointerdown", onExtra, true);
+    release.current = () => {
+      window.removeEventListener("pointermove", onMove, true);
+      window.removeEventListener("pointerup", onUp, true);
+      window.removeEventListener("pointercancel", onCancel, true);
+      window.removeEventListener("pointerdown", onExtra, true);
+      release.current = null;
+    };
+  };
+
+  const onPointerDown = (e: React.PointerEvent) => {
+    // Mouse and pen keep their own affordances (hover actions, right-click);
+    // this gesture is the touch one.
+    if (pending || e.pointerType !== "touch") return;
+    release.current?.();
     lastTouchRef.current = Date.now();
     // A fresh gesture. A swipe or long-press usually ends WITHOUT a synthesized
     // click, so the suppress flag it armed would otherwise linger and eat the next
     // genuine tap — typically on a link, which then silently did nothing.
     suppressClickRef.current = false;
-    const t = e.touches[0];
-    touchRef.current = { x: t.clientX, y: t.clientY, mode: "none" };
+    touchRef.current = { x: e.clientX, y: e.clientY, mode: "none" };
+    trackPointer(e.pointerId);
     if (!selectionMode) {
       pressTimer.current = setTimeout(() => {
         // If the long-press already produced a text selection, the user is
@@ -6085,68 +6187,7 @@ function Bubble({
       }, 500);
     }
   };
-  const onTouchMove = (e: React.TouchEvent) => {
-    const start = touchRef.current;
-    if (!start) return;
-    // Two fingers on a message is a pinch (the rich-mail bubble reads it as
-    // "open this properly"), never a swipe-to-reply. Abandon the gesture rather
-    // than track one finger of it.
-    if (e.touches.length > 1) {
-      cancelPress();
-      touchRef.current = null;
-      swipeXRef.current = 0;
-      setSwipeX(0);
-      return;
-    }
-    const t = e.touches[0];
-    const dx = t.clientX - start.x;
-    const dy = t.clientY - start.y;
-    if (start.mode === "none" && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) {
-      cancelPress(); // any travel cancels the long-press
-      start.mode = Math.abs(dx) > Math.abs(dy) ? "swipe" : "scroll";
-    }
-    if (start.mode === "swipe" && !selectionMode) {
-      // Only a swipe in the conventional (rightward) direction arms reply, so
-      // scrolling wide content the other way never pops a stray reply chip.
-      const clamped = Math.max(0, Math.min(90, dx));
-      swipeXRef.current = clamped;
-      setSwiping(true);
-      setSwipeX(clamped);
-    }
-  };
-  /**
-   * The half of a gesture that was missing. A touch sequence does not always
-   * end with touchend: the WebView takes the gesture over whenever it decides
-   * the finger belongs to IT — a scroll it wants to own, or its own text
-   * selection inside a message body — and sends `touchcancel` instead. Without
-   * this, `onTouchEnd` never ran, the bubble kept whatever offset it had, and
-   * the swipe looked STUCK half-open. It happened mostly on swipes that began
-   * on the body of a message, which is exactly where the selection machinery
-   * is waiting.
-   *
-   * No reply is fired here: the gesture was taken away, not completed.
-   */
-  const onTouchCancel = () => {
-    cancelPress();
-    touchRef.current = null;
-    swipeXRef.current = 0;
-    setSwiping(false);
-    setSwipeX(0);
-  };
 
-  const onTouchEnd = () => {
-    cancelPress();
-    lastTouchRef.current = Date.now();
-    const start = touchRef.current;
-    touchRef.current = null;
-    if (start?.mode === "swipe") {
-      if (swipeXRef.current >= SWIPE_TRIGGER && !selectionMode) onReply();
-      suppressClickRef.current = true;
-    }
-    swipeXRef.current = 0;
-    setSwiping(false);
-    setSwipeX(0);
-  };
   const onClickCapture = (e: React.MouseEvent) => {
     if (suppressClickRef.current) {
       suppressClickRef.current = false;
@@ -6224,10 +6265,7 @@ function Bubble({
       // Without this it keeps the right to claim a sideways drag mid-way —
       // which is the other half of why a swipe could end up stranded.
       style={{ touchAction: "pan-y" }}
-      onTouchStart={onTouchStart}
-      onTouchMove={onTouchMove}
-      onTouchEnd={onTouchEnd}
-      onTouchCancel={onTouchCancel}
+      onPointerDown={onPointerDown}
       onClickCapture={onClickCapture}
       onContextMenu={onContextMenu}
     >

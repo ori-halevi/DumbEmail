@@ -255,6 +255,23 @@ export function HtmlBody({
       } else {
         fit.style.zoom = applied < 1 ? String(applied) : "";
       }
+      // ── and give the horizontal axis back when nothing is scrolling ────────
+      //
+      // The paper canvas is `overflow-x: auto` (the escape hatch for mail the
+      // fit scale could not shrink enough). A scrollable axis BELONGS to the
+      // browser: a sideways drag that starts inside the mail is claimed as a
+      // scroll of this box, and the WebView then kills the touch sequence —
+      // without a touchcancel, so swipe-to-reply was left stranded mid-swipe.
+      // It did this even when scrollWidth === clientWidth, i.e. with nothing to
+      // scroll at all, which is why the failure looked random and only ever
+      // happened on swipes that began on the body of a message.
+      //
+      // So the axis is reserved only while it is really needed.
+      const box = ref.current;
+      if (box) {
+        const overflowing = box.scrollWidth - box.clientWidth > 1;
+        box.style.touchAction = overflowing ? "" : "pan-y";
+      }
     };
     measure();
 
