@@ -163,21 +163,48 @@ function safeFontSize(raw: string | null | undefined): string | null {
   return n > 0 && n <= 3 ? `${m[1]}${unit}` : null; // em/rem
 }
 
+// <font size> is the 1..7 scale from 1995, and plenty of mail systems still
+// emit it — Interactive Brokers' per-message reference line is a `size="1"`
+// footnote. CSS has no equivalent property, so it is mapped to the sizes
+// browsers themselves use for that scale; without this the tag survives with
+// its colour and loses its size, and a footnote the sender wanted whispered is
+// read out at body size.
+const LEGACY_FONT_PX = ["10px", "13px", "16px", "18px", "24px", "32px", "48px"];
+
+function legacyFontSize(raw: string | null | undefined): string | null {
+  const v = (raw ?? "").trim();
+  if (!v) return null;
+  let n: number;
+  // Relative forms count from 3, the default size.
+  if (/^[+-][1-7]$/.test(v)) n = 3 + parseInt(v, 10);
+  else if (/^[1-7]$/.test(v)) n = parseInt(v, 10);
+  else return null;
+  n = Math.min(7, Math.max(1, n));
+  return LEGACY_FONT_PX[n - 1];
+}
+
+// `size` and `face` are only ever font attributes here: `size` also exists on
+// <hr>, where it means a thickness in pixels, and reading it as a font size
+// there would be nonsense.
+const isFontTag = (tag: string) => tag.toLowerCase() === "font";
+
 // The presentation we preserve inline: a safe text/background color plus the
 // author's font family and (clamped) size — pulled from a tag's style/color/
 // bgcolor and re-emitted as a minimal style="". Keeps colorful AND custom-font
 // messages faithful (both incoming mail and our own composer output, whose
 // font/size preference would otherwise be stripped on the round-trip).
-function colorStyle(attrs: string): string {
+function colorStyle(attrs: string, tag = ""): string {
   const style = getAttr(attrs, "style") ?? "";
   const fg = /(?:^|;)\s*color\s*:\s*([^;]+)/i.exec(style)?.[1];
   const bg = /(?:^|;)\s*background(?:-color)?\s*:\s*([^;]+)/i.exec(style)?.[1];
   const fam = /(?:^|;)\s*font-family\s*:\s*([^;]+)/i.exec(style)?.[1];
   const size = /(?:^|;)\s*font-size\s*:\s*([^;]+)/i.exec(style)?.[1];
+  const legacy = isFontTag(tag);
   const color = safeColor(fg ?? getAttr(attrs, "color"));
   const background = safeColor(bg ?? getAttr(attrs, "bgcolor"));
-  const family = safeFontFamily(fam);
-  const fontSize = safeFontSize(size);
+  const family = safeFontFamily(fam ?? (legacy ? getAttr(attrs, "face") : null));
+  const fontSize =
+    safeFontSize(size) ?? (legacy ? legacyFontSize(getAttr(attrs, "size")) : null);
   const parts: string[] = [];
   if (color) parts.push(`color:${color}`);
   if (background) parts.push(`background-color:${background}`);
@@ -246,7 +273,7 @@ function safeCssValue(v: string): string | null {
 
 // Build a vetted style="" from a tag's inline style + legacy presentation
 // attributes (align/valign/bgcolor/width/height/color), property-allowlisted.
-function fidelityStyle(attrs: string): string {
+function fidelityStyle(attrs: string, tag = ""): string {
   const decls: string[] = [];
   const seen = new Set<string>();
   const push = (prop: string, val: string | null | undefined) => {
@@ -271,6 +298,10 @@ function fidelityStyle(attrs: string): string {
   if (valign && /^(top|middle|bottom|baseline)$/i.test(valign)) push("vertical-align", valign);
   push("background-color", safeColor(getAttr(attrs, "bgcolor")));
   push("color", safeColor(getAttr(attrs, "color")));
+  if (isFontTag(tag)) {
+    push("font-size", legacyFontSize(getAttr(attrs, "size")));
+    push("font-family", safeFontFamily(getAttr(attrs, "face")));
+  }
   for (const dim of ["width", "height"] as const) {
     const raw = (getAttr(attrs, dim) ?? "").trim();
     if (/^\d{1,5}$/.test(raw)) push(dim, `${raw}px`);
@@ -388,7 +419,7 @@ export function sanitizeEmailHtml(html: string, opts: SanitizeOptions = {}): str
       }
       // Every other allowed tag — emitted with a safe style (colours only inline,
       // or the broader presentational set in fidelity mode) and table spans.
-      const style = opts.fidelity ? fidelityStyle(attrs) : colorStyle(attrs);
+      const style = opts.fidelity ? fidelityStyle(attrs, name) : colorStyle(attrs, name);
       const extra = opts.fidelity && (name === "td" || name === "th") ? spanAttrs(attrs) : "";
       return `<${name}${style}${extra}>`;
     },

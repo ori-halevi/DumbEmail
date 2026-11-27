@@ -12,6 +12,7 @@ import { stableId as serverStableId, STABLE_ID_LEN } from "../src/lib/sync/stabl
 import { createMemoryDb, runWithDb } from "../src/lib/db";
 import { getMessagesMissingBody, setMessageBody } from "../src/lib/db/queries";
 import { toReaderHtml } from "../src/lib/mail/reader";
+import { sanitizeEmailHtml } from "../src/lib/mail/html";
 import { findLinks, firstUrl, linkifyHtml } from "../src/lib/mail/linkify";
 import { formatHebrewDateTime } from "../src/lib/mail/hebrew-date";
 import { LOCATOR_PARAMS, parseLocator, threadKeyCandidates } from "../src/lib/native/mail-locator";
@@ -809,6 +810,36 @@ function checkWatermark() {
 // and the worker is a COPY in public/ rather than something the bundler
 // resolves. A dependency bump would therefore break every file preview, at
 // runtime, on the phone — with nothing in the build to say so.
+// A sender who writes <font size="1"> means a footnote. The tag survives the
+// sanitizer, so losing only its SIZE is the worst of both worlds: the text is
+// still there, shouting, in a place the sender meant to whisper.
+function checkLegacyFontTag() {
+  console.log("");
+  console.log("legacy <font> presentation:");
+
+  const run = (html: string, fidelity: boolean) =>
+    sanitizeEmailHtml(html, fidelity ? { fidelity: true } : {});
+
+  for (const fidelity of [false, true]) {
+    const where = fidelity ? "fidelity" : "bubble";
+    check(`${where}: font size/face/color survive`, () => {
+      const out = run('<font size="1" color="#666666" face="Arial">x</font>', fidelity);
+      for (const want of ["font-size:10px", "color:#666666", "font-family:Arial"]) {
+        if (!out.includes(want)) throw new Error(`${want} missing from ${out}`);
+      }
+    });
+    check(`${where}: a relative size counts from 3`, () => {
+      const out = run('<font size="+2">x</font>', fidelity);
+      if (!out.includes("font-size:24px")) throw new Error(out);
+    });
+    check(`${where}: <hr size> is a thickness, not a font size`, () => {
+      // Reading it as one would be nonsense; `size` is only a font attribute.
+      const out = run('<hr size="2">', fidelity);
+      if (out.includes("font-size")) throw new Error(out);
+    });
+  }
+}
+
 function checkPdfWorker() {
   const copy = "public/pdf.worker.min.mjs";
   const source = "node_modules/pdfjs-dist/build/pdf.worker.min.mjs";
@@ -1127,6 +1158,7 @@ async function main() {
   checkHebrewResources();
   checkNativeAlignment();
   checkPdfWorker();
+  checkLegacyFontTag();
 
   console.log("");
   console.log("stable-id server↔client agreement:");
