@@ -75,7 +75,8 @@ import { fetchAttachmentBlob } from "@/lib/client/attachments";
 import { getSentAttachment, getSentAttachmentBlob } from "@/lib/client/sent-attachments";
 import { haptic } from "@/lib/client/haptics";
 import { toastSuccess, pushToast, toastPending, resolveToast } from "@/lib/client/toast";
-import { saveFile, openFile } from "@/lib/client/save-file";
+import { saveFile } from "@/lib/client/save-file";
+import { FilePreview } from "@/components/FilePreview";
 import { isNativeShell } from "@/lib/client/shell";
 import {
   setPendingForward,
@@ -4431,6 +4432,8 @@ function AudioPlayer({ att, messageId }: { att: AttachmentDTO; messageId: string
 function AttachmentChip({ att, messageId }: { att: AttachmentDTO; messageId: string }) {
   const t = useT();
   const [busy, setBusy] = useState(false);
+  // The bytes being looked at right now, if any — the in-app viewer owns them.
+  const [viewing, setViewing] = useState<Blob | null>(null);
   // Just-sent bytes are cached locally → download straight from the blob (instant,
   // and works before this message's Sent UID is reconciled).
   const cached = getSentAttachment(messageId, att.index);
@@ -4478,29 +4481,29 @@ function AttachmentChip({ att, messageId }: { att: AttachmentDTO; messageId: str
     }
   };
 
-  // The eye: show the file instead of keeping it. Images and audio never reach
-  // this chip (they have their own players), so this is a PDF, a document, a
-  // spreadsheet — exactly the things a WebView cannot draw and the phone's own
-  // apps can. Whatever the bytes cost to get, getting them is the same work a
-  // save does, so the two share it.
+  // The eye: look at the file without leaving the chat. The bytes cost the same
+  // work a save does, so the two share it; what happens to them differs —
+  // FilePreview draws a PDF or a text file here, and hands over only what it
+  // genuinely cannot draw.
   const preview = async () => {
     if (busy) return;
     setBusy(true);
     let revoke: string | null = null;
     try {
-      let src: Blob | string | null = getSentAttachmentBlob(messageId, att.index);
-      if (!src && lazy) {
+      let bytes: Blob | null = getSentAttachmentBlob(messageId, att.index);
+      if (!bytes && lazy) {
         const f = await fetchAttachmentBlob(att.mailbox!, att.imapUid!, att.index);
         if (f) {
-          src = f.blob;
+          bytes = f.blob;
           revoke = f.url;
         }
       }
-      if (!src) src = att.url;
-      const ok = src
-        ? await openFile(src, att.filename ?? "attachment", att.contentType)
-        : false;
-      if (!ok) pushToast({ kind: "warning", message: t("file.previewFailed") });
+      if (!bytes && att.url) {
+        const res = await fetch(att.url, { credentials: "same-origin" });
+        if (res.ok) bytes = await res.blob();
+      }
+      if (bytes) setViewing(bytes);
+      else pushToast({ kind: "warning", message: t("file.previewFailed") });
     } catch {
       pushToast({ kind: "warning", message: t("file.previewFailed") });
     } finally {
@@ -4566,6 +4569,14 @@ function AttachmentChip({ att, messageId }: { att: AttachmentDTO; messageId: str
       >
         <Eye className={`h-4 w-4 ${busy ? "animate-pulse" : ""}`} />
       </button>
+      {viewing && (
+        <FilePreview
+          blob={viewing}
+          filename={att.filename ?? "attachment"}
+          mime={att.contentType}
+          onClose={() => setViewing(null)}
+        />
+      )}
     </div>
   );
 }

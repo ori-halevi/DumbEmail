@@ -951,6 +951,12 @@ export const en = {
   "chat.otp.copied": "Copied",
   "chat.attachment": "Attachment",
   "chat.previewFile": "Preview",
+  "preview.openExternal": "Open in another app",
+  "preview.cantShow": "This file can't be shown here",
+  "preview.failed": "Couldn't open the file",
+  "preview.pages": "{n} pages",
+  "preview.onePage": "One page",
+  "preview.save": "Save",
   // system bubbles
   "chat.subjectChanged": "Subject changed: {subject}",
   "chat.unreadDivider": "Unread messages",

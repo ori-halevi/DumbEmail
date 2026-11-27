@@ -934,6 +934,12 @@ export const he: Messages = {
   "chat.otp.copied": "הועתק",
   "chat.attachment": "קובץ מצורף",
   "chat.previewFile": "תצוגה מקדימה",
+  "preview.openExternal": "פתח באפליקציה אחרת",
+  "preview.cantShow": "את הקובץ הזה אי אפשר להציג כאן",
+  "preview.failed": "לא הצלחנו לפתוח את הקובץ",
+  "preview.pages": "{n} עמודים",
+  "preview.onePage": "עמוד אחד",
+  "preview.save": "שמירה",
   // בועות מערכת
   "chat.subjectChanged": "הנושא שונה: {subject}",
   "chat.unreadDivider": "הודעות שלא נקראו",

@@ -804,6 +804,40 @@ function checkWatermark() {
 //
 // libnode.so is gitignored (84MB), so a clean clone has nothing to check and the
 // guard skips. It is here for the machine that builds the APK.
+// pdf.js refuses to run when the worker it spawns is a different version from
+// the library that spawned it ("API version does not match Worker version"),
+// and the worker is a COPY in public/ rather than something the bundler
+// resolves. A dependency bump would therefore break every file preview, at
+// runtime, on the phone — with nothing in the build to say so.
+function checkPdfWorker() {
+  const copy = "public/pdf.worker.min.mjs";
+  const source = "node_modules/pdfjs-dist/build/pdf.worker.min.mjs";
+  if (!existsSync(source)) return; // no install here; nothing to compare against
+
+  console.log("");
+  console.log("pdf.js worker:");
+  check("public/ copy matches the installed pdfjs-dist", () => {
+    if (!existsSync(copy)) {
+      throw new Error(`${copy} is missing — copy it from ${source}`);
+    }
+    const a = readFileSync(copy);
+    const b = readFileSync(source);
+    if (!a.equals(b)) {
+      throw new Error(`${copy} is stale — copy it again from ${source}`);
+    }
+  });
+  // The fonts and cmaps are fetched by URL at render time, so a missing
+  // directory is not a build error — it is a Hebrew invoice with letters
+  // quietly missing from it.
+  for (const dir of ["standard_fonts", "cmaps"]) {
+    check(`public/pdfjs/${dir} is present`, () => {
+      if (!existsSync(`public/pdfjs/${dir}`)) {
+        throw new Error(`copy node_modules/pdfjs-dist/${dir} to public/pdfjs/${dir}`);
+      }
+    });
+  }
+}
+
 function checkNativeAlignment() {
   const libs = [
     "mobile/android/app/src/main/jniLibs/arm64-v8a/libnode.so",
@@ -1092,6 +1126,7 @@ async function main() {
   checkLocators();
   checkHebrewResources();
   checkNativeAlignment();
+  checkPdfWorker();
 
   console.log("");
   console.log("stable-id server↔client agreement:");
