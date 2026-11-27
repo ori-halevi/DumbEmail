@@ -714,6 +714,8 @@ body.dragging-x * {
      .m-backdrop  a dimmed scrim fading in behind an overlay
      .m-sheet     a bottom sheet rising (a centered modal popping on desktop)
      .m-pop       a dialog / menu / popover scaling in from its anchor
+     .m-expand    a full-screen view growing OUT of the control that opened it
+                  (set transform-origin to that control's point on screen)
      .m-screen    a full-screen overlay entering like a pushed screen
      .m-pane      a desktop pane's content settling in when it changes
      .m-fade      a plain fade (content swapping in place)
@@ -768,6 +770,22 @@ body.dragging-x * {
     transform: scale(0.96);
   }
 }
+/* A whole screen coming out of one button has to travel a real distance to
+   read as that: .m-pop's 6% is right next to a popover's own anchor and
+   invisible at full size. It lands from a third of the way, and leaves back
+   toward the point it came from. */
+@keyframes m-expand-in {
+  from {
+    opacity: 0;
+    transform: scale(0.32);
+  }
+}
+@keyframes m-expand-out {
+  to {
+    opacity: 0;
+    transform: scale(0.42);
+  }
+}
 @keyframes m-push-in {
   from {
     opacity: 0;
@@ -802,6 +820,9 @@ body.dragging-x * {
 .m-pop {
   animation: m-pop-in var(--dur-fast) var(--ease-out) backwards;
 }
+.m-expand {
+  animation: m-expand-in var(--dur) var(--ease-out) backwards;
+}
 .m-screen {
   animation: m-push-in var(--dur) var(--ease-out) backwards;
 }
@@ -832,6 +853,10 @@ body.dragging-x * {
 [data-closing].m-pop {
   animation: m-pop-out var(--dur-fast) var(--ease-in) forwards;
 }
+[data-closing] .m-expand,
+[data-closing].m-expand {
+  animation: m-expand-out var(--dur-fast) var(--ease-in) forwards;
+}
 [data-closing] .m-screen,
 [data-closing].m-screen {
   animation: m-push-out var(--dur-fast) var(--ease-in) forwards;
@@ -840,12 +865,17 @@ body.dragging-x * {
 @media (prefers-reduced-motion: reduce) {
   .m-sheet,
   .m-pop,
+  .m-expand,
   .m-screen,
   .m-pane {
     animation-name: m-fade-in;
   }
   [data-closing] .m-sheet,
+  [data-closing].m-sheet,
   [data-closing] .m-pop,
+  [data-closing].m-pop,
+  [data-closing] .m-expand,
+  [data-closing].m-expand,
   [data-closing] .m-screen,
   [data-closing].m-screen {
     animation-name: m-fade-out;

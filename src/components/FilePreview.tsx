@@ -52,13 +52,19 @@ function isPdf(mime: string, filename: string): boolean {
 }
 
 export function FilePreview({
-  blob,
+  load,
   filename,
   mime,
   origin,
   onClose,
 }: {
-  blob: Blob;
+  /**
+   * Fetches the bytes. A FUNCTION, not a Blob, because the viewer opens on the
+   * tap and loads inside itself — waiting for an attachment to come down from
+   * IMAP first would put a beat between the finger and the window, and the
+   * window would no longer look like it came out of the button.
+   */
+  load: () => Promise<Blob | null>;
   filename: string;
   mime: string;
   /** Screen point the viewer grows out of — the button that opened it. */
@@ -70,6 +76,8 @@ export function FilePreview({
     "loading",
   );
   const [text, setText] = useState("");
+  // Held for the save and hand-over buttons, which need the bytes themselves.
+  const [blob, setBlob] = useState<Blob | null>(null);
   // One entry per page, at scale 1 — enough to reserve the right shape before
   // anything is drawn, so the scrollbar is honest from the first frame.
   const [shapes, setShapes] = useState<{ w: number; h: number }[]>([]);
@@ -90,10 +98,10 @@ export function FilePreview({
   // Every way out of this viewer goes through requestClose, so the exit plays
   // instead of the file blinking out of existence.
   //
-  // .m-pop rather than .m-screen: this is not a screen pushed onto a stack, it
-  // is a file opening out of the eye that was tapped — so it grows from that
-  // point and shrinks back into it. Sliding in from the side would claim a
-  // journey that did not happen.
+  // .m-expand rather than .m-screen: this is not a screen pushed onto a stack,
+  // it is a file opening out of the eye that was tapped — so it grows from that
+  // point and shrinks back into it. (.m-pop was the first attempt and was
+  // nearly invisible: a popover's 6% scale is nothing at full-screen size.)
   const { closing, requestClose } = useAnimatedClose(onClose);
   useBackClose(requestClose);
   useOnEscape(requestClose);
@@ -103,6 +111,13 @@ export function FilePreview({
     let cancelled = false;
     (async () => {
       try {
+        const blob = await load();
+        if (cancelled) return;
+        if (!blob) {
+          setState("failed");
+          return;
+        }
+        setBlob(blob);
         if (isPdf(mime, filename)) {
           // Loaded on demand: the engine is most of a megabyte, and most chats
           // never open one.
@@ -152,7 +167,10 @@ export function FilePreview({
       docRef.current?.destroy?.();
       docRef.current = null;
     };
-  }, [blob, filename, mime]);
+    // `load` is a fresh closure on every render of the chip; re-running this on
+    // it would re-fetch the file forever.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filename, mime]);
 
   // ── drawing ─────────────────────────────────────────────────────────────
   // One page at a time, into the slot already holding its place. A canvas holds
@@ -276,11 +294,13 @@ export function FilePreview({
 
   // ── actions ─────────────────────────────────────────────────────────────
   const handOver = async () => {
+    if (!blob) return;
     const ok = await openFile(blob, filename, mime);
     if (!ok) pushToast({ kind: "warning", message: t("file.previewFailed") });
   };
 
   const keep = async () => {
+    if (!blob) return;
     const ok = await saveFile(blob, filename);
     if (!isNativeShell()) return;
     if (ok) toastSuccess(t("file.saved"));
@@ -289,7 +309,7 @@ export function FilePreview({
 
   return createPortal(
     <div
-      className="m-pop fixed inset-0 z-[120] flex flex-col"
+      className="m-expand fixed inset-0 z-[120] flex flex-col"
       data-closing={closing || undefined}
       style={{
         background: "var(--chat-bg)",
@@ -319,6 +339,8 @@ export function FilePreview({
         <button
           type="button"
           onClick={() => void keep()}
+          disabled={!blob}
+          style={{ opacity: blob ? 1 : 0.4 }}
           aria-label={t("preview.save")}
           className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full active:bg-black/10"
         >
@@ -327,6 +349,8 @@ export function FilePreview({
         <button
           type="button"
           onClick={() => void handOver()}
+          disabled={!blob}
+          style={{ opacity: blob ? 1 : 0.4 }}
           aria-label={t("preview.openExternal")}
           className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full active:bg-black/10"
         >

@@ -63,15 +63,22 @@ function die(message) {
  * socket name carries the PID, so it changes on every app restart, and a stale
  * forward connects happily to nothing.
  */
-async function target() {
+async function target({ quiet = false } = {}) {
+  // `quiet` throws instead of exiting, so a poller can keep waiting. die() ends
+  // the process outright — a try/catch around it catches nothing, which is how
+  // the first version of `up` quit on its first attempt.
+  const stop = (message) => {
+    if (quiet) throw new Error(message);
+    die(message);
+  };
   const devices = adb("devices")
     .split("\n")
     .slice(1)
     .filter((l) => l.trim().endsWith("device"));
-  if (devices.length === 0) die("no phone attached (adb devices is empty)");
+  if (devices.length === 0) stop("no phone attached (adb devices is empty)");
 
   const pid = adb("shell", "pidof", PKG).trim();
-  if (!pid) die(`${PKG} is not running — start it, or: de restart`);
+  if (!pid) stop(`${PKG} is not running — start it, or: de restart`);
 
   try {
     // stderr swallowed: with nothing forwarded yet — the normal first run —
@@ -86,7 +93,7 @@ async function target() {
   // The app's own page, not the about:blank bootstrap or a Custom Tab.
   const page = list.find((t) => t.type === "page" && t.url.includes("127.0.0.1:48291"));
   if (!page) {
-    die(
+    stop(
       "the app's page is not up yet — it may still be booting the server.\n" +
         `targets: ${list.map((t) => t.url || "(blank)").join(", ") || "none"}`,
     );
@@ -132,7 +139,7 @@ function evaluate(wsUrl, expression) {
 /** Like target(), but answers null instead of exiting — for polling. */
 async function tryTarget() {
   try {
-    return await target();
+    return await target({ quiet: true });
   } catch {
     return null;
   }

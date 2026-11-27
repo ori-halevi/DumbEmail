@@ -4433,7 +4433,7 @@ function AttachmentChip({ att, messageId }: { att: AttachmentDTO; messageId: str
   const t = useT();
   const [busy, setBusy] = useState(false);
   // The bytes being looked at right now, if any — the in-app viewer owns them.
-  const [viewing, setViewing] = useState<Blob | null>(null);
+  const [viewing, setViewing] = useState(false);
   // Where the eye was when it was tapped: the viewer grows out of that point.
   const [origin, setOrigin] = useState<{ x: number; y: number } | null>(null);
   // Just-sent bytes are cached locally → download straight from the blob (instant,
@@ -4483,38 +4483,28 @@ function AttachmentChip({ att, messageId }: { att: AttachmentDTO; messageId: str
     }
   };
 
-  // The eye: look at the file without leaving the chat. The bytes cost the same
-  // work a save does, so the two share it; what happens to them differs —
-  // FilePreview draws a PDF or a text file here, and hands over only what it
-  // genuinely cannot draw.
-  const preview = async () => {
-    if (busy) return;
-    setBusy(true);
-    let revoke: string | null = null;
-    try {
-      let bytes: Blob | null = getSentAttachmentBlob(messageId, att.index);
-      if (!bytes && lazy) {
-        const f = await fetchAttachmentBlob(att.mailbox!, att.imapUid!, att.index);
-        if (f) {
-          bytes = f.blob;
-          revoke = f.url;
-        }
+  // The eye: look at the file without leaving the chat. FilePreview draws a PDF
+  // or a text file, and hands over only what it genuinely cannot draw.
+  //
+  // This only FETCHES; the viewer is already on screen by the time it runs. An
+  // attachment still in the mailbox takes a second to come down, and opening
+  // after it arrived put that second between the finger and the window — long
+  // enough that the window no longer looked like it came out of the button.
+  const loadBytes = async (): Promise<Blob | null> => {
+    const cachedBytes = getSentAttachmentBlob(messageId, att.index);
+    if (cachedBytes) return cachedBytes;
+    if (lazy) {
+      const f = await fetchAttachmentBlob(att.mailbox!, att.imapUid!, att.index);
+      if (f) {
+        setTimeout(() => URL.revokeObjectURL(f.url), 10_000);
+        return f.blob;
       }
-      if (!bytes && att.url) {
-        const res = await fetch(att.url, { credentials: "same-origin" });
-        if (res.ok) bytes = await res.blob();
-      }
-      if (bytes) setViewing(bytes);
-      else pushToast({ kind: "warning", message: t("file.previewFailed") });
-    } catch {
-      pushToast({ kind: "warning", message: t("file.previewFailed") });
-    } finally {
-      if (revoke) {
-        const done = revoke;
-        setTimeout(() => URL.revokeObjectURL(done), 10_000);
-      }
-      setBusy(false);
     }
+    if (att.url) {
+      const res = await fetch(att.url, { credentials: "same-origin" });
+      if (res.ok) return res.blob();
+    }
+    return null;
   };
   const chip = (
     <a
@@ -4565,7 +4555,7 @@ function AttachmentChip({ att, messageId }: { att: AttachmentDTO; messageId: str
         onClick={(e) => {
           const r = e.currentTarget.getBoundingClientRect();
           setOrigin({ x: r.left + r.width / 2, y: r.top + r.height / 2 });
-          void preview();
+          setViewing(true);
         }}
         disabled={busy}
         aria-label={t("chat.previewFile")}
@@ -4577,11 +4567,11 @@ function AttachmentChip({ att, messageId }: { att: AttachmentDTO; messageId: str
       </button>
       {viewing && (
         <FilePreview
-          blob={viewing}
+          load={loadBytes}
           filename={att.filename ?? "attachment"}
           mime={att.contentType}
           origin={origin}
-          onClose={() => setViewing(null)}
+          onClose={() => setViewing(false)}
         />
       )}
     </div>
