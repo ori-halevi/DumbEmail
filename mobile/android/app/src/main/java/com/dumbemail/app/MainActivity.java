@@ -20,6 +20,7 @@ import androidx.browser.customtabs.CustomTabColorSchemeParams;
 import androidx.browser.customtabs.CustomTabsIntent;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
 import androidx.webkit.JavaScriptReplyProxy;
 import androidx.webkit.WebMessageCompat;
 import androidx.webkit.WebViewCompat;
@@ -627,6 +628,73 @@ public class MainActivity extends BridgeActivity {
      * Payload is path\nname\nmime. Off the UI thread: this is a file copy whose
      * size is whatever someone emailed.
      */
+    /**
+     * Opens a staged file in whichever app on the phone handles its type — the
+     * preview behind the eye on an attachment.
+     *
+     * A WebView can render an image and not much else: a PDF, a document or a
+     * spreadsheet would just be an unreadable blob. Android already knows which
+     * app reads each of them, so previewing means handing the file over rather
+     * than trying to draw it ourselves.
+     *
+     * The file stays in the cache directory afterwards: the viewer reads it
+     * asynchronously, through a URI permission that outlives this call, so
+     * deleting it here would hand the reader an empty file. Android reclaims the
+     * cache on its own, and the next save sweeps what is stale.
+     *
+     * Payload is path\nname\nmime, as for a save.
+     */
+    private void viewFile(final WebView view, final String payload, final JavaScriptReplyProxy reply) {
+        boolean ok = false;
+        try {
+            String[] parts = payload.split("\n", 3);
+            if (parts.length == 3) ok = viewFileNow(new File(parts[0]), parts[1], parts[2]);
+        } catch (Exception e) {
+            // Never log the name: it is mail content.
+            Log.w(TAG, "previewing a file failed");
+        }
+        try {
+            reply.postMessage("view:" + (ok ? "ok" : "fail"));
+        } catch (Exception e) {
+            Log.i(TAG, "could not answer a view request");
+        }
+    }
+
+    /** @return true only if an app actually took the file. */
+    private boolean viewFileNow(File staged, String name, String mime) {
+        if (!staged.isFile()) return false;
+        if (mime == null || mime.isEmpty() || "application/octet-stream".equals(mime)) {
+            String ext = MimeTypeMap.getFileExtensionFromUrl(Uri.encode(name));
+            String guess = (ext == null || ext.isEmpty()) ? null
+                    : MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext.toLowerCase());
+            // Without a type Android has nothing to match an app against, and the
+            // chooser comes up empty. Saying so is better than an empty sheet.
+            if (guess == null) return false;
+            mime = guess;
+        }
+        try {
+            Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", staged);
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri, mime);
+            // The reader is a different app: without this it cannot touch a file
+            // inside ours, and every viewer would open blank.
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            // Deliberately NOT asking resolveActivity() first: from Android 11
+            // package visibility hides every app we have not declared a <queries>
+            // for, so it answers "nothing can open this" on a phone with three
+            // PDF readers installed — which is exactly what it did here. Launch,
+            // and let the failure be a real failure.
+            startActivity(intent);
+            return true;
+        } catch (ActivityNotFoundException e) {
+            return false;
+        } catch (Exception e) {
+            Log.w(TAG, "could not hand a file to a viewer: " + e.getClass().getSimpleName());
+            return false;
+        }
+    }
+
     private void saveToDownloads(final WebView view, final String payload, final JavaScriptReplyProxy reply) {
         new Thread(new Runnable() {
             @Override public void run() {
@@ -851,6 +919,12 @@ public class MainActivity extends BridgeActivity {
                                 // WebView cannot download anything by itself; see
                                 // saveFile() on the page's side.
                                 saveToDownloads(view, data.substring("save:".length()), reply);
+                            } else if (data != null && data.startsWith("view:")) {
+                                // "Show me this file" — the eye on an attachment.
+                                // The bytes are already staged in our cache by the
+                                // same route that feeds a save; here they are handed
+                                // to whatever app on the phone reads that type.
+                                viewFile(view, data.substring("view:".length()), reply);
                             } else if (data != null && data.startsWith("open:")) {
                                 openExternal(data.substring("open:".length()), reply);
                             } else if ("textZoomOff".equals(data)) {

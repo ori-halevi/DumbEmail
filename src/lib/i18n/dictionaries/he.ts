@@ -892,6 +892,9 @@ export const he: Messages = {
   "file.saved": "הקובץ נשמר בהורדות",
   "file.savedMany": "{n} קבצים נשמרו בהורדות",
   "file.saveFailed": "שמירת הקובץ נכשלה",
+  // העין על קובץ מצורף. ב-WebView אין איך לצייר PDF או מסמך, אבל לטלפון
+  // כבר יש אפליקציה שקוראת אותם — אז "תצוגה מקדימה" היא מסירה, לא ציור.
+  "file.previewFailed": "אין בטלפון אפליקציה שפותחת קובץ כזה",
   // תצוגת מענה
   "chat.cancelReply": "ביטול",
   "chat.replyOptions": "אפשרויות תגובה",
@@ -930,6 +933,7 @@ export const he: Messages = {
   "chat.otp.copy": "העתק קוד",
   "chat.otp.copied": "הועתק",
   "chat.attachment": "קובץ מצורף",
+  "chat.previewFile": "תצוגה מקדימה",
   // בועות מערכת
   "chat.subjectChanged": "הנושא שונה: {subject}",
   "chat.unreadDivider": "הודעות שלא נקראו",

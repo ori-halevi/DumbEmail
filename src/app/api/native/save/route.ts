@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { getSessionAccount } from "@/lib/auth/session";
 import { isNativeShell } from "@/lib/native";
@@ -54,15 +54,50 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "bad request" }, { status: 400 });
   }
 
-  // The staged name is ours alone — a random one, so a filename out of a mail
-  // (`../../databases/dumbemail.db`) can never steer the write. The name the
-  // person sees is chosen by Android from the one the page sends separately.
-  const staged = path.join(dir, "de-save", randomUUID());
+  // A random DIRECTORY, and inside it the file under its own name. The random
+  // part is what makes a filename out of a mail (`../../databases/dumbemail.db`)
+  // harmless; the real name is what a viewer puts in its title bar, and a PDF
+  // reader showing a UUID instead of the invoice's name is a worse answer than
+  // it looks — it is the only name the person sees while reading it.
+  // Path separators and control characters are the only characters that could
+  // steer the write; everything else a mail names a file is kept verbatim.
+  const safe = [...(file.name || "attachment")]
+    .map((c) => (c < " " || c === "/" || c === "\\" ? "_" : c))
+    .join("")
+    .trim();
+  const box = path.join(dir, "de-save", randomUUID());
+  const staged = path.join(box, safe === "" || safe === "." || safe === ".." ? "attachment" : safe);
   try {
-    await mkdir(path.dirname(staged), { recursive: true });
+    await mkdir(box, { recursive: true });
+    await sweep(path.join(dir, "de-save"), box);
     await writeFile(staged, Buffer.from(await file.arrayBuffer()));
   } catch {
     return NextResponse.json({ error: "write failed" }, { status: 500 });
   }
   return NextResponse.json({ path: staged });
+}
+
+// A file on its way to Downloads is deleted once Android has copied it, but one
+// opened in a viewer has to stay: the reader holds a URI permission and reads it
+// when it pleases. Clear out yesterday's instead, so previewing files does not
+// slowly fill the cache. (Android may reclaim the whole directory first; this is
+// politeness, not a guarantee.)
+const STALE_MS = 24 * 60 * 60 * 1000;
+
+async function sweep(dir: string, keep: string): Promise<void> {
+  try {
+    const now = Date.now();
+    for (const name of await readdir(dir)) {
+      const p = path.join(dir, name);
+      if (p === keep) continue;
+      try {
+        const info = await stat(p);
+        if (now - info.mtimeMs > STALE_MS) await rm(p, { recursive: true, force: true });
+      } catch {
+        /* a file that vanished under us needs no cleaning */
+      }
+    }
+  } catch {
+    /* the sweep must never fail the save it runs before */
+  }
 }

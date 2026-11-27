@@ -909,6 +909,9 @@ export const en = {
   "file.saved": "Saved to Downloads",
   "file.savedMany": "{n} files saved to Downloads",
   "file.saveFailed": "Couldn't save the file",
+  // The eye on an attachment. A WebView cannot draw a PDF or a document, but
+  // the phone already has an app that reads them — so previewing is a handover.
+  "file.previewFailed": "No app on this phone opens this kind of file",
   // reply preview
   "chat.cancelReply": "Cancel reply",
   "chat.replyOptions": "Reply options",
@@ -947,6 +950,7 @@ export const en = {
   "chat.otp.copy": "Copy code",
   "chat.otp.copied": "Copied",
   "chat.attachment": "Attachment",
+  "chat.previewFile": "Preview",
   // system bubbles
   "chat.subjectChanged": "Subject changed: {subject}",
   "chat.unreadDivider": "Unread messages",

@@ -75,7 +75,7 @@ import { fetchAttachmentBlob } from "@/lib/client/attachments";
 import { getSentAttachment, getSentAttachmentBlob } from "@/lib/client/sent-attachments";
 import { haptic } from "@/lib/client/haptics";
 import { toastSuccess, pushToast, toastPending, resolveToast } from "@/lib/client/toast";
-import { saveFile } from "@/lib/client/save-file";
+import { saveFile, openFile } from "@/lib/client/save-file";
 import { isNativeShell } from "@/lib/client/shell";
 import {
   setPendingForward,
@@ -4477,7 +4477,41 @@ function AttachmentChip({ att, messageId }: { att: AttachmentDTO; messageId: str
       setBusy(false);
     }
   };
-  return (
+
+  // The eye: show the file instead of keeping it. Images and audio never reach
+  // this chip (they have their own players), so this is a PDF, a document, a
+  // spreadsheet — exactly the things a WebView cannot draw and the phone's own
+  // apps can. Whatever the bytes cost to get, getting them is the same work a
+  // save does, so the two share it.
+  const preview = async () => {
+    if (busy) return;
+    setBusy(true);
+    let revoke: string | null = null;
+    try {
+      let src: Blob | string | null = getSentAttachmentBlob(messageId, att.index);
+      if (!src && lazy) {
+        const f = await fetchAttachmentBlob(att.mailbox!, att.imapUid!, att.index);
+        if (f) {
+          src = f.blob;
+          revoke = f.url;
+        }
+      }
+      if (!src) src = att.url;
+      const ok = src
+        ? await openFile(src, att.filename ?? "attachment", att.contentType)
+        : false;
+      if (!ok) pushToast({ kind: "warning", message: t("file.previewFailed") });
+    } catch {
+      pushToast({ kind: "warning", message: t("file.previewFailed") });
+    } finally {
+      if (revoke) {
+        const done = revoke;
+        setTimeout(() => URL.revokeObjectURL(done), 10_000);
+      }
+      setBusy(false);
+    }
+  };
+  const chip = (
     <a
       href={cached ?? (lazy ? undefined : att.url)}
       download={lazy ? undefined : att.filename ?? undefined}
@@ -4497,7 +4531,7 @@ function AttachmentChip({ att, messageId }: { att: AttachmentDTO; messageId: str
               }
             : undefined
       }
-      className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 active:opacity-80"
+      className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 active:opacity-80"
       style={{ background: "rgba(0,0,0,0.06)" }}
       dir="rtl"
     >
@@ -4517,6 +4551,22 @@ function AttachmentChip({ att, messageId }: { att: AttachmentDTO; messageId: str
         style={{ color: "var(--muted)" }}
       />
     </a>
+  );
+  return (
+    <div className="flex items-center gap-1">
+      {chip}
+      <button
+        type="button"
+        onClick={() => void preview()}
+        disabled={busy}
+        aria-label={t("chat.previewFile")}
+        title={t("chat.previewFile")}
+        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg active:opacity-80"
+        style={{ background: "rgba(0,0,0,0.06)", color: "var(--muted)" }}
+      >
+        <Eye className={`h-4 w-4 ${busy ? "animate-pulse" : ""}`} />
+      </button>
+    </div>
   );
 }
 
