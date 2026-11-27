@@ -282,7 +282,7 @@ export function LogoutDialog({
           <ShieldAlert className="h-10 w-10" style={{ color: "#f59e0b" }} />
           <p className="text-[1.0625rem] font-bold">{t("logout.wipeFailedTitle")}</p>
           <p className="text-[0.875rem] leading-relaxed" style={{ color: "var(--muted)" }}>
-            {t("logout.wipeFailedBody")}
+            {t(native ? "logout.wipeFailedBodyNative" : "logout.wipeFailedBody")}
           </p>
           <div className="mt-2 flex w-full flex-col gap-2">
             <button

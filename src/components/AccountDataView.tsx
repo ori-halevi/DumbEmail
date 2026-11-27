@@ -134,7 +134,7 @@ export function AccountDataView({ data, simple }: { data: AccountDataDTO; simple
         {data.passwordEnc || "—"}
       </p>
       <p className="mt-1 ps-7 text-[0.6875rem]" style={{ color: "var(--muted)" }}>
-        {t("mydata.passwordHashHint")}
+        {t(isNativeShell() ? "mydata.passwordHashHintNative" : "mydata.passwordHashHint")}
       </p>
     </div>
   );

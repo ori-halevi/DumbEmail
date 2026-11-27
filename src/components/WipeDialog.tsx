@@ -9,6 +9,7 @@ import { clientWipe } from "@/lib/client/db/client-db";
 import { clearSnapshots } from "@/lib/client/snapshot";
 import { LEGACY_THEME_KEY } from "@/lib/prefs/prefs";
 import { keepOnlyDevicePrefs } from "@/lib/client/prefs-cookie";
+import { isNativeShell } from "@/lib/client/shell";
 
 // "Fresh start" wipe. Clears EVERYTHING the user's data lives in — the server
 // cache + prefs (api.wipe), the browser's OPFS store (clientWipe), the instant-
@@ -80,14 +81,14 @@ export function WipeDialog({ email, onClose }: { email: string; onClose: () => v
       {step === "confirm" && (
         <div className="px-4 pb-1 pt-1">
           <div
-            className="mb-3 flex items-center gap-2 text-[1rem] font-bold"
+            className="mb-3 flex items-start gap-2 text-[1rem] font-bold"
             style={{ color: "#ef4444" }}
           >
-            <ShieldAlert className="h-5 w-5 shrink-0" />
-            {t("wipe.confirmTitle")}
+            <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0" />
+            <span className="min-w-0 break-words">{t("wipe.confirmTitle")}</span>
           </div>
           <p className="text-[0.875rem] leading-relaxed" style={{ color: "var(--muted)" }}>
-            {t("wipe.confirmBody", { email })}
+            {t(isNativeShell() ? "wipe.confirmBodyNative" : "wipe.confirmBody", { email })}
           </p>
           <div className="mt-4 flex flex-col gap-2">
             <button

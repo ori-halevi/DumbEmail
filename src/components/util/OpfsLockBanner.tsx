@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { AlertTriangle } from "lucide-react";
 import { initClientDb } from "@/lib/client/db/client-db";
 import { useT } from "@/components/prefs/PrefsProvider";
+import { isNativeShell } from "@/lib/client/shell";
 
 // The OPFS SAHPool VFS is EXCLUSIVE per file: only ONE tab can hold the local DB at
 // a time (a SharedWorker would lift this, but that's deferred). Without this banner a
@@ -44,10 +45,14 @@ export function OpfsLockBanner() {
       <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />
       <div className="min-w-0 flex-1">
         <p className="text-sm font-semibold">
-          {state.locked ? t("opfsLock.title") : t("opfsLock.errorTitle")}
+          {state.locked
+            ? t(isNativeShell() ? "opfsLock.titleNative" : "opfsLock.title")
+            : t("opfsLock.errorTitle")}
         </p>
         <p className="mt-0.5 text-xs opacity-90">
-          {state.locked ? t("opfsLock.body") : state.detail}
+          {state.locked
+            ? t(isNativeShell() ? "opfsLock.bodyNative" : "opfsLock.body")
+            : state.detail}
         </p>
       </div>
       <button

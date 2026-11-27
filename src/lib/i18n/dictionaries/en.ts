@@ -438,6 +438,12 @@ export const en = {
   "opfsLock.body":
     "Your local data can only be used by one tab at a time. Close the other tabs, then reload here.",
   "opfsLock.errorTitle": "Local storage couldn't open",
+  // The app has no tabs to close. What releases the storage is actually closing
+  // the app, so the instruction is different in kind — the web wording is advice
+  // the person cannot act on.
+  "opfsLock.titleNative": "Local storage is in use",
+  "opfsLock.bodyNative":
+    "Your data on this phone can only be used by one window at a time. Close the app completely (swipe it away from recents) and open it again.",
   "opfsLock.reload": "Reload",
 
   // ── profile menu (avatar bottom-sheet) ──
@@ -495,6 +501,8 @@ export const en = {
   "logout.wipeFailedBody":
     "Your account's saved data may still be on this device — most likely because the app is open in another tab that's holding the local storage. Close other DumbEmail tabs and try clearing again.",
   "logout.wipeRetry": "Try clearing again",
+  "logout.wipeFailedBodyNative":
+    "Your account's saved data may still be on this phone — most likely because something is still holding the local storage. Close the app completely, reopen it and try clearing again.",
   "logout.leaveAnyway": "Leave anyway",
 
   // ── re-auth (missing local credentials) ──
@@ -502,6 +510,8 @@ export const en = {
   "reauth.body":
     "This browser no longer has the saved password for {email}, so it can't reach the mailbox. Enter the app password again to reconnect — only this account is affected, the others stay signed in.",
   "reauth.passwordLabel": "App password",
+  "reauth.bodyNative":
+    "This phone no longer has the saved password for {email}, so it can't reach the mailbox. Enter the app password again to reconnect — only this account is affected, the others stay signed in.",
   "reauth.submit": "Reconnect",
   "reauth.fullLogin": "Open the full sign-in page instead",
   "reauth.missingPassword": "Enter the app password.",
@@ -513,6 +523,9 @@ export const en = {
   "wipe.confirmTitle": "Wipe everything and start fresh?",
   "wipe.confirmBody":
     "All of {email}'s data — messages, contacts, chat settings, drafts and preferences — will be cleared here and on the server, then re-synced fresh from your mailbox. You'll stay signed in (no re-login, no waiting for approval) and your real mailbox is untouched. This can't be undone.",
+  // The app has no server for anything to be cleared on, and no approval to wait for.
+  "wipe.confirmBodyNative":
+    "All of {email}'s data — messages, contacts, chat settings, drafts and preferences — will be cleared from this phone, then re-synced fresh from your mailbox. You'll stay signed in (no re-login) and your real mailbox is untouched. This can't be undone.",
   "wipe.confirmCta": "Yes, wipe everything",
   "wipe.working": "Wiping your data…",
   "wipe.doneTitle": "All clear",
@@ -750,12 +763,14 @@ export const en = {
   "mydata.passwordStored": "Stored encrypted on the server",
   "mydata.passwordHash": "Password (encrypted)",
   "mydata.passwordHashHint": "This is the encrypted value we hold — not your password. It can't be used to sign in anywhere.",
+  "mydata.passwordHashHintNative": "This is the encrypted value stored on this phone — not your password. It can't be used to sign in anywhere.",
   "mydata.prefsEmpty": "All defaults — you haven't changed anything yet.",
   "mydata.prefsCount": "The preferences you picked in the app, saved so they follow you to any device.",
   "mydata.rawJson": "Show raw JSON",
   "mydata.hideJson": "Hide raw JSON",
   "mydata.avatarServerless": "The server keeps no photo of you. Contact photos are resolved on the fly and cached only on your device — never with us.",
   "mydata.sessionsIntro": "Mailboxes currently signed in on this browser.",
+  "mydata.sessionsIntroNative": "Mailboxes currently signed in on this phone.",
   "mydata.notStoredIntro": "Your real mail never reaches us. It loads straight onto your device, and we forget it.",
   "mydata.ns.mail": "Your emails & messages",
   "mydata.ns.contacts": "Contacts & conversations",

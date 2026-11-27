@@ -6,6 +6,7 @@ import { BottomSheet } from "@/components/ui/BottomSheet";
 import { usePrefs } from "@/components/prefs/PrefsProvider";
 import { api } from "@/lib/client/api";
 import { useReauthEmail, clearReauth } from "@/lib/client/reauth";
+import { isNativeShell } from "@/lib/client/shell";
 
 // Targeted re-authentication. When a relay call fails because THIS browser is
 // missing the active mailbox's saved password (AUTH_REQUIRED — e.g. localStorage
@@ -59,7 +60,7 @@ export function ReAuthSheet() {
           style={{ color: "var(--muted)" }}
         >
           <KeyRound className="mt-0.5 h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
-          <span className="min-w-0 flex-1 break-words">{t("reauth.body", { email })}</span>
+          <span className="min-w-0 flex-1 break-words">{t(isNativeShell() ? "reauth.bodyNative" : "reauth.body", { email })}</span>
         </div>
 
         <label className="mb-1 block text-[0.75rem] font-semibold" style={{ color: "var(--muted)" }}>

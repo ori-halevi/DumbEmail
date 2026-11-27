@@ -101,7 +101,7 @@ export function DataScreen() {
             {/* Signed-in mailboxes (this browser) */}
             <DataSection icon={<Smartphone className="h-4 w-4" />} title={t("mydata.section.sessions")}>
               <div className="px-4 py-3" style={{ borderBottom: "1px solid var(--border)" }}>
-                <p className="text-[0.75rem]" style={{ color: "var(--muted)" }}>{t("mydata.sessionsIntro")}</p>
+                <p className="text-[0.75rem]" style={{ color: "var(--muted)" }}>{t(native ? "mydata.sessionsIntroNative" : "mydata.sessionsIntro")}</p>
               </div>
               {payload.session.accounts.map((a, i) => (
                 <div
@@ -113,9 +113,14 @@ export function DataScreen() {
                   {a.email.toLowerCase() === payload.session.activeEmail.toLowerCase() && (
                     <span className="text-[0.6875rem]" style={{ color: "var(--accent)" }}>●</span>
                   )}
-                  <span className="text-[0.75rem]" style={{ color: "var(--muted)" }}>
-                    {t(STATUS_KEY[a.status] ?? "admin.status.error")}
-                  </span>
+                  {/* The approval gate does not exist in the app, so this label
+                      could only ever read "Approved" — the same dead concept
+                      removed from the settings and identity rows. */}
+                  {!native && (
+                    <span className="text-[0.75rem]" style={{ color: "var(--muted)" }}>
+                      {t(STATUS_KEY[a.status] ?? "admin.status.error")}
+                    </span>
+                  )}
                 </div>
               ))}
             </DataSection>
