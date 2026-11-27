@@ -886,6 +886,12 @@ export const he: Messages = {
   "chat.channel.openFailed": "לא הצלחנו לפתוח את דף ההסרה של השולח",
   // A link in a mail body that the phone could not open at all.
   "link.openFailed": "לא הצלחנו לפתוח את הקישור",
+
+  // שמירת קובץ. באפליקציה אין הורדות של הדפדפן, ולכן גם אין את האישור
+  // שהדפדפן נותן — האפליקציה חייבת להגיד בעצמה שהקובץ נשמר, ואיפה.
+  "file.saved": "הקובץ נשמר בהורדות",
+  "file.savedMany": "{n} קבצים נשמרו בהורדות",
+  "file.saveFailed": "שמירת הקובץ נכשלה",
   // תצוגת מענה
   "chat.cancelReply": "ביטול",
   "chat.replyOptions": "אפשרויות תגובה",

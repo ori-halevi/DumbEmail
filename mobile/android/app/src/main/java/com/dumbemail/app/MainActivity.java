@@ -3,8 +3,12 @@ package com.dumbemail.app;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.ContentValues;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
+import android.provider.MediaStore;
+import android.webkit.MimeTypeMap;
 import android.os.Bundle;
 import android.util.Log;
 import android.webkit.WebView;
@@ -25,6 +29,11 @@ import com.getcapacitor.BridgeActivity;
 
 import org.json.JSONObject;
 
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.HashSet;
 import java.util.Set;
 
@@ -606,6 +615,132 @@ public class MainActivity extends BridgeActivity {
      * the blob with whatever it has — which is how one mailbox's app password
      * gets erased by another mailbox signing in.
      */
+    /**
+     * Copies a file the page staged in our cache directory into the device's
+     * Downloads, under the name the mail gave it.
+     *
+     * This exists because `<a download>` does nothing in a WebView: there is no
+     * download manager behind it, and a blob: URL does not even reach a
+     * DownloadListener. Without this, every "save attachment" in the app failed
+     * silently - no file, no error, no prompt.
+     *
+     * Payload is path\nname\nmime. Off the UI thread: this is a file copy whose
+     * size is whatever someone emailed.
+     */
+    private void saveToDownloads(final WebView view, final String payload, final JavaScriptReplyProxy reply) {
+        new Thread(new Runnable() {
+            @Override public void run() {
+                boolean ok = false;
+                try {
+                    String[] parts = payload.split("\n", 3);
+                    if (parts.length == 3) {
+                        ok = copyIntoDownloads(new File(parts[0]), parts[1], parts[2]);
+                    }
+                } catch (Exception e) {
+                    // Never log the name: it is mail content.
+                    Log.w(TAG, "saving a file failed");
+                }
+                final String answer = "save:" + (ok ? "ok" : "fail");
+                view.post(new Runnable() {
+                    @Override public void run() {
+                        try {
+                            reply.postMessage(answer);
+                        } catch (Exception e) {
+                            Log.i(TAG, "could not answer a save request");
+                        }
+                    }
+                });
+            }
+        }, "save-download").start();
+    }
+
+    /** @return true only if the bytes really landed in Downloads. */
+    private boolean copyIntoDownloads(File staged, String name, String mime) {
+        if (!staged.isFile()) return false;
+        // A name out of an email is attacker-controlled: keep it to a single path
+        // segment so it can only ever land in Downloads.
+        String safe = name.replaceAll("[\\\\/\u0000-\u001f]", "_").trim();
+        if (safe.isEmpty() || ".".equals(safe) || "..".equals(safe)) safe = "attachment";
+        if (mime == null || mime.isEmpty() || "application/octet-stream".equals(mime)) {
+            String ext = MimeTypeMap.getFileExtensionFromUrl(Uri.encode(safe));
+            String guess = (ext == null || ext.isEmpty()) ? null
+                    : MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext.toLowerCase());
+            if (guess != null) mime = guess;
+        }
+        OutputStream out = null;
+        InputStream in = null;
+        Uri inserted = null;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                // Scoped storage: MediaStore is the only way into the real
+                // Downloads folder, and it needs no permission. IS_PENDING keeps
+                // a half-written file invisible to everything else meanwhile.
+                ContentValues v = new ContentValues();
+                v.put(MediaStore.Downloads.DISPLAY_NAME, safe);
+                if (mime != null && !mime.isEmpty()) v.put(MediaStore.Downloads.MIME_TYPE, mime);
+                v.put(MediaStore.Downloads.IS_PENDING, 1);
+                inserted = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+                if (inserted == null) return false;
+                out = getContentResolver().openOutputStream(inserted);
+            } else {
+                // Before Android 10 the public folder is a plain path, but writing
+                // there needs WRITE_EXTERNAL_STORAGE - a runtime prompt, and a Play
+                // review question, for an OS almost nobody is still on. The app's
+                // own external directory needs no permission and is reachable from
+                // any file manager, so old devices get the file there rather than
+                // getting nothing.
+                File dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+                if (dir == null) return false;
+                if (!dir.exists() && !dir.mkdirs()) return false;
+                out = new FileOutputStream(new File(dir, uniqueName(dir, safe)));
+            }
+            if (out == null) return false;
+            in = new FileInputStream(staged);
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            out.flush();
+            close(out);
+            out = null;
+            if (inserted != null) {
+                ContentValues done = new ContentValues();
+                done.put(MediaStore.Downloads.IS_PENDING, 0);
+                getContentResolver().update(inserted, done, null, null);
+            }
+            return true;
+        } catch (Exception e) {
+            Log.w(TAG, "could not write into Downloads: " + e.getClass().getSimpleName());
+            if (inserted != null) {
+                // Leave no permanently-pending row behind.
+                try { getContentResolver().delete(inserted, null, null); } catch (Exception ignored) {}
+            }
+            return false;
+        } finally {
+            close(in);
+            close(out);
+            // The staging copy has served its purpose either way. It lives in the
+            // cache directory, so even a miss here is reclaimed by Android.
+            if (!staged.delete()) staged.deleteOnExit();
+        }
+    }
+
+    private static String uniqueName(File dir, String name) {
+        if (!new File(dir, name).exists()) return name;
+        int dot = name.lastIndexOf('.');
+        String stem = dot > 0 ? name.substring(0, dot) : name;
+        String ext = dot > 0 ? name.substring(dot) : "";
+        for (int i = 1; i < 1000; i++) {
+            String candidate = stem + " (" + i + ")" + ext;
+            if (!new File(dir, candidate).exists()) return candidate;
+        }
+        return name;
+    }
+
+    private static void close(java.io.Closeable c) {
+        if (c == null) return;
+        try { c.close(); } catch (Exception ignored) {}
+    }
+
     private void answerCredsLoad(final WebView view, final JavaScriptReplyProxy reply) {
         new Thread(new Runnable() {
             @Override public void run() {
@@ -710,6 +845,12 @@ public class MainActivity extends BridgeActivity {
                                 // "system" case). Everything Android draws is
                                 // looked up through it — see AppLocale.
                                 applyAppLanguage(data.substring("lang:".length()));
+                            } else if (data != null && data.startsWith("save:")) {
+                                // The page staged a file through the server inside
+                                // the app and is asking Android to keep it. A
+                                // WebView cannot download anything by itself; see
+                                // saveFile() on the page's side.
+                                saveToDownloads(view, data.substring("save:".length()), reply);
                             } else if (data != null && data.startsWith("open:")) {
                                 openExternal(data.substring("open:".length()), reply);
                             } else if ("textZoomOff".equals(data)) {

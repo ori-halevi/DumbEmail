@@ -12,7 +12,7 @@
 // nothing to persist. The fidelity LAW is untouched — these bytes really ARE in the
 // sent email; this is just a faster local copy, like caching a received attachment.
 
-const cache = new Map<string, string>();
+const cache = new Map<string, { url: string; blob: Blob }>();
 const keyOf = (messageId: string, index: number) => `${messageId}:${index}`;
 
 // Bound the cache so a long session of sending files can't pin unbounded memory
@@ -27,12 +27,12 @@ export function putSentAttachment(messageId: string, index: number, file: Blob):
   const k = keyOf(messageId, index);
   if (cache.has(k)) return; // first writer wins; don't leak a second object URL
   try {
-    cache.set(k, URL.createObjectURL(file));
+    cache.set(k, { url: URL.createObjectURL(file), blob: file });
     while (cache.size > MAX_ENTRIES) {
       const oldest = cache.keys().next().value as string | undefined;
       if (oldest === undefined) break;
-      const url = cache.get(oldest);
-      if (url) URL.revokeObjectURL(url);
+      const entry = cache.get(oldest);
+      if (entry) URL.revokeObjectURL(entry.url);
       cache.delete(oldest);
     }
   } catch {
@@ -42,5 +42,14 @@ export function putSentAttachment(messageId: string, index: number, file: Blob):
 
 /** The cached object URL for a just-sent attachment, or null. */
 export function getSentAttachment(messageId: string, index: number): string | null {
-  return cache.get(keyOf(messageId, index)) ?? null;
+  return cache.get(keyOf(messageId, index))?.url ?? null;
+}
+
+/**
+ * The cached bytes for a just-sent attachment, or null. Saving a file in the
+ * Android app needs the Blob, not its URL: the WebView refuses to fetch a blob:
+ * URL back. See save-file.ts.
+ */
+export function getSentAttachmentBlob(messageId: string, index: number): Blob | null {
+  return cache.get(keyOf(messageId, index))?.blob ?? null;
 }

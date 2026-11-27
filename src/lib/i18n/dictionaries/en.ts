@@ -903,6 +903,12 @@ export const en = {
   "chat.channel.failed": "The unsubscribe request failed",
   "chat.channel.openFailed": "We couldn't open the sender's unsubscribe page",
   "link.openFailed": "Couldn't open the link",
+
+  // Saving a file. The app has no browser downloads, and so none of the
+  // confirmation a browser gives — it has to say itself that the file landed.
+  "file.saved": "Saved to Downloads",
+  "file.savedMany": "{n} files saved to Downloads",
+  "file.saveFailed": "Couldn't save the file",
   // reply preview
   "chat.cancelReply": "Cancel reply",
   "chat.replyOptions": "Reply options",

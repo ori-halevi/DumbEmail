@@ -72,9 +72,11 @@ import {
 import { api } from "@/lib/client/api";
 import { openExternal } from "@/lib/client/external-links";
 import { fetchAttachmentBlob } from "@/lib/client/attachments";
-import { getSentAttachment } from "@/lib/client/sent-attachments";
+import { getSentAttachment, getSentAttachmentBlob } from "@/lib/client/sent-attachments";
 import { haptic } from "@/lib/client/haptics";
 import { toastSuccess, pushToast, toastPending, resolveToast } from "@/lib/client/toast";
+import { saveFile } from "@/lib/client/save-file";
+import { isNativeShell } from "@/lib/client/shell";
 import {
   setPendingForward,
   takePendingForwardFor,
@@ -4433,23 +4435,44 @@ function AttachmentChip({ att, messageId }: { att: AttachmentDTO; messageId: str
   // and works before this message's Sent UID is reconciled).
   const cached = getSentAttachment(messageId, att.index);
   const lazy = !cached && att.imapUid != null && !!att.mailbox;
+  // In the app nothing downloads by itself: saveFile() hands the bytes to
+  // Android, which is the only thing here that can write a file the person will
+  // find. It also means we KNOW whether the file landed, so say so — the old
+  // silent `<a download>` was indistinguishable from a dead button.
+  const nativeSave = isNativeShell();
+  const report = (ok: boolean) => {
+    if (!nativeSave) return;
+    if (ok) toastSuccess(t("file.saved"));
+    else pushToast({ kind: "warning", message: t("file.saveFailed") });
+  };
+
   const downloadLazy = async () => {
     if (busy) return;
     setBusy(true);
     try {
       const f = await fetchAttachmentBlob(att.mailbox!, att.imapUid!, att.index);
       if (f) {
-        const a = document.createElement("a");
-        a.href = f.url;
-        a.download = att.filename ?? f.filename ?? "attachment";
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
+        report(await saveFile(f.blob, att.filename ?? f.filename ?? "attachment"));
         // Give the browser time to start the download before reclaiming the blob.
         setTimeout(() => URL.revokeObjectURL(f.url), 10_000);
+      } else {
+        report(false);
       }
     } catch {
       /* a failed download just leaves the chip tappable to retry */
+      report(false);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // The already-local case (a cached blob, or our own API URL): the web lets the
+  // anchor do it, the app has to route through Android as well.
+  const downloadDirect = async (src: Blob | string) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      report(await saveFile(src, att.filename ?? "attachment"));
     } finally {
       setBusy(false);
     }
@@ -4464,7 +4487,15 @@ function AttachmentChip({ att, messageId }: { att: AttachmentDTO; messageId: str
               e.preventDefault();
               void downloadLazy();
             }
-          : undefined
+          : nativeSave
+            ? (e) => {
+                e.preventDefault();
+                // The cached copy is a blob: URL, which this WebView will
+                // not fetch back — hand over the bytes instead.
+                const src = getSentAttachmentBlob(messageId, att.index) ?? att.url;
+                if (src) void downloadDirect(src);
+              }
+            : undefined
       }
       className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 active:opacity-80"
       style={{ background: "rgba(0,0,0,0.06)" }}
@@ -4506,31 +4537,30 @@ function DownloadAllButton({
   const downloadAll = async () => {
     if (busy) return;
     setBusy(true);
+    // In the app each file goes through Android (see saveFile), which reports
+    // back — so the batch can say how many of them actually landed.
+    const native = isNativeShell();
+    let saved = 0;
     try {
       for (const att of attachments) {
         const cached = getSentAttachment(messageId, att.index);
-        let url: string | null = null;
-        let revoke = false;
+        let src: Blob | string | null = null;
+        let revoke: string | null = null;
         if (cached) {
-          url = cached;
+          src = getSentAttachmentBlob(messageId, att.index) ?? cached;
         } else if (att.imapUid != null && att.mailbox) {
           const f = await fetchAttachmentBlob(att.mailbox, att.imapUid, att.index);
           if (f) {
-            url = f.url;
-            revoke = true;
+            src = f.blob;
+            revoke = f.url;
           }
         } else {
-          url = att.url;
+          src = att.url;
         }
-        if (!url) continue;
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = att.filename ?? "attachment";
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
+        if (!src) continue;
+        if (await saveFile(src, att.filename ?? "attachment")) saved++;
         if (revoke) {
-          const done = url;
+          const done = revoke;
           setTimeout(() => URL.revokeObjectURL(done), 10_000);
         }
         // Let the browser register each download before firing the next.
@@ -4539,6 +4569,11 @@ function DownloadAllButton({
     } catch {
       /* a failed batch just leaves the button tappable to retry */
     } finally {
+      if (native) {
+        if (saved === 0) pushToast({ kind: "warning", message: t("file.saveFailed") });
+        else if (saved === 1) toastSuccess(t("file.saved"));
+        else toastSuccess(t("file.savedMany", { n: String(saved) }));
+      }
       setBusy(false);
     }
   };

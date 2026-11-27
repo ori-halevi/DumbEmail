@@ -10,6 +10,8 @@ import { api } from "@/lib/client/api";
 import type { MyDataDTO } from "@/lib/api/dto";
 import { AccountDataView, DataSection } from "@/components/AccountDataView";
 import { STATUS_KEY } from "@/lib/client/account-status";
+import { saveFile } from "@/lib/client/save-file";
+import { toastSuccess, pushToast } from "@/lib/client/toast";
 
 // The user's own data-transparency view — a calm, readable tour of the (tiny)
 // footprint the server keeps about them, ending with everything it deliberately
@@ -41,15 +43,15 @@ export function DataScreen() {
     load();
   }, [load]);
 
-  function exportJson() {
+  async function exportJson() {
     if (!payload) return;
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `dumbemail-mydata-${payload.data.email}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    // The app has no downloads of its own — saveFile hands this to Android.
+    const ok = await saveFile(blob, `dumbemail-mydata-${payload.data.email}.json`);
+    if (native) {
+      if (ok) toastSuccess(t("file.saved"));
+      else pushToast({ kind: "warning", message: t("file.saveFailed") });
+    }
   }
 
   return (
@@ -63,7 +65,7 @@ export function DataScreen() {
         actions={
           payload && (
             <button
-              onClick={exportJson}
+              onClick={() => void exportJson()}
               className="flex h-9 items-center gap-1.5 rounded-full px-3 text-[0.8125rem] font-medium active:bg-black/10"
               aria-label={t("mydata.export")}
             >

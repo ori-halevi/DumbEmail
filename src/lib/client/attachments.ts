@@ -8,6 +8,10 @@ import { relayPost } from "./relay";
 
 export interface FetchedAttachment {
   url: string; // object URL — caller should URL.revokeObjectURL when done
+  // The bytes themselves, kept alongside the URL because the Android WebView
+  // cannot fetch() a blob: URL back (it fails outright) — and saving a file in
+  // the app means POSTing the bytes to the server inside it. See save-file.ts.
+  blob: Blob;
   filename: string;
   contentType: string;
 }
@@ -26,6 +30,7 @@ export async function fetchAttachmentBlob(
   const blob = new Blob([bytes], { type: resp.contentType || "application/octet-stream" });
   return {
     url: URL.createObjectURL(blob),
+    blob,
     filename: resp.filename || "attachment",
     contentType: resp.contentType || "application/octet-stream",
   };

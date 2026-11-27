@@ -160,6 +160,12 @@ public final class NodeRuntime {
                     add(env, "REQUIRE_APPROVAL", "0");
                     // Lets the runtime recognise this shell; see SHELL_TOKEN.
                     add(env, "DE_NATIVE_TOKEN", SHELL_TOKEN);
+                    // Where the page stages a file on its way to Downloads. A
+                    // WebView cannot download, and the bytes are too big for the
+                    // bridge, so they come through the server instead — see
+                    // /api/native/save. The cache directory means a copy stranded
+                    // by a failure is Android's to reclaim, not ours to leak.
+                    add(env, "NATIVE_CACHE_DIR", app.getCacheDir().getAbsolutePath());
                     // --- secrets, generated HERE and never shipped ----------
                     // The APK is a zip anyone can open, so the build must not carry
                     // these (scripts/pack-next.mjs fails the build if a .env slips
