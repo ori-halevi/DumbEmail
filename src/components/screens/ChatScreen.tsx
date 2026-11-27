@@ -6114,6 +6114,26 @@ function Bubble({
       setSwipeX(clamped);
     }
   };
+  /**
+   * The half of a gesture that was missing. A touch sequence does not always
+   * end with touchend: the WebView takes the gesture over whenever it decides
+   * the finger belongs to IT — a scroll it wants to own, or its own text
+   * selection inside a message body — and sends `touchcancel` instead. Without
+   * this, `onTouchEnd` never ran, the bubble kept whatever offset it had, and
+   * the swipe looked STUCK half-open. It happened mostly on swipes that began
+   * on the body of a message, which is exactly where the selection machinery
+   * is waiting.
+   *
+   * No reply is fired here: the gesture was taken away, not completed.
+   */
+  const onTouchCancel = () => {
+    cancelPress();
+    touchRef.current = null;
+    swipeXRef.current = 0;
+    setSwiping(false);
+    setSwipeX(0);
+  };
+
   const onTouchEnd = () => {
     cancelPress();
     lastTouchRef.current = Date.now();
@@ -6200,9 +6220,14 @@ function Bubble({
     <div
       className={`relative flex items-start gap-1.5 ${out ? "justify-end" : "justify-start"}`}
       dir="rtl"
+      // Vertical scrolling stays the browser's; the horizontal axis is ours.
+      // Without this it keeps the right to claim a sideways drag mid-way —
+      // which is the other half of why a swipe could end up stranded.
+      style={{ touchAction: "pan-y" }}
       onTouchStart={onTouchStart}
       onTouchMove={onTouchMove}
       onTouchEnd={onTouchEnd}
+      onTouchCancel={onTouchCancel}
       onClickCapture={onClickCapture}
       onContextMenu={onContextMenu}
     >
