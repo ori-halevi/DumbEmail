@@ -260,14 +260,13 @@ function ThemeGallery({
       <p className="mt-1 text-[0.75rem]" style={{ color: "var(--muted)" }}>
         {hint}
       </p>
-      {/* A SCROLLING ROW, not a grid. Eight themes two-abreast is four rows, and
-          on a phone that put the whole gallery — and the one button this screen
-          exists for — below the fold: a new user saw a greeting, a paragraph and
-          half of one card. A row shows that the choice exists, shows the live
-          re-skin on the first tap, and leaves the button on screen.
-          The negative margins let it bleed to the window edges so the last card
-          is visibly cut off — which is what tells a thumb there is more. */}
-      <div className="-mx-6 mt-3 flex snap-x snap-mandatory gap-3 overflow-x-auto px-6 pb-1">
+      {/* A GRID that scrolls DOWN with the page, not a horizontal strip. A row
+          was tried first and reverted: the thing that had pushed the gallery off
+          the screen was the four-line paragraph and the byte readout above it,
+          not the grid. With those gone the first row sits above the fold, a
+          thumb scrolls the way it already wanted to, and all eight themes can be
+          compared against each other instead of one and a half at a time. */}
+      <div className="mt-3 grid grid-cols-2 gap-3">
         {THEMES.map((th) => (
           <ThemePreviewCard
             key={th.key}
@@ -306,9 +305,7 @@ function ThemePreviewCard({
       onClick={onPick}
       aria-pressed={selected}
       aria-label={label}
-      // A fixed width and snap alignment: in a scrolling row the card can no
-      // longer take its width from a grid column.
-      className="group flex w-[9.5rem] shrink-0 snap-start flex-col gap-2 rounded-2xl p-1.5 text-start transition-transform active:scale-[0.98]"
+      className="group flex flex-col gap-2 rounded-2xl p-1.5 text-start transition-transform active:scale-[0.98]"
       style={{
         background: "var(--chat-bg)",
         border: `2px solid ${selected ? "var(--accent)" : "var(--border)"}`,

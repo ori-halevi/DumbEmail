@@ -221,11 +221,16 @@ export function LoginForm() {
       </button>
 
       <div className="flex-1 overflow-y-auto">
-        <div className="mx-auto flex min-h-full w-full max-w-sm flex-col justify-center px-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-[max(4rem,env(safe-area-inset-top))]">
-          <div
-            className="w-full rounded-3xl p-6 shadow-xl"
-            style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
-          >
+        <div className="mx-auto flex min-h-full w-full max-w-md flex-col justify-center px-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-[max(3rem,env(safe-area-inset-top))]">
+          {/* NO CARD ON A PHONE. A panel floating inside the screen costs two
+              gutters and a border on a display that is already a card, and it
+              squeezed the form: the tagline wrapped to three lines and every
+              control shrank. It also made the step AFTER it — the welcome
+              screen, which is full-bleed — look like a different app.
+
+              On a wide screen a centred panel is exactly right, so it comes back
+              at `sm`, where there is width to spend. */}
+          <div className="w-full sm:rounded-3xl sm:border sm:border-[var(--border)] sm:bg-[var(--chat-panel)] sm:p-6 sm:shadow-xl">
             {(adding || accounts.length > 0) && (
               <button
                 type="button"
