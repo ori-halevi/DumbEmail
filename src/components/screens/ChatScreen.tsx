@@ -83,11 +83,7 @@ import {
   clearDraftNote,
   type PendingForward,
 } from "@/lib/client/pending-forward";
-import {
-  takePendingShareFor,
-  peekPendingShareFor,
-  clearPendingShare,
-} from "@/lib/client/pending-share";
+import { clearPendingShare, clearShareTarget, shareFor } from "@/lib/client/pending-share";
 import type {
   AddressDTO,
   AttachmentDTO,
@@ -259,8 +255,6 @@ export function ChatScreen({
   // Who a brand-new conversation is being written to. The thread cannot say — it
   // does not exist until this send creates it.
   const sharedToRef = useRef<{ address: string; name: string | null } | null>(null);
-  const armedShareRef = useRef<{ body: string } | null>(null);
-  const [shareArmed, setShareArmed] = useState(0);
   // A forward is slow (IMAP fetch of the source + attachments), and unlike a normal
   // send it shows no optimistic bubble — so without a guard a second tap during the
   // wait fires a duplicate send. `sendingForwardRef` blocks re-entry synchronously
@@ -772,9 +766,12 @@ export function ChatScreen({
       // aimed at a new conversation. Either way the header is built from whoever
       // the payload says it is going to — there is no thread to ask yet.
       const p = peekPendingForwardFor(threadId);
-      const sh = peekPendingShareFor(threadId);
-      const to = p?.draftTo?.[0] ?? sh?.to;
-      const label = p?.draftTitle || sh?.subject || to?.name || to?.address || "";
+      const sh = shareFor(threadId);
+      const to = p?.draftTo?.[0] ?? sh?.recipient;
+      // The header reads like any other chat: the conversation on top, who it is
+      // with underneath. The share carries the name just typed for it; a forward
+      // brings its own label.
+      const label = p?.draftTitle || to?.name || to?.address || "";
       setContact({
         id: contactId,
         email: to?.address ?? "",
@@ -799,7 +796,7 @@ export function ChatScreen({
       setThread({
         id: DRAFT_THREAD_ID,
         contactId,
-        subject: null,
+        subject: sh?.target?.subject || null,
         customName: null,
         snippet: null,
         lastMessageAt: null,
@@ -1285,37 +1282,41 @@ export function ChatScreen({
     setFwd(p);
   }, [threadId]);
 
-  // Pick up a share handed to this chat and SEND it.
+  // Pick up a share handed to this chat: attach its files to the composer and
+  // seed the text, exactly as if the person had attached them here themselves.
   //
-  // The share screen no longer waits on SMTP; it parks the payload and routes
-  // here, so the message appears in the timeline straight away with the same
-  // optimistic bubble, undo window and retry as anything typed here. One-shot and
-  // guarded the same way the forward pickup is, so a remount cannot send twice.
+  // It is NOT sent. The composer is where you decide what to say, and a share is
+  // rarely a bare file — so the person lands here with everything ready and the
+  // ordinary Send in front of them. Backing out instead leaves the share parked
+  // (the share screen still holds it) and takes nothing with it: these files live
+  // in this component's state, so they leave when it does.
+  //
+  // Guarded per thread because the store is NOT consumed here — without the ref
+  // a re-render would keep re-attaching the same files.
   useEffect(() => {
     if (consumedShareRef.current === threadId) return;
-    consumedShareRef.current = threadId;
-    const sh = takePendingShareFor(threadId);
+    const sh = shareFor(threadId);
     if (!sh) return;
-    sharedSubjectRef.current = sh.subject;
-    sharedToRef.current = sh.to;
-    armedShareRef.current = { body: sh.body };
-    setFiles(sh.files);
-    setShareArmed((n) => n + 1);
-  }, [threadId]);
-
-  // Fired once the files are in state and the composer exists — send() reads both.
-  // Re-runs when the chat finishes loading, which is when a cold open mounts the
-  // composer; until then there is nothing to write into.
-  useEffect(() => {
-    const armed = armedShareRef.current;
-    if (!shareArmed || !armed) return;
     const el = editorRef.current;
+    // The composer mounts with the rest of the chat; until it is there we have
+    // nowhere to put the text, and the effect re-runs when loading settles.
     if (!el) return;
-    armedShareRef.current = null;
-    el.innerText = armed.body;
-    setComposerEmpty(!armed.body.trim());
-    void send();
-  }, [shareArmed, loading]);
+    consumedShareRef.current = threadId;
+    sharedSubjectRef.current = sh.target?.subject ?? sh.subject;
+    sharedToRef.current = sh.recipient;
+    setFiles(sh.files);
+    if (sh.body) {
+      el.innerText = sh.body;
+      setComposerEmpty(false);
+    }
+    // Leaving without sending drops the DESTINATION but keeps the payload, so
+    // the share screen can offer it somewhere else. Without this the aim would
+    // outlive the visit and re-attach these files the next time this same
+    // conversation was opened, long after the share was forgotten.
+    return () => {
+      if (shareFor(threadId)) clearShareTarget();
+    };
+  }, [threadId, loading]);
 
   // In-chat search: ids of messages matching the query (in order).
   const matches = useMemo(() => {
@@ -1888,6 +1889,9 @@ export function ChatScreen({
     // clock until the server confirms — undo/flush/error all track it by this id.
     const tempId = `pending:${crypto.randomUUID()}`;
     pendingTempIdRef.current = tempId;
+    // The share that put these files here has been acted on — it must not be
+    // offered again, nor re-attach itself on a later visit.
+    if (shareFor(threadId)) clearPendingShare();
     mergeIn([buildOptimistic(tempId, sendBody, sendHtml, replyTo, files.length)]);
     el.innerHTML = "";
     // Stay neutral toward the on-screen keyboard: only put the caret back in the

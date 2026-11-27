@@ -1,25 +1,31 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   ArrowRight,
+  Check,
   File as FileIcon,
   Loader2,
   MessageSquare,
   Plus,
   Search,
-  Send,
   X,
 } from "lucide-react";
 import { api } from "@/lib/client/api";
 import type { ContactDTO, ThreadDTO } from "@/lib/api/dto";
 import { takePendingShare } from "@/lib/client/share-inbox";
-import { DRAFT_SHARE_THREAD, setPendingShare } from "@/lib/client/pending-share";
+import {
+  DRAFT_SHARE_THREAD,
+  clearPendingShare,
+  getPendingShare,
+  setPendingShare,
+  setShareRecipient,
+  setShareTarget,
+  type ShareRecipient,
+} from "@/lib/client/pending-share";
 import { Avatar } from "@/components/Avatar";
-import { usePrefs, useT } from "@/components/prefs/PrefsProvider";
-import { useHasFinePointer } from "@/components/util/useIsDesktop";
-import { handleComposerSendKey } from "@/components/util/composerSendKeys";
+import { useT } from "@/components/prefs/PrefsProvider";
 import { contactMatchesQuery, displayNameFor, formatBytes } from "@/lib/utils";
 
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
@@ -27,50 +33,59 @@ const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 // whole message over ~25MB. Mirrors the send cap in ChatScreen (see the note there).
 const MAX_ATTACH_BYTES = 18 * 1024 * 1024;
 
-type Recipient = {
-  address: string;
-  name: string | null;
-  // The contact we already know, when the person picked one from the list. Null
-  // for an address typed by hand — there are no existing topics to offer.
-  contactId: string | null;
-};
+/** Which question this screen is asking. */
+type Stage = "who" | "topic" | "name";
 
-/** Where the share is going: an existing topic, or a conversation to be created. */
-type Target = { threadId: string; subject: string };
-
-// Landing screen for OS-level "Share → DumbEmail". The service worker stashed the
-// shared files/text; here the user picks who to send them to (just like WhatsApp's
-// share sheet), adds a line, and sends — which opens the freshly-created chat.
+// Landing screen for "Share → DumbEmail".
+//
+// It asks two questions — who, and which conversation — and then steps out of the
+// way: the person lands INSIDE that chat with the files already attached to the
+// composer, free to add a line and send, or to press Back and choose differently.
+//
+// It deliberately has no composer and no send button of its own. It used to, and
+// that was a second, poorer copy of a composer this app already has: no formatting,
+// no recipient bar, no way to drop one of the files, no optimistic bubble — and a
+// spinner to stand on while SMTP answered, on the one action where every chat app
+// shows the message at once.
 export function ShareScreen({ accountEmail }: { accountEmail: string }) {
   const t = useT();
-  const { prefs } = usePrefs();
-  const finePointer = useHasFinePointer();
   const router = useRouter();
 
   const [loading, setLoading] = useState(true);
   const [files, setFiles] = useState<File[]>([]);
   const [contacts, setContacts] = useState<ContactDTO[]>([]);
   const [query, setQuery] = useState("");
-  const [picked, setPicked] = useState<Recipient | null>(null);
-  // The chosen topic. Null while the topic list is on screen.
-  const [target, setTarget] = useState<Target | null>(null);
+  const [picked, setPicked] = useState<ShareRecipient | null>(null);
+  const [stage, setStage] = useState<Stage>("who");
   const [topics, setTopics] = useState<ThreadDTO[] | null>(null);
-  const [subject, setSubject] = useState("");
-  const [body, setBody] = useState("");
-  const [sending, setSending] = useState(false);
-  const sendingRef = useRef(false);
-  const [error, setError] = useState<string | null>(null);
+  const [name, setName] = useState("");
 
-  // Consume the shared payload once, load the contact list, then settle. If there
-  // is nothing to share (direct visit, double-consumed refresh) bounce to /chats.
+  // Read the share once, and keep it in the store for the whole flow.
+  //
+  // Coming BACK from a conversation the person decided against re-mounts this
+  // screen, and the bridge has nothing left to give — the staged copies were
+  // deleted as they were read. So the store is asked first, and answers with the
+  // same files and the same recipient, which is what makes Back land on the topic
+  // list rather than on an empty screen.
   useEffect(() => {
     let alive = true;
     (async () => {
+      const held = getPendingShare();
       const [share, list] = await Promise.all([
-        takePendingShare().catch(() => null),
+        held ? null : takePendingShare().catch(() => null),
         api.contacts().catch(() => ({ contacts: [] as ContactDTO[] })),
       ]);
       if (!alive) return;
+      setContacts(list.contacts ?? []);
+
+      if (held) {
+        setFiles(held.files);
+        setPicked(held.recipient);
+        setName(held.subject);
+        setStage(held.recipient ? "topic" : "who");
+        setLoading(false);
+        return;
+      }
       // The title counts too: an app that shares a page often sends a subject
       // and nothing else, and treating that as "nothing was shared" sent the
       // person back to the chat list from a share they had just made.
@@ -85,12 +100,16 @@ export function ShareScreen({ accountEmail }: { accountEmail: string }) {
         running += f.size;
         accepted.push(f);
       }
+      const body = [share.text, share.url].filter(Boolean).join("\n").trim();
       setFiles(accepted);
-      // Seed the message box with any shared text/url (e.g. a shared link),
-      // and the subject line with the title the sharing app gave it.
-      setBody([share.text, share.url].filter(Boolean).join("\n").trim());
-      if (share.title) setSubject(share.title);
-      setContacts(list.contacts ?? []);
+      setName(share.title ?? "");
+      setPendingShare({
+        recipient: null,
+        subject: share.title ?? "",
+        body,
+        files: accepted,
+        target: null,
+      });
       setLoading(false);
     })();
     return () => {
@@ -138,47 +157,47 @@ export function ShareScreen({ accountEmail }: { accountEmail: string }) {
       ? trimmed
       : null;
 
-  // Hand the share to the conversation instead of sending it here.
-  //
-  // This screen has no timeline to show a message in, so sending from it meant
-  // standing on a spinner until SMTP answered — on the one action where every
-  // chat app shows the message at once. The chat already sends optimistically,
-  // with an undo window and a retry on the bubble, so the payload goes there and
-  // the person goes with it.
-  function doSend() {
-    if (!picked || !target || sendingRef.current) return;
-    if (!files.length && !body.trim()) {
-      setError(t("share.nothingToSend"));
+  function pick(r: ShareRecipient) {
+    setPicked(r);
+    setShareRecipient(r);
+    // A hand-typed address has no topics to choose between — it can only be a new
+    // conversation, so that question is skipped rather than shown empty.
+    setStage(r.contactId ? "topic" : "name");
+  }
+
+  /** Into the conversation, with the share aimed at it. */
+  function enter(threadId: string, contactId: string, subject: string) {
+    setShareTarget({ threadId, contactId, subject });
+    // PUSH, not replace: entering a conversation is a step DOWN, and Back has to
+    // come back up to the topic list — the person who taps the wrong topic needs
+    // the ordinary way out, not an exit from the share. (The app's history is
+    // hierarchical precisely because only downward steps push.)
+    router.push(`/chats/${contactId}/${threadId}`);
+  }
+
+  function goNewTopic() {
+    if (!picked) return;
+    // A conversation that does not exist has no contact row either; the draft chat
+    // builds its header from the recipient the share carries, and the send creates
+    // both at once.
+    enter(DRAFT_SHARE_THREAD, picked.contactId ?? DRAFT_SHARE_THREAD, name.trim());
+  }
+
+  /** Back steps through this screen's own questions before leaving the flow. */
+  function stepBack() {
+    if (stage === "name" && picked?.contactId) {
+      setStage("topic");
       return;
     }
-    sendingRef.current = true;
-    setSending(true);
-    setError(null);
-    setPendingShare({
-      threadId: target.threadId,
-      // A conversation that does not exist yet has no contact id either; the chat
-      // builds its header from `to` until the send creates the real one.
-      contactId: picked.contactId ?? DRAFT_SHARE_THREAD,
-      to: { address: picked.address, name: picked.name },
-      subject: target.subject,
-      body: body.trim(),
-      files,
-    });
-    router.replace(`/chats/${picked.contactId ?? DRAFT_SHARE_THREAD}/${target.threadId}`);
-  }
-
-  /** Back steps through this screen's own stages before leaving it. */
-  function stepBack() {
-    if (target) setTarget(null);
-    else if (picked) setPicked(null);
-    else router.replace("/chats");
-  }
-
-  // A hand-typed address has no topics to choose between, so that step is skipped
-  // rather than shown empty.
-  function pick(r: Recipient) {
-    setPicked(r);
-    if (!r.contactId) setTarget({ threadId: DRAFT_SHARE_THREAD, subject });
+    if (stage === "name" || stage === "topic") {
+      setPicked(null);
+      setShareRecipient(null);
+      setStage("who");
+      return;
+    }
+    // Leaving the flow entirely: the share is abandoned, not parked.
+    clearPendingShare();
+    router.replace("/chats");
   }
 
   if (loading) {
@@ -192,6 +211,13 @@ export function ShareScreen({ accountEmail }: { accountEmail: string }) {
     );
   }
 
+  const title =
+    stage === "who"
+      ? t("share.pickRecipient")
+      : stage === "topic"
+        ? t("share.pickTopic")
+        : t("share.nameTopic");
+
   return (
     <div className="mx-auto flex min-h-[100dvh] max-w-2xl flex-col" style={{ background: "var(--chat-bg)" }}>
       {/* Header */}
@@ -199,21 +225,11 @@ export function ShareScreen({ accountEmail }: { accountEmail: string }) {
         className="flex items-center gap-3 px-3 py-3"
         style={{ background: "var(--chat-header)", borderBottom: "1px solid var(--border)" }}
       >
-        <button
-          onClick={stepBack}
-          aria-label={t("common.back")}
-          className="shrink-0"
-        >
+        <button onClick={stepBack} aria-label={t("common.back")} className="shrink-0">
           <ArrowRight className="h-5 w-5 rtl:rotate-180" style={{ color: "var(--muted)" }} />
         </button>
         <div className="min-w-0 flex-1">
-          <div className="truncate font-semibold">
-            {!picked
-              ? t("share.pickRecipient")
-              : !target
-                ? t("share.pickTopic")
-                : displayNameOf(picked)}
-          </div>
+          <div className="truncate font-semibold">{title}</div>
           <div className="truncate text-[0.75rem]" style={{ color: "var(--muted)" }}>
             {files.length === 0
               ? t("share.textOnly")
@@ -224,7 +240,7 @@ export function ShareScreen({ accountEmail }: { accountEmail: string }) {
         </div>
       </div>
 
-      {/* Shared files preview */}
+      {/* What is being shared — shown at every step, so it is never in doubt. */}
       {files.length > 0 && (
         <div className="flex flex-wrap gap-1.5 px-3 pt-3">
           {files.map((f, i) => (
@@ -243,7 +259,7 @@ export function ShareScreen({ accountEmail }: { accountEmail: string }) {
         </div>
       )}
 
-      {!picked ? (
+      {stage === "who" ? (
         <>
           {/* Recipient search */}
           <div className="px-3 pt-3">
@@ -298,11 +314,11 @@ export function ShareScreen({ accountEmail }: { accountEmail: string }) {
             )}
           </div>
         </>
-      ) : !target ? (
+      ) : stage === "topic" ? (
         /* Which conversation — an existing topic, or a new one */
         <div className="mt-2 flex-1 overflow-y-auto">
           <button
-            onClick={() => setTarget({ threadId: DRAFT_SHARE_THREAD, subject })}
+            onClick={() => setStage("name")}
             className="flex w-full items-center gap-3 px-4 py-3 text-start active:bg-black/5"
           >
             <span
@@ -331,9 +347,7 @@ export function ShareScreen({ accountEmail }: { accountEmail: string }) {
             topics.map((th) => (
               <button
                 key={th.id}
-                onClick={() =>
-                  setTarget({ threadId: th.id, subject: th.subject ?? "" })
-                }
+                onClick={() => enter(th.id, th.contactId, th.subject ?? "")}
                 className="flex w-full items-center gap-3 px-4 py-2.5 text-start active:bg-black/5"
               >
                 <span
@@ -361,82 +375,33 @@ export function ShareScreen({ accountEmail }: { accountEmail: string }) {
           )}
         </div>
       ) : (
-        <>
-          {/* Compose to the chosen recipient */}
-          <div className="flex flex-1 flex-col gap-2 px-3 pt-3">
-            {target.threadId === DRAFT_SHARE_THREAD ? (
-              <input
-                value={subject}
-                onChange={(e) => {
-                  setSubject(e.target.value);
-                  setTarget({ ...target, subject: e.target.value });
-                }}
-                placeholder={t("threads.subject")}
-                dir="auto"
-                className="w-full rounded-lg px-3 py-2 text-sm outline-none"
-                style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
-              />
-            ) : (
-              /* An existing conversation already has a subject, and changing it
-                 would fork the thread — so it is shown, not offered. */
-              <div
-                className="truncate rounded-lg px-3 py-2 text-sm"
-                style={{ background: "var(--chat-panel)", border: "1px solid var(--border)", color: "var(--muted)" }}
-                dir="auto"
-              >
-                {target.subject || t("common.noSubject")}
-              </div>
-            )}
-            <textarea
-              value={body}
-              onChange={(e) => setBody(e.target.value)}
-              // The shared send-key policy — same contract as the chat and
-              // new-conversation composers (Ctrl+Enter hatch, desktop-only
-              // Enter-to-send, IME-safe), so a keyboard user can send here too.
-              onKeyDown={(e) => {
-                handleComposerSendKey(e, {
-                  finePointer,
-                  enterToSend: prefs.enterToSend,
-                  send: () => void doSend(),
-                });
-              }}
-              placeholder={t("share.captionPlaceholder")}
-              dir="auto"
-              rows={4}
-              autoFocus
-              className="w-full resize-none rounded-lg px-3 py-2 text-sm outline-none"
-              style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
-            />
-            {error && (
-              <p className="text-[0.75rem]" style={{ color: "#ef4444" }}>
-                {error}
-              </p>
-            )}
-          </div>
-
-          {/* Send bar */}
-          <div
-            className="flex items-center justify-end gap-2 px-3 py-3"
-            style={{ borderTop: "1px solid var(--border)" }}
+        /* Name the new conversation. The subject is the one thing the chat cannot
+           ask for afterwards: a mail without one arrives as "(no subject)". */
+        <div className="flex flex-1 flex-col gap-3 px-3 pt-4">
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") goNewTopic();
+            }}
+            placeholder={t("threads.subject")}
+            dir="auto"
+            autoFocus
+            className="w-full rounded-lg px-3 py-2.5 text-sm outline-none"
+            style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
+          />
+          <button
+            onClick={goNewTopic}
+            className="flex items-center justify-center gap-2 self-end rounded-full px-5 py-2.5 text-sm font-semibold text-white"
+            style={{ background: "var(--accent)" }}
           >
-            <button
-              onClick={doSend}
-              disabled={sending}
-              className="flex items-center gap-2 rounded-full px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
-              style={{ background: "var(--accent)" }}
-            >
-              {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-              {t("share.send")}
-            </button>
-          </div>
-        </>
+            <Check className="h-4 w-4" />
+            {t("share.continue")}
+          </button>
+        </div>
       )}
     </div>
   );
-
-  function displayNameOf(r: Recipient) {
-    return r.name?.trim() || r.address;
-  }
 }
 
 function RecipientRow({
@@ -469,4 +434,3 @@ function RecipientRow({
     </button>
   );
 }
-

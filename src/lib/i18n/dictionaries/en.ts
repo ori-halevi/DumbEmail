@@ -1137,14 +1137,12 @@ export const en = {
   "share.clearSearch": "Clear search",
   "share.sendToAddress": "Send to this address",
   "share.noMatches": "No matching contacts",
-  "share.captionPlaceholder": "Add a message…",
-  "share.send": "Send",
-  "share.nothingToSend": "Nothing to send",
-  "share.defaultBody": "Shared a file.",
   "share.pickTopic": "Which topic?",
   "share.newTopic": "New topic",
   "share.newTopicSub": "Start a new conversation",
   "share.noTopics": "No topics with this person yet",
+  "share.nameTopic": "Name the new topic",
+  "share.continue": "Continue",
 } as const;
 
 export type MessageKey = keyof typeof en;
