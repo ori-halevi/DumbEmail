@@ -8,9 +8,11 @@ import {
   Loader2,
   ZoomIn,
   ZoomOut,
-  RotateCw,
+  RectangleHorizontal,
+  RectangleVertical,
 } from "lucide-react";
 import { useOnEscape } from "@/components/util/useOnEscape";
+import { useAnimatedClose } from "@/components/util/useAnimatedClose";
 import { useBackClose } from "@/components/util/useBackClose";
 import { usePrefs } from "@/components/prefs/PrefsProvider";
 import { api } from "@/lib/client/api";
@@ -49,15 +51,18 @@ const ZOOM_STEP = 1.25;
 export function EmailSourceView({
   messageId,
   load,
+  origin,
   onClose,
 }: {
   // Either a cached message id (fetched via /api/messages/[id]/source) OR a custom
   // loader that resolves the fidelity HTML (e.g. a live Spam/Trash message).
   messageId?: string;
   load?: () => Promise<string>;
+  /** Where the mail was tapped — the view opens out of that point. */
+  origin?: { x: number; y: number } | null;
   onClose: () => void;
 }) {
-  const { prefs } = usePrefs();
+  const { prefs, t } = usePrefs();
   const [html, setHtml] = useState<string | null>(null);
   const [error, setError] = useState(false);
   // View-source is an explicit "show me the real thing" action, so images are
@@ -73,8 +78,12 @@ export function EmailSourceView({
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const fitRef = useRef(1); // last computed fit-to-width scale (base for zoom buttons)
-  useOnEscape(onClose);
-  useBackClose(onClose);
+  // Opening a mail is not a navigation, so it grows out of the point it was
+  // tapped and shrinks back into it; every exit — Esc, Back, ✕, the backdrop —
+  // goes through requestClose so none of them can skip the way out.
+  const { closing, requestClose } = useAnimatedClose(onClose);
+  useOnEscape(requestClose);
+  useBackClose(requestClose);
 
   const getBody = (): HTMLElement | null => {
     try {
@@ -239,14 +248,18 @@ export function EmailSourceView({
     <div
       ref={rootRef}
       className="m-backdrop fixed inset-0 z-[60] flex flex-col"
+      data-closing={closing || undefined}
       style={{ background: "rgba(0,0,0,0.55)" }}
-      onClick={onClose}
+      onClick={requestClose}
     >
       <div
         className={
-          rotated
+          (rotated
             ? "flex flex-col overflow-hidden bg-white"
-            : "mx-auto flex h-full w-full max-w-3xl flex-col overflow-hidden"
+            : "mx-auto flex h-full w-full max-w-3xl flex-col overflow-hidden") +
+          // Not while rotated: that layout is already driven by a transform of
+          // its own, and two would fight.
+          (cssRotate || rotated ? "" : " m-expand")
         }
         style={
           cssRotate
@@ -261,28 +274,32 @@ export function EmailSourceView({
               }
             : rotated
               ? { width: "100%", height: "100%" }
-              : undefined
+              : origin
+                ? { transformOrigin: `${origin.x}px ${origin.y}px` }
+                : undefined
         }
         onClick={(e) => e.stopPropagation()}
       >
+        {/* No "message source" title: the reader knows what they just opened,
+            and on a phone that line was the widest thing in a bar that needed
+            the room for its controls. */}
         <div
-          className="flex items-center justify-between gap-2 px-3 py-2"
+          className="flex items-center justify-end gap-1 px-2 py-1.5"
           style={{ background: "var(--chat-header)", borderBottom: "1px solid var(--border)" }}
         >
-          <span className="truncate text-[0.875rem] font-semibold">מקור ההודעה</span>
           <div className="flex items-center gap-1" style={{ color: "var(--muted)" }}>
             <button
               onClick={() => zoomBy(1 / ZOOM_STEP)}
-              aria-label="הקטן"
-              title="הקטן"
+              aria-label={t("source.zoomOut")}
+              title={t("source.zoomOut")}
               className={iconBtn}
             >
               <ZoomOut className="h-4 w-4" />
             </button>
             <button
               onClick={() => zoomBy(ZOOM_STEP)}
-              aria-label="הגדל"
-              title="הגדל"
+              aria-label={t("source.zoomIn")}
+              title={t("source.zoomIn")}
               className={iconBtn}
             >
               <ZoomIn className="h-4 w-4" />
@@ -292,19 +309,26 @@ export function EmailSourceView({
                 onClick={() => setScale(null)}
                 className="rounded px-1.5 py-1 text-[0.7rem] font-medium tabular-nums"
                 style={{ background: "rgba(0,0,0,0.06)" }}
-                title="התאם לרוחב"
+                title={t("source.fitWidth")}
               >
                 {Math.round(scale * 100)}%
               </button>
             )}
+            {/* The shape the mail is about to take, not a circular arrow: a
+                rotate glyph says "turn something", this says which way it will
+                be. Lit while landscape is on, like a toggle. */}
             <button
               onClick={toggleRotate}
-              aria-label="סובב לרוחב"
-              title="סובב לרוחב"
+              aria-label={rotated ? t("source.portrait") : t("source.landscape")}
+              title={rotated ? t("source.portrait") : t("source.landscape")}
               className={iconBtn}
               style={rotated ? { color: "var(--accent, #1a56db)" } : undefined}
             >
-              <RotateCw className="h-4 w-4" />
+              {rotated ? (
+                <RectangleVertical className="h-4 w-4" />
+              ) : (
+                <RectangleHorizontal className="h-4 w-4" />
+              )}
             </button>
             {hasBlocked && (
               <button
@@ -313,10 +337,10 @@ export function EmailSourceView({
                 style={{ background: "rgba(0,0,0,0.06)" }}
               >
                 <ImageIcon className="h-3.5 w-3.5" />
-                {showImages ? "הסתר תמונות" : "הצג תמונות"}
+                {showImages ? t("chat.hideImages") : t("chat.showImages")}
               </button>
             )}
-            <button onClick={onClose} aria-label="סגור" className={iconBtn}>
+            <button onClick={requestClose} aria-label={t("common.close")} className={iconBtn}>
               <X className="h-5 w-5" />
             </button>
           </div>
@@ -325,7 +349,7 @@ export function EmailSourceView({
         <div className="relative flex-1 bg-white">
           {error ? (
             <div className="flex h-full items-center justify-center px-6 text-center text-[0.875rem] text-neutral-500">
-              לא ניתן לטעון את מקור ההודעה.
+              {t("source.loadFailed")}
             </div>
           ) : doc == null ? (
             <div className="flex h-full items-center justify-center text-neutral-400">
@@ -334,7 +358,7 @@ export function EmailSourceView({
           ) : (
             <iframe
               ref={iframeRef}
-              title="מקור ההודעה"
+              title={t("source.frameTitle")}
               srcDoc={doc}
               sandbox="allow-popups allow-same-origin"
               referrerPolicy="no-referrer"

@@ -934,6 +934,16 @@ export const he: Messages = {
   "chat.otp.copied": "הועתק",
   "chat.attachment": "קובץ מצורף",
   "chat.previewFile": "תצוגה מקדימה",
+
+  // ההודעה המורחבת (הרנדר הנאמן במסגרת מבודדת). היו כאן מחרוזות עברית
+  // קשיחות בקוד — באנגלית המסך הזה דיבר עברית.
+  "source.zoomIn": "הגדלה",
+  "source.zoomOut": "הקטנה",
+  "source.fitWidth": "התאמה לרוחב",
+  "source.landscape": "תצוגה לרוחב",
+  "source.portrait": "תצוגה לאורך",
+  "source.loadFailed": "לא ניתן לטעון את ההודעה.",
+  "source.frameTitle": "ההודעה",
   "preview.openExternal": "פתח באפליקציה אחרת",
   "preview.cantShow": "את הקובץ הזה אי אפשר להציג כאן",
   "preview.failed": "לא הצלחנו לפתוח את הקובץ",

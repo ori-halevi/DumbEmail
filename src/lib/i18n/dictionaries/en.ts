@@ -951,6 +951,16 @@ export const en = {
   "chat.otp.copied": "Copied",
   "chat.attachment": "Attachment",
   "chat.previewFile": "Preview",
+
+  // The expanded message (the faithful render in its isolated frame). These
+  // were hardcoded Hebrew strings — in English this screen spoke Hebrew.
+  "source.zoomIn": "Zoom in",
+  "source.zoomOut": "Zoom out",
+  "source.fitWidth": "Fit to width",
+  "source.landscape": "Landscape",
+  "source.portrait": "Portrait",
+  "source.loadFailed": "This message could not be loaded.",
+  "source.frameTitle": "The message",
   "preview.openExternal": "Open in another app",
   "preview.cantShow": "This file can't be shown here",
   "preview.failed": "Couldn't open the file",

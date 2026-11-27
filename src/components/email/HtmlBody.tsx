@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { EyeOff, Image as ImageIcon, Maximize2 } from "lucide-react";
+import { EyeOff, Image as ImageIcon } from "lucide-react";
 import { usePrefs, useT } from "@/components/prefs/PrefsProvider";
 import { toReaderHtml } from "@/lib/mail/reader";
 import { linkifyHtml } from "@/lib/mail/linkify";
@@ -72,9 +72,13 @@ function ViewToggle({
   );
 }
 
-// The email-body toolbar — the view toggle, a show/hide-images toggle (paper
-// view only), and "show original". Rendered above the body, and again below it
-// for long mail so the controls are always within reach.
+// The email-body toolbar — the view toggle and a show/hide-images toggle (paper
+// view only). Rendered above the body, and again below it for long mail so the
+// controls are always within reach.
+//
+// There is no "expand" chip any more: the body itself opens the full view when
+// tapped. The chip was a 11px target for the one action people reach for most,
+// next to a mail that looked tappable and was not.
 function EmailControls({
   canReader,
   view,
@@ -82,8 +86,6 @@ function EmailControls({
   showImages,
   imagesShown,
   onToggleImages,
-  showSource,
-  onSource,
 }: {
   canReader: boolean;
   view: "paper" | "reader";
@@ -91,8 +93,6 @@ function EmailControls({
   showImages: boolean;
   imagesShown: boolean;
   onToggleImages: () => void;
-  showSource: boolean;
-  onSource: () => void;
 }) {
   const t = useT();
   return (
@@ -104,9 +104,6 @@ function EmailControls({
           label={imagesShown ? t("chat.hideImages") : t("chat.showImages")}
           onClick={onToggleImages}
         />
-      )}
-      {showSource && (
-        <EmailChip icon={<Maximize2 className="h-3 w-3" />} label={t("chat.expand")} onClick={onSource} />
       )}
     </div>
   );
@@ -131,6 +128,7 @@ export function HtmlBody({
   loadSource?: () => Promise<string>;
 }) {
   const { prefs } = usePrefs();
+  const t = useT();
   // A URL that's only TEXT inside the markup (anything typed in a composer that
   // sends HTML — ours included) becomes a link, like it does in a plain-text body.
   const html = useMemo(() => linkifyHtml(sanitizedHtml), [sanitizedHtml]);
@@ -296,10 +294,29 @@ export function HtmlBody({
       showImages={showImagesBtn}
       imagesShown={imagesShown}
       onToggleImages={() => setImagesShown((v) => !v)}
-      showSource={showSource}
-      onSource={() => setSourceOpen(true)}
     />
   ) : null;
+
+  // ── Collapsed, the whole mail is one target ────────────────────────────────
+  //
+  // A designed email in a bubble is shrunk to fit (see the fit pass below), so
+  // its own links land somewhere between tiny and unhittable — and a tap that
+  // follows one is almost never what was meant at that size. Collapsed, every
+  // tap does the one useful thing instead: it opens the mail at full size,
+  // where the links are real targets and work normally.
+  //
+  // preventDefault is what stops the link: the app's delegated handler
+  // (in-app-links) checks defaultPrevented first, by design.
+  const [tapOrigin, setTapOrigin] = useState<{ x: number; y: number } | null>(null);
+  const openSource = (e: React.MouseEvent) => {
+    if (!showSource) return;
+    // A tap that ends a text selection is not a tap on the mail.
+    if (!window.getSelection()?.isCollapsed) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setTapOrigin({ x: e.clientX, y: e.clientY });
+    setSourceOpen(true);
+  };
 
   return (
     <>
@@ -311,8 +328,25 @@ export function HtmlBody({
       <div
         ref={ref}
         className={className ?? `email-html text-[1rem] leading-relaxed${paper ? " email-paper" : ""}`}
-        style={style}
+        style={showSource ? { cursor: "zoom-in", ...style } : style}
         dir="auto"
+        onClick={showSource ? openSource : undefined}
+        // Announced, but not a <button>: the mail inside is a document, and
+        // wrapping a document in a button is a worse lie than this is.
+        role={showSource ? "button" : undefined}
+        tabIndex={showSource ? 0 : undefined}
+        aria-label={showSource ? t("chat.expand") : undefined}
+        onKeyDown={
+          showSource
+            ? (e) => {
+                if (e.key !== "Enter" && e.key !== " ") return;
+                e.preventDefault();
+                const r = e.currentTarget.getBoundingClientRect();
+                setTapOrigin({ x: r.left + r.width / 2, y: r.top + r.height / 2 });
+                setSourceOpen(true);
+              }
+            : undefined
+        }
       >
         <div ref={fitRef} className="email-fit" dangerouslySetInnerHTML={{ __html: displayHtml }} />
       </div>
@@ -322,7 +356,12 @@ export function HtmlBody({
         </div>
       )}
       {sourceOpen && (messageId || loadSource) && (
-        <EmailSourceView messageId={messageId} load={loadSource} onClose={() => setSourceOpen(false)} />
+        <EmailSourceView
+          messageId={messageId}
+          load={loadSource}
+          origin={tapOrigin}
+          onClose={() => setSourceOpen(false)}
+        />
       )}
     </>
   );

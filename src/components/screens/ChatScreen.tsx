@@ -6544,15 +6544,9 @@ function Bubble({
           )}
         </div>
 
-        {!pending && !selectionMode && (
-          <button
-            onClick={onReply}
-            className="absolute -bottom-2 left-1 rounded-full bg-black/10 p-1 opacity-50 transition-opacity group-hover:opacity-100"
-            aria-label={t("chat.reply")}
-          >
-            <CornerUpLeft className="h-3 w-3" />
-          </button>
-        )}
+        {/* No little reply button on every bubble. Replying is a swipe (and a
+            long-press, and the message menu) — three ways already, none of
+            which cost a permanent 12px mark on every message in the chat. */}
       </div>
     </div>
   );
