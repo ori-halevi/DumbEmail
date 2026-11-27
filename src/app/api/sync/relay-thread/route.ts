@@ -43,6 +43,10 @@ export async function POST(req: NextRequest) {
   const body = (await req.json().catch(() => ({}))) as {
     threadId?: string;
     withBodies?: boolean;
+    // "This thread still holds a sent message with no server UID." The client
+    // knows, because the rows are its own; the relay's :memory: DB only knows
+    // what this request shipped it.
+    reconcileSent?: boolean;
     // Commit "the user actually read this": flip \Seen, recompute the badge, and
     // auto-send any pending MDN. Kept separate from withBodies so a body fetch that
     // the user abandoned mid-load never marks the thread read (see openThread).
@@ -55,7 +59,7 @@ export async function POST(req: NextRequest) {
     creds?: ClientCredsPayload;
   };
   const {
-    threadId, withBodies, markRead, contact, thread, threadState, contactState, messages = [],
+    threadId, withBodies, markRead, reconcileSent, contact, thread, threadState, contactState, messages = [],
   } = body;
   if (!threadId || !thread) {
     return NextResponse.json({ error: "threadId/thread required" }, { status: 400 });
@@ -97,10 +101,22 @@ export async function POST(req: NextRequest) {
         openThread(acct, threadId, { markRead: !!markRead }, req.signal),
       );
       bodiesError = r.bodiesError;
-      // Adopt the real Sent-folder UID for any still-uid-0 sent message, so its
-      // attachments/inline images become fetchable. ONLY on a real display/read open
-      // — NOT the cheap metadata preload (which warms the chat list for many chats at
-      // once; opening IMAP there churns connections and can starve attachment fetches).
+    }
+    // Adopt the real Sent-folder UID for any still-uid-0 sent message, so its
+    // attachments and inline images become fetchable at all.
+    //
+    // This used to ride along with the body fetch, which looked like the same
+    // thing and is not: a conversation whose bodies are already cached opens
+    // WITHOUT asking for bodies, so the reconcile never ran there — and a file
+    // you had sent stayed reachable only from the in-memory blob cache, i.e.
+    // until the app was closed. After that the chip was still on screen and
+    // nothing behind it answered.
+    //
+    // It is still kept off the cheap metadata preload (which warms many chats at
+    // once; opening IMAP there churns connections and can starve attachment
+    // fetches) — the client asks for it explicitly, and only when it is holding
+    // a sent message that has no UID yet.
+    if (withBodies || markRead || reconcileSent) {
       await runWithDb(mem, () => reconcileSentUids(acct, threadId, req.signal));
     }
 

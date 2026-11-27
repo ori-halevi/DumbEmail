@@ -1761,7 +1761,16 @@ export async function messagesLocalFirst(
   // reverts a renamed contact to their real name on every open.
   const contactState = await getContactStateLocal(accountId, String(thread.contact_id));
 
-  const resp = await relayPost("/api/sync/relay-thread",{ threadId, withBodies, markRead, contact: contact ?? null, thread, threadState: threadState ?? null, contactState: contactState ?? null, messages });
+  // Does this thread hold a message we sent that the server has not been matched
+  // to yet? Only then is the reconcile worth a round trip — and only on a real
+  // display open (resolveBlobs), never on the warm prefetch that runs for many
+  // chats at once.
+  const reconcileSent =
+    resolveBlobs &&
+    (messages as unknown as { direction?: string; imap_uid?: number; message_id?: string | null }[]).some(
+      (m) => m.direction === "out" && !m.imap_uid && !!m.message_id,
+    );
+  const resp = await relayPost("/api/sync/relay-thread",{ threadId, withBodies, markRead, reconcileSent, contact: contact ?? null, thread, threadState: threadState ?? null, contactState: contactState ?? null, messages });
   if (!resp?.ok) return null;
 
   // Opening a conversation IS reading it, so its notification comes down.
