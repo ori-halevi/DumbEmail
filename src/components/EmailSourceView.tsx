@@ -8,8 +8,8 @@ import {
   Loader2,
   ZoomIn,
   ZoomOut,
-  RectangleHorizontal,
-  RectangleVertical,
+  RotateCwSquare,
+  RotateCcwSquare,
 } from "lucide-react";
 import { useOnEscape } from "@/components/util/useOnEscape";
 import { useAnimatedClose } from "@/components/util/useAnimatedClose";
@@ -314,9 +314,10 @@ export function EmailSourceView({
                 {Math.round(scale * 100)}%
               </button>
             )}
-            {/* The shape the mail is about to take, not a circular arrow: a
-                rotate glyph says "turn something", this says which way it will
-                be. Lit while landscape is on, like a toggle. */}
+            {/* A page with an arrow turning around it. A bare rectangle was
+                tried first and read as "some rectangle" — the arrow is what
+                carries the verb; the direction it turns is the way the view is
+                about to go. Lit while landscape is on, like a toggle. */}
             <button
               onClick={toggleRotate}
               aria-label={rotated ? t("source.portrait") : t("source.landscape")}
@@ -325,9 +326,9 @@ export function EmailSourceView({
               style={rotated ? { color: "var(--accent, #1a56db)" } : undefined}
             >
               {rotated ? (
-                <RectangleVertical className="h-4 w-4" />
+                <RotateCcwSquare className="h-4 w-4" />
               ) : (
-                <RectangleHorizontal className="h-4 w-4" />
+                <RotateCwSquare className="h-4 w-4" />
               )}
             </button>
             {hasBlocked && (
