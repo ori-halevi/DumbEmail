@@ -15,6 +15,7 @@ import {
   Pencil,
 } from "lucide-react";
 import { api } from "@/lib/client/api";
+import { formatBytes } from "@/lib/utils";
 import type { ContactDTO, GroupThreadDTO, MediaItemDTO, SharedLinkDTO } from "@/lib/api/dto";
 import { Avatar } from "@/components/Avatar";
 import { RenameSheet } from "@/components/RenameSheet";
@@ -25,13 +26,6 @@ import { useT } from "@/components/prefs/PrefsProvider";
 
 type Tab = "groups" | "media" | "links";
 const PAGE = 18;
-
-function formatSize(bytes: number): string {
-  if (!bytes) return "";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
 
 export function hostOf(url: string): string {
   try {
@@ -361,7 +355,7 @@ export function MediaGrid({
                     {m.filename || fileAlt}
                   </div>
                   <div className="text-[0.6875rem]" style={{ color: "var(--muted)" }}>
-                    {formatSize(m.size)} · {formatListStamp(m.date)}
+                    {formatBytes(m.size)} · {formatListStamp(m.date)}
                   </div>
                 </div>
                 <Download className="h-4 w-4 shrink-0" style={{ color: "var(--muted)" }} />

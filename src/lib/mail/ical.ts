@@ -109,6 +109,26 @@ function parseDate(value: string, params: string): { ms: number | null; allDay: 
 }
 
 /** Parse the first VEVENT out of an iCalendar document. Null if it isn't one. */
+/**
+ * Is this .ics the MECHANISM of an invitation, rather than a file someone sent?
+ *
+ * iMIP (RFC 6047) is what makes a mail BE an invitation: REQUEST asks, REPLY
+ * answers, CANCEL withdraws. Those parts belong to the card the app draws, and
+ * showing the raw .ics beside it is clutter — so there, and only there, the card
+ * replaces the file.
+ *
+ * Everything else carrying text/calendar is an ordinary attachment: a calendar
+ * export, one event saved out of an app, a file shared from a file manager. A
+ * PUBLISH (or a part with no METHOD at all) is not asking anybody anything, so
+ * hiding it loses a file the person meant to send. When in doubt we keep the
+ * file: a visible attachment is never a lie, a vanished one is a loss.
+ */
+export function isInvitationMethod(method: string | null): boolean {
+  if (!method) return false;
+  const m = method.trim().toUpperCase();
+  return m === "REQUEST" || m === "REPLY" || m === "CANCEL";
+}
+
 export function parseIcs(text: string): ParsedIcs | null {
   if (!text || !/BEGIN:VCALENDAR/i.test(text)) return null;
   let method: string | null = null;

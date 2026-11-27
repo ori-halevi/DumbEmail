@@ -51,6 +51,28 @@ export function normalizeSubject(subject: string | null | undefined): string {
 }
 
 /** A short preview line from text/plain (or stripped html). */
+/**
+ * A file size, written so bidi cannot turn it inside out.
+ *
+ * "752 B" is an LTR run, and dropped into a Hebrew line the bidi algorithm
+ * reorders it to "B 752" — which is what the attachment chip showed. The
+ * isolate characters (LRI ⁦ … PDI ⁩) fence the run off: it keeps its
+ * own direction and takes its place in the surrounding line as a single
+ * neutral unit, in Hebrew and in English alike. They are invisible, and they
+ * travel with the string — so this holds inside a sentence too, where a `dir`
+ * attribute on a wrapper could not reach.
+ */
+export function formatBytes(bytes: number): string {
+  if (!bytes) return "";
+  const n =
+    bytes < 1024
+      ? `${bytes} B`
+      : bytes < 1024 * 1024
+        ? `${Math.round(bytes / 1024)} KB`
+        : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `⁦${n}⁩`;
+}
+
 export function makeSnippet(text: string | null | undefined, max = 140): string {
   if (!text) return "";
   // Trim the quoted reply/forward/signature so the preview shows new content.

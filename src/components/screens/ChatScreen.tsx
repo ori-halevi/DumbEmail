@@ -64,6 +64,7 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/client/api";
 import { openExternal } from "@/lib/client/external-links";
+import { formatBytes } from "@/lib/utils";
 import { fetchAttachmentBlob } from "@/lib/client/attachments";
 import { getSentAttachment, getSentAttachmentBlob } from "@/lib/client/sent-attachments";
 import { haptic } from "@/lib/client/haptics";
@@ -1855,7 +1856,7 @@ export function ChatScreen({
       setError(
         t("chats.attachTooLargeOne", {
           name: rejected[0].name,
-          size: formatSize(rejected[0].size),
+          size: formatBytes(rejected[0].size),
           max: MAX_ATTACH_LABEL,
         }),
       );
@@ -3279,7 +3280,7 @@ export function ChatScreen({
             >
               <FileIcon className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--accent)" }} />
               <span className="max-w-[140px] truncate" dir="auto">{f.name}</span>
-              <span style={{ color: "var(--muted)" }}>{formatSize(f.size)}</span>
+              <span style={{ color: "var(--muted)" }}>{formatBytes(f.size)}</span>
               <button
                 onClick={() => setFiles((prev) => prev.filter((_, j) => j !== i))}
                 aria-label={t("chat.removeFile")}
@@ -4066,12 +4067,6 @@ function castOf(m: MessageDTO, selfLc: string): Set<string> {
   return s;
 }
 
-function formatSize(bytes: number): string {
-  if (!bytes) return "";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
 
 // Dedup previews across bubbles AND re-mounts: a link-heavy thread (or the same
 // URL repeated) would otherwise fire one request per bubble. The in-flight promise
@@ -4382,7 +4377,7 @@ function AttachmentChip({ att, messageId }: { att: AttachmentDTO; messageId: str
         </div>
         {att.size > 0 && (
           <div className="text-[0.625rem]" style={{ color: "var(--muted)" }}>
-            {formatSize(att.size)}
+            {formatBytes(att.size)}
           </div>
         )}
       </div>

@@ -12,6 +12,7 @@ import { htmlReferencesCid, htmlToText, sanitizeEmailHtml } from "../mail/html";
 import { parseQuoteChain, previewQuote, splitQuotedHtml, splitQuotedText } from "../mail/quote";
 import type { QuoteMessage, QuotePreview } from "../mail/quote";
 import { extractOtp, extractReceiptTotal, extractTracking, isVerified } from "../mail/inspect";
+import { isInvitationMethod } from "../mail/ical";
 import type { AccountStatsRow, AdminOverview } from "../db/queries";
 import { getUnreadCount } from "../db/queries";
 import { isAccountUsable } from "../auth/admin";
@@ -246,6 +247,12 @@ function parseAttachments(json: string | null): AttachmentMeta[] {
 
 export function messageDTO(m: MessageRow): MessageDTO {
   const metas = parseAttachments(m.attachments_json);
+  const calendar = parseCalendar(m.calendar_json);
+  // The RSVP card stands in for the .ics ONLY when this really is an invitation.
+  // A calendar file sent as a file keeps its chip — suppressing it made the
+  // attachment vanish from a message that plainly had one (the paperclip in the
+  // meta row was all that was left).
+  const invitation = !!calendar && isInvitationMethod(calendar.method);
   // Map cid: inline images referenced in the HTML to the part download URL.
   const resolveCid = (cid: string): string | null => {
     const hit = metas.find(
@@ -263,7 +270,7 @@ export function messageDTO(m: MessageRow): MessageDTO {
   const attachments: AttachmentDTO[] = metas
     .filter(
       (a) =>
-        !(a.contentType ?? "").toLowerCase().startsWith("text/calendar") &&
+        !(invitation && (a.contentType ?? "").toLowerCase().startsWith("text/calendar")) &&
         !htmlReferencesCid(m.body_html, a.contentId),
     )
     .map((a) => ({
@@ -303,7 +310,7 @@ export function messageDTO(m: MessageRow): MessageDTO {
     messageId: m.message_id,
     verified: isVerified(m.auth_results),
     otp: m.direction === "in" ? extractOtp(m.body_text || m.snippet || m.subject) : null,
-    calendar: parseCalendar(m.calendar_json),
+    calendar,
     rsvpStatus: m.rsvp_status,
     // Read receipts (MDN): only meaningful on our own outgoing messages.
     receiptRequested: m.direction === "out" && m.receipt_requested === 1,

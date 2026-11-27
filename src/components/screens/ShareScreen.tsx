@@ -10,7 +10,7 @@ import { Avatar } from "@/components/Avatar";
 import { usePrefs, useT } from "@/components/prefs/PrefsProvider";
 import { useHasFinePointer } from "@/components/util/useIsDesktop";
 import { handleComposerSendKey } from "@/components/util/composerSendKeys";
-import { contactMatchesQuery, displayNameFor } from "@/lib/utils";
+import { contactMatchesQuery, displayNameFor, formatBytes } from "@/lib/utils";
 import { signatureToAppend, styledBodyHtml } from "@/lib/prefs/prefs";
 
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
@@ -171,7 +171,7 @@ export function ShareScreen({ accountEmail }: { accountEmail: string }) {
               <span className="max-w-[160px] truncate" dir="auto">
                 {f.name}
               </span>
-              <span style={{ color: "var(--muted)" }}>{formatSize(f.size)}</span>
+              <span style={{ color: "var(--muted)" }}>{formatBytes(f.size)}</span>
             </div>
           ))}
         </div>
@@ -327,8 +327,3 @@ function RecipientRow({
   );
 }
 
-function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}

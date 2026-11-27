@@ -12,6 +12,9 @@ import { stableId as serverStableId, STABLE_ID_LEN } from "../src/lib/sync/stabl
 import { createMemoryDb, runWithDb } from "../src/lib/db";
 import { getMessagesMissingBody, setMessageBody } from "../src/lib/db/queries";
 import { toReaderHtml } from "../src/lib/mail/reader";
+import { messageDTO } from "../src/lib/api/serialize";
+import { formatBytes } from "../src/lib/utils";
+import type { MessageRow } from "../src/lib/db/types";
 import { sanitizeEmailHtml } from "../src/lib/mail/html";
 import { findLinks, firstUrl, linkifyHtml } from "../src/lib/mail/linkify";
 import { formatHebrewDateTime } from "../src/lib/mail/hebrew-date";
@@ -29,6 +32,7 @@ import {
   type StateOp,
 } from "../src/lib/state-sync/model";
 import { existsSync, readFileSync } from "node:fs";
+import { execSync } from "node:child_process";
 import {
   DEFAULT_PREFS,
   DEVICE_PREF_KEYS,
@@ -840,6 +844,98 @@ function checkLegacyFontTag() {
   }
 }
 
+// A calendar part is only sometimes the invitation itself.
+//
+// Every text/calendar part used to be swallowed — treated as the mechanism
+// behind an RSVP card — so a calendar FILE someone sent arrived as nothing at
+// all: the bubble showed a lone paperclip and the file could not be opened,
+// saved, or even named. The card stands in for the file only for a real iMIP
+// invitation; anything else is an attachment like any other.
+function checkCalendarAttachment() {
+  console.log("");
+  console.log("a calendar file is a file:");
+
+  const row = (calendarJson: string | null): MessageRow =>
+    ({
+      id: "m1",
+      thread_id: "t1",
+      account_id: "a1",
+      direction: "out",
+      from_email: "me@x.com",
+      from_name: null,
+      to_json: "[]",
+      cc_json: null,
+      subject: "s",
+      date: 1,
+      internal_date: 1,
+      snippet: "",
+      body_text: "",
+      body_html: null,
+      has_attachments: 1,
+      attachments_json: JSON.stringify([
+        { index: 0, filename: "shared.ics", contentType: "text/calendar", size: 752, inline: false, contentId: null },
+      ]),
+      calendar_json: calendarJson,
+    }) as unknown as MessageRow;
+
+  const event = { summary: "Lunch", start: 1, end: 2, allDay: false, location: null, organizer: "boss@x.com" };
+
+  check("a shared .ics with no card keeps its chip", () => {
+    const dto = messageDTO(row(null));
+    if (dto.attachments.length !== 1) throw new Error("the file vanished from the bubble");
+    if (dto.attachments[0].filename !== "shared.ics") throw new Error(JSON.stringify(dto.attachments));
+  });
+
+  check("a PUBLISH calendar file keeps its chip", () => {
+    const dto = messageDTO(row(JSON.stringify({ method: "PUBLISH", event })));
+    if (dto.attachments.length !== 1) throw new Error("a published calendar is still a file");
+  });
+
+  check("a REQUEST invitation shows the card instead", () => {
+    const dto = messageDTO(row(JSON.stringify({ method: "REQUEST", event })));
+    if (dto.attachments.length !== 0) throw new Error("an invite should not also show a raw .ics");
+    if (!dto.calendar) throw new Error("the card is missing");
+  });
+
+  check("a CANCEL is an invitation too", () => {
+    const dto = messageDTO(row(JSON.stringify({ method: "CANCEL", event })));
+    if (dto.attachments.length !== 0) throw new Error(JSON.stringify(dto.attachments));
+  });
+}
+
+// A size written into a Hebrew line must not come out backwards.
+//
+// "752 B" rendered as "B 752" on the attachment chip: bidi reorders an LTR run
+// that sits in an RTL paragraph. The isolates travel inside the string, so this
+// holds wherever the size is dropped — a chip, a list row, a sentence.
+function checkByteDirection() {
+  console.log("");
+  console.log("a file size keeps its direction:");
+
+  check("the run is isolated", () => {
+    const out = formatBytes(752);
+    if (!out.startsWith("⁦") || !out.endsWith("⁩")) {
+      throw new Error(`not isolated: ${JSON.stringify(out)}`);
+    }
+    if (out.slice(1, -1) !== "752 B") throw new Error(JSON.stringify(out));
+  });
+
+  check("an empty size stays empty", () => {
+    // An invisible isolate pair would make `size > 0 ? … : null` checks on the
+    // STRING truthy, drawing an empty line under every attachment without one.
+    if (formatBytes(0) !== "") throw new Error(JSON.stringify(formatBytes(0)));
+  });
+
+  check("nothing renders a raw size any more", () => {
+    // Three copies of the same formatter drifted apart; the bug lived in all of
+    // them. One definition, so the next fix reaches every screen.
+    const hits = execSync('git grep -ln "function formatSize" -- src || true')
+      .toString()
+      .trim();
+    if (hits) throw new Error(`a private size formatter is back in: ${hits}`);
+  });
+}
+
 function checkPdfWorker() {
   const copy = "public/pdf.worker.min.mjs";
   const source = "node_modules/pdfjs-dist/build/pdf.worker.min.mjs";
@@ -1159,6 +1255,8 @@ async function main() {
   checkNativeAlignment();
   checkPdfWorker();
   checkLegacyFontTag();
+  checkCalendarAttachment();
+  checkByteDirection();
 
   console.log("");
   console.log("stable-id server↔client agreement:");

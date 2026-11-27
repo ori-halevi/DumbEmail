@@ -10,7 +10,7 @@ import { pickSyncMailboxes } from "./client";
 import { withPooledClient } from "./pool";
 import { isGmail } from "./providers";
 import { classifySender, parseHeaderBlock, type SenderType } from "../mail/classify";
-import { parseIcs } from "../mail/ical";
+import { isInvitationMethod, parseIcs } from "../mail/ical";
 import { withAccountLock } from "./lock";
 import {
   counterpartyFor,
@@ -1734,15 +1734,21 @@ export async function openThread(
                 let calendarJson: string | null = null;
                 for (let i = 0; i < parts.length; i++) {
                   const a = parts[i];
-                  // A text/calendar part is a meeting invite — parse it into an
-                  // RSVP card instead of a downloadable .ics chip.
+                  // A text/calendar part MAY be a meeting invite — parsed into
+                  // an RSVP card instead of a downloadable .ics chip. Only an
+                  // actual iMIP invite, though (see isInvitationMethod): this
+                  // used to drop EVERY text/calendar part from the metadata,
+                  // so a calendar file someone simply sent you arrived as
+                  // nothing at all — no card, no chip, no way to download it,
+                  // because the bytes were never recorded either.
                   if (
                     (a.contentType ?? "").toLowerCase().startsWith("text/calendar") &&
                     a.content
                   ) {
                     const ics = parseIcs(a.content.toString("utf8"));
                     if (ics?.event) calendarJson = JSON.stringify(ics);
-                    continue;
+                    if (ics?.event && isInvitationMethod(ics.method)) continue;
+                    // otherwise fall through: it is a file like any other
                   }
                   const cid = a.cid ?? (a.contentId ? a.contentId.replace(/[<>]/g, "") : null);
                   // "Inline" means the body actually embeds this part — NOT
