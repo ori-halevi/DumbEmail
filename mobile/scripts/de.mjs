@@ -291,14 +291,23 @@ const COMMANDS = {
   /**
    * Tap a control by what it says. Exact aria-label first, then a contains
    * match, so a truncated or decorated label still works.
+   *
+   * Among equals it takes the LAST one in the document and ignores anything
+   * disabled or not laid out: overlays are portaled to the end of <body>, so
+   * the last match is the one actually on top. The first version took the
+   * first, and tapped a button underneath an open viewer — which looks exactly
+   * like the feature being broken.
    */
   async tap([text]) {
     if (!text) die('tap "<label or text>"');
     const q = JSON.stringify(text);
     const hit = await run(
-      `(()=>{const all=[...document.querySelectorAll('button,a[href],[role="button"]')];` +
+      `(()=>{const all=[...document.querySelectorAll('button,a[href],[role="button"]')]` +
+        `.filter(e=>!e.disabled&&e.offsetParent!==null);` +
         `const name=e=>(e.getAttribute('aria-label')||e.textContent||'').trim().replace(/\s+/g,' ');` +
-        `const el=all.find(e=>name(e)===${q})||all.find(e=>name(e).includes(${q}));` +
+        `const exact=all.filter(e=>name(e)===${q});` +
+        `const some=exact.length?exact:all.filter(e=>name(e).includes(${q}));` +
+        `const el=some[some.length-1];` +
         `if(!el)return null;el.click();return name(el)})()`,
     );
     if (!hit) die(`nothing on screen is called "${text}" — try: de buttons`);

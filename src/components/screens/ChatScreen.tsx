@@ -6293,7 +6293,7 @@ function Bubble({
         {empty ? (
           <BodySkeleton />
         ) : message.bodyHtml ? (
-          <HtmlBody html={message.bodyHtml} messageId={message.id} />
+          <HtmlBody html={message.bodyHtml} messageId={message.id} subject={message.subject} />
         ) : (
           <div className="whitespace-pre-wrap break-words text-[1rem] leading-relaxed" dir="auto">
             <LinkedText text={text} />

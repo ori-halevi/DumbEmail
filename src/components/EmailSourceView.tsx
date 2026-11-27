@@ -4,10 +4,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Image as ImageIcon,
+  ImageOff,
   X,
   Loader2,
   ZoomIn,
   ZoomOut,
+  MoreVertical,
+  FileDown,
   RotateCwSquare,
   RotateCcwSquare,
 } from "lucide-react";
@@ -18,6 +21,8 @@ import { usePrefs } from "@/components/prefs/PrefsProvider";
 import { api } from "@/lib/client/api";
 import { linkifyHtml } from "@/lib/mail/linkify";
 import { installInAppLinks } from "@/lib/client/in-app-links";
+import { printHtml } from "@/lib/client/print-doc";
+import { pushToast } from "@/lib/client/toast";
 
 // Wrap the fidelity-sanitized body in a self-contained white-page document for a
 // sandboxed iframe. Remote images stay hidden until the reader opts in; when they
@@ -52,6 +57,8 @@ export function EmailSourceView({
   messageId,
   load,
   origin,
+  title,
+  initialScale,
   onClose,
 }: {
   // Either a cached message id (fetched via /api/messages/[id]/source) OR a custom
@@ -60,6 +67,13 @@ export function EmailSourceView({
   load?: () => Promise<string>;
   /** Where the mail was tapped — the view opens out of that point. */
   origin?: { x: number; y: number } | null;
+  /** The mail's subject, used to name a PDF saved from it. */
+  title?: string | null;
+  /**
+   * A zoom the gesture that opened this view had already reached, so a pinch
+   * started on the collapsed mail carries on instead of snapping back to fit.
+   */
+  initialScale?: number | null;
   onClose: () => void;
 }) {
   const { prefs, t } = usePrefs();
@@ -70,11 +84,13 @@ export function EmailSourceView({
   // The reader can still hide them with the toggle.
   const [showImages, setShowImages] = useState(true);
   // null = auto fit-to-width; a number = the reader's chosen zoom (absolute body scale).
-  const [scale, setScale] = useState<number | null>(null);
+  const [scale, setScale] = useState<number | null>(initialScale ?? null);
   // Landscape mode: `rotated` is the logical on/off; `cssRotate` means we're using
   // the CSS faux-rotation fallback (iOS/unsupported) rather than a real orientation lock.
   const [rotated, setRotated] = useState(false);
   const [cssRotate, setCssRotate] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [printing, setPrinting] = useState(false);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const fitRef = useRef(1); // last computed fit-to-width scale (base for zoom buttons)
@@ -127,13 +143,45 @@ export function EmailSourceView({
     return () => window.removeEventListener("resize", refit);
   }, [refit]);
 
+  // Pinch inside the mail. A WebView gives an IFRAME no zoom gesture of its own
+  // — pinch-zoom belongs to the top-level viewport, and ours is fixed so the
+  // whole app does not scale — so the gesture is read here and fed into the
+  // scale this view already has. Listening on the frame's OWN document: a touch
+  // that lands inside an iframe never reaches the page around it.
+  const bindPinch = useCallback((frameDoc: Document) => {
+    let start: { distance: number; scale: number } | null = null;
+    const spread = (t: TouchList) =>
+      Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+    const onStart = (e: TouchEvent) => {
+      if (e.touches.length !== 2) return;
+      start = { distance: spread(e.touches), scale: scale ?? fitRef.current };
+    };
+    const onMove = (e: TouchEvent) => {
+      if (!start || e.touches.length !== 2 || start.distance <= 0) return;
+      // Otherwise the mail pans under the fingers while it scales.
+      e.preventDefault();
+      const next = (start.scale * spread(e.touches)) / start.distance;
+      setScale(Math.min(MAX_SCALE, Math.max(MIN_SCALE, next)));
+    };
+    const onEnd = (e: TouchEvent) => {
+      if (e.touches.length < 2) start = null;
+    };
+    frameDoc.addEventListener("touchstart", onStart, { passive: true });
+    frameDoc.addEventListener("touchmove", onMove, { passive: false });
+    frameDoc.addEventListener("touchend", onEnd, { passive: true });
+    frameDoc.addEventListener("touchcancel", onEnd, { passive: true });
+  }, [scale]);
+
   const onIframeLoad = useCallback(() => {
     refit();
     // A link to DumbEmail itself must navigate the app, not open a second instance;
     // the iframe's clicks never reach the app's document-level handler, so hook its
     // own document (fresh per load — the listener goes with it).
     const frameDoc = iframeRef.current?.contentDocument;
-    if (frameDoc) installInAppLinks(frameDoc);
+    if (frameDoc) {
+      installInAppLinks(frameDoc);
+      bindPinch(frameDoc);
+    }
     // Images finish loading after the document does, changing the content width —
     // re-fit as each lands so the default view still shows the whole email.
     const body = getBody();
@@ -143,7 +191,7 @@ export function EmailSourceView({
         img.addEventListener("error", refit, { once: true });
       }
     });
-  }, [refit]);
+  }, [refit, bindPinch]);
 
   const zoomBy = (factor: number) => {
     const base = scale ?? fitRef.current;
@@ -241,6 +289,20 @@ export function EmailSourceView({
     [html, showImages],
   );
 
+  // "Save as PDF": the document on screen, handed to the platform's own print
+  // stack. See print-doc.ts for why neither shell can make a PDF by itself.
+  const savePdf = async () => {
+    setMenuOpen(false);
+    if (doc == null || printing) return;
+    setPrinting(true);
+    try {
+      const ok = await printHtml(doc, title || "message");
+      if (!ok) pushToast({ kind: "warning", message: t("source.pdfFailed") });
+    } finally {
+      setPrinting(false);
+    }
+  };
+
   const iconBtn =
     "flex items-center justify-center rounded p-1.5 disabled:opacity-40";
 
@@ -331,16 +393,65 @@ export function EmailSourceView({
                 <RotateCwSquare className="h-4 w-4" />
               )}
             </button>
+            {/* An icon that IS the state, like the rotate toggle beside it:
+                lit with pictures showing, struck through without. The worded
+                button was the widest thing left in the bar once the title
+                went, for a control whose two states are a picture. */}
             {hasBlocked && (
               <button
                 onClick={() => setShowImages((v) => !v)}
-                className="flex items-center gap-1 rounded px-2 py-1 text-[0.75rem] font-medium"
-                style={{ background: "rgba(0,0,0,0.06)" }}
+                aria-pressed={showImages}
+                aria-label={showImages ? t("chat.hideImages") : t("chat.showImages")}
+                title={showImages ? t("chat.hideImages") : t("chat.showImages")}
+                className={iconBtn}
+                style={showImages ? { color: "var(--accent, #1a56db)" } : undefined}
               >
-                <ImageIcon className="h-3.5 w-3.5" />
-                {showImages ? t("chat.hideImages") : t("chat.showImages")}
+                {showImages ? (
+                  <ImageIcon className="h-4 w-4" />
+                ) : (
+                  <ImageOff className="h-4 w-4" />
+                )}
               </button>
             )}
+            <div className="relative">
+              <button
+                onClick={() => setMenuOpen((v) => !v)}
+                aria-label={t("common.more")}
+                aria-expanded={menuOpen}
+                className={iconBtn}
+                disabled={doc == null}
+              >
+                {printing ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <MoreVertical className="h-4 w-4" />
+                )}
+              </button>
+              {menuOpen && (
+                <>
+                  {/* Catches the tap that closes it, including one on the mail
+                      behind — which must not also scroll or follow a link. */}
+                  <div className="fixed inset-0 z-[1]" onClick={() => setMenuOpen(false)} />
+                  <div
+                    className="m-pop absolute z-[2] mt-1 min-w-[12rem] overflow-hidden rounded-xl py-1 shadow-lg"
+                    style={{
+                      background: "var(--chat-panel)",
+                      border: "1px solid var(--border)",
+                      color: "var(--text)",
+                      insetInlineEnd: 0,
+                    }}
+                  >
+                    <button
+                      onClick={() => void savePdf()}
+                      className="flex w-full items-center gap-2.5 px-3 py-2.5 text-start text-[0.875rem] active:bg-black/10"
+                    >
+                      <FileDown className="h-4 w-4 shrink-0" style={{ color: "var(--muted)" }} />
+                      {t("source.savePdf")}
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
             <button onClick={requestClose} aria-label={t("common.close")} className={iconBtn}>
               <X className="h-5 w-5" />
             </button>

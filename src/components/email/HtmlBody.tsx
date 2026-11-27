@@ -117,6 +117,7 @@ export function HtmlBody({
   style,
   messageId,
   loadSource,
+  subject,
 }: {
   html: string;
   className?: string;
@@ -126,6 +127,8 @@ export function HtmlBody({
   // messages, which aren't cached). On the main body only.
   messageId?: string;
   loadSource?: () => Promise<string>;
+  /** The mail's subject — only used to name a PDF saved from the full view. */
+  subject?: string | null;
 }) {
   const { prefs } = usePrefs();
   const t = useT();
@@ -308,6 +311,10 @@ export function HtmlBody({
   // preventDefault is what stops the link: the app's delegated handler
   // (in-app-links) checks defaultPrevented first, by design.
   const [tapOrigin, setTapOrigin] = useState<{ x: number; y: number } | null>(null);
+  // A zoom the opening pinch had already reached — handed to the full view so
+  // the gesture is not interrupted by the thing it asked for.
+  const [openScale, setOpenScale] = useState<number | null>(null);
+  const pinch = useRef<{ distance: number } | null>(null);
   const openSource = (e: React.MouseEvent) => {
     if (!showSource) return;
     // A tap that ends a text selection is not a tap on the mail.
@@ -316,6 +323,44 @@ export function HtmlBody({
     e.stopPropagation();
     setTapOrigin({ x: e.clientX, y: e.clientY });
     setSourceOpen(true);
+  };
+
+  // Pinching a mail in the bubble means the same thing as tapping it: show me
+  // this properly. Collapsed, it is scaled to fit a bubble and has no zoom to
+  // give — so the gesture opens the full view, from the point between the
+  // fingers, and the view starts at the zoom the pinch had reached rather than
+  // snapping back to fit.
+  const onTouchStart = (e: React.TouchEvent) => {
+    if (!showSource || e.touches.length !== 2) return;
+    pinch.current = {
+      distance: Math.hypot(
+        e.touches[0].clientX - e.touches[1].clientX,
+        e.touches[0].clientY - e.touches[1].clientY,
+      ),
+    };
+  };
+
+  const onTouchMove = (e: React.TouchEvent) => {
+    const p = pinch.current;
+    if (!p || e.touches.length !== 2 || p.distance <= 0) return;
+    const now = Math.hypot(
+      e.touches[0].clientX - e.touches[1].clientX,
+      e.touches[0].clientY - e.touches[1].clientY,
+    );
+    // A little slack, so resting two fingers on a message is not a command.
+    const factor = now / p.distance;
+    if (factor < 1.15) return;
+    pinch.current = null;
+    setTapOrigin({
+      x: (e.touches[0].clientX + e.touches[1].clientX) / 2,
+      y: (e.touches[0].clientY + e.touches[1].clientY) / 2,
+    });
+    setOpenScale(Math.min(3, factor));
+    setSourceOpen(true);
+  };
+
+  const onTouchEnd = () => {
+    pinch.current = null;
   };
 
   return (
@@ -331,6 +376,9 @@ export function HtmlBody({
         style={showSource ? { cursor: "zoom-in", ...style } : style}
         dir="auto"
         onClick={showSource ? openSource : undefined}
+        onTouchStart={showSource ? onTouchStart : undefined}
+        onTouchMove={showSource ? onTouchMove : undefined}
+        onTouchEnd={showSource ? onTouchEnd : undefined}
         // Announced, but not a <button>: the mail inside is a document, and
         // wrapping a document in a button is a worse lie than this is.
         role={showSource ? "button" : undefined}
@@ -355,11 +403,14 @@ export function HtmlBody({
           {controls}
         </div>
       )}
+      {/* openScale is read once, when the view mounts. */}
       {sourceOpen && (messageId || loadSource) && (
         <EmailSourceView
           messageId={messageId}
           load={loadSource}
           origin={tapOrigin}
+          title={subject}
+          initialScale={openScale}
           onClose={() => setSourceOpen(false)}
         />
       )}

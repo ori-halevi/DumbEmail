@@ -8,7 +8,12 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
 import android.provider.MediaStore;
+import android.print.PrintAttributes;
+import android.print.PrintManager;
+import android.view.ViewGroup;
 import android.webkit.MimeTypeMap;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebViewClient;
 import android.os.Bundle;
 import android.util.Log;
 import android.webkit.WebView;
@@ -629,6 +634,110 @@ public class MainActivity extends BridgeActivity {
      * size is whatever someone emailed.
      */
     /**
+     * Prints a staged HTML document through Android's own print stack, where
+     * "Save as PDF" is one of the printers.
+     *
+     * A WebView cannot print by itself — `window.print()` does nothing in one —
+     * and drawing a PDF in JavaScript would mean re-laying-out somebody else's
+     * email with our own engine, which is exactly what the faithful view exists
+     * not to do. PrintManager renders a real WebView instead, so the PDF is
+     * vector, paginated and its text is selectable.
+     *
+     * The WebView is a throwaway, and it is attached to the window at 1x1 px
+     * rather than kept offscreen: a detached WebView is never laid out, and an
+     * unlaid-out one prints a blank page. It is removed once the job is handed
+     * over.
+     *
+     * Payload is path\nname.
+     */
+    private void printFile(final String payload, final JavaScriptReplyProxy reply) {
+        final String[] parts = payload.split("\n", 2);
+        final String path = parts[0];
+        final String name = parts.length > 1 && !parts[1].isEmpty() ? parts[1] : "message";
+        final File file = new File(path);
+        if (!file.isFile()) {
+            answerPrint(reply, false);
+            return;
+        }
+        final WebView printer = new WebView(this);
+        printer.getSettings().setAllowFileAccess(true);
+        // Images and fonts the mail pulls from the network are part of how it
+        // looks; the document itself is ours, staged a moment ago.
+        printer.getSettings().setLoadsImagesAutomatically(true);
+        printer.setWebViewClient(new WebViewClient() {
+            private boolean done = false;
+
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                // Nothing in a print job should navigate anywhere.
+                return true;
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                if (done) return;
+                done = true;
+                // One frame for layout to settle before the adapter measures it.
+                view.postDelayed(new Runnable() {
+                    @Override public void run() {
+                        boolean ok = false;
+                        try {
+                            PrintManager pm = (PrintManager) getSystemService(PRINT_SERVICE);
+                            if (pm != null) {
+                                pm.print(
+                                        name,
+                                        view.createPrintDocumentAdapter(name),
+                                        new PrintAttributes.Builder().build());
+                                ok = true;
+                            }
+                        } catch (Exception e) {
+                            Log.w(TAG, "print failed: " + e.getClass().getSimpleName());
+                        }
+                        answerPrint(reply, ok);
+                        // The adapter holds what it needs; the view's place in
+                        // the window does not have to outlive the hand-over.
+                        view.postDelayed(new Runnable() {
+                            @Override public void run() { detachPrinter(view); }
+                        }, 60_000);
+                    }
+                }, 350);
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest req, android.webkit.WebResourceError err) {
+                if (req != null && req.isForMainFrame() && !done) {
+                    done = true;
+                    answerPrint(reply, false);
+                    detachPrinter(view);
+                }
+            }
+        });
+        // 1x1 in the real view hierarchy: enough to be laid out, invisible to
+        // the person.
+        addContentView(printer, new ViewGroup.LayoutParams(1, 1));
+        printer.loadUrl("file://" + file.getAbsolutePath());
+    }
+
+    private void detachPrinter(WebView view) {
+        try {
+            ViewGroup parent = (ViewGroup) view.getParent();
+            if (parent != null) parent.removeView(view);
+            view.destroy();
+        } catch (Exception ignored) {
+            /* already gone */
+        }
+    }
+
+    private void answerPrint(JavaScriptReplyProxy reply, boolean ok) {
+        if (reply == null) return;
+        try {
+            reply.postMessage("print:" + (ok ? "ok" : "fail"));
+        } catch (Exception e) {
+            Log.i(TAG, "could not answer a print request");
+        }
+    }
+
+    /**
      * Opens a staged file in whichever app on the phone handles its type — the
      * preview behind the eye on an attachment.
      *
@@ -919,6 +1028,11 @@ public class MainActivity extends BridgeActivity {
                                 // WebView cannot download anything by itself; see
                                 // saveFile() on the page's side.
                                 saveToDownloads(view, data.substring("save:".length()), reply);
+                            } else if (data != null && data.startsWith("print:")) {
+                                // "Save as PDF" — the page staged the finished
+                                // document and Android does the printing, which
+                                // is the only thing here that can make a PDF.
+                                printFile(data.substring("print:".length()), reply);
                             } else if (data != null && data.startsWith("view:")) {
                                 // "Show me this file" — the eye on an attachment.
                                 // The bytes are already staged in our cache by the
