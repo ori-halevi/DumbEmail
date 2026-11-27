@@ -60,6 +60,7 @@ import {
   Share2,
   Pencil,
   MoreVertical,
+  FileDown,
   Bell,
   BellOff,
   Mail,
@@ -76,6 +77,7 @@ import { getSentAttachment, getSentAttachmentBlob } from "@/lib/client/sent-atta
 import { haptic } from "@/lib/client/haptics";
 import { toastSuccess, pushToast, toastPending, resolveToast } from "@/lib/client/toast";
 import { saveFile } from "@/lib/client/save-file";
+import { saveEml, saveMbox } from "@/lib/client/export-mail";
 import { FilePreview } from "@/components/FilePreview";
 import { isNativeShell } from "@/lib/client/shell";
 import {
@@ -676,6 +678,10 @@ export function ChatScreen({
     return {
       id: tempId,
       threadId,
+      // Not in the mailbox yet — the Sent copy is reconciled later, and until
+      // then there is nothing to export.
+      mailbox: null,
+      imapUid: null,
       direction: "out",
       fromEmail: fromAddress,
       fromName: null,
@@ -2072,6 +2078,27 @@ export function ChatScreen({
   // The topic subject is plain text; the contact identity (with the address-
   // revealing tooltip) now lives in the subtitle — see headerSubtitleNode.
   const headerTitleNode = headerTitle;
+
+  // The whole conversation as one .mbox — the format a mailbox export comes in,
+  // and what every importer reads. Built from the raw messages IMAP holds, so a
+  // thread that spans the Inbox and Sent comes out whole. Messages that have
+  // since been deleted from the mailbox are simply not in it, and the toast says
+  // how many made it rather than claiming a complete export.
+  const exportThread = async () => {
+    const id = toastPending(t("chat.exporting"));
+    try {
+      const { saved, exported, total } = await saveMbox(messages, headerTitle);
+      if (!saved) {
+        resolveToast(id, "warning", t("chat.exportFailed"));
+      } else if (exported < total) {
+        resolveToast(id, "success", t("chat.exportedSome", { n: String(exported), total: String(total) }));
+      } else {
+        resolveToast(id, "success", t("chat.exported", { n: String(exported) }));
+      }
+    } catch {
+      resolveToast(id, "warning", t("chat.exportFailed"));
+    }
+  };
   const headerSubtitle = refreshing
     ? t("chat.checkingNew")
     : fetchingBodies
@@ -2546,6 +2573,14 @@ export function ChatScreen({
             onClick={() => {
               setMenuOpen(false);
               setShowDetails(true);
+            }}
+          />
+          <SheetRow
+            icon={<FileDown className="h-5 w-5" />}
+            label={t("chat.exportThread")}
+            onClick={() => {
+              setMenuOpen(false);
+              void exportThread();
             }}
           />
           <SheetRow
@@ -6137,6 +6172,19 @@ function Bubble({
     setMenuOpen(true);
   };
 
+  // Saving the mail itself, rather than a picture of it: a .eml is the message
+  // exactly as it arrived, and it opens in any mail client. Only offered when we
+  // know where it lives in IMAP — a message still being sent has no copy to
+  // fetch yet.
+  const canExport = !!message.mailbox && message.imapUid != null;
+  const exportEml = async () => {
+    const id = toastPending(t("chat.exporting"));
+    const ok = await saveEml(message.mailbox!, message.imapUid!, message.subject).catch(
+      () => false,
+    );
+    resolveToast(id, ok ? "success" : "warning", t(ok ? "file.saved" : "chat.exportFailed"));
+  };
+
   // The action menu's items — same set as the long-press selection bar, reusing
   // the parent's handlers.
   const menuItems: ContextMenuItem[] = [
@@ -6148,6 +6196,15 @@ function Bubble({
     },
     { label: t("chat.forward"), icon: <Share2 className="h-4 w-4" />, onClick: onForwardOne },
     { label: t("chat.copy"), icon: <Copy className="h-4 w-4" />, onClick: onCopyOne },
+    ...(canExport
+      ? [
+          {
+            label: t("chat.saveEml"),
+            icon: <FileDown className="h-4 w-4" />,
+            onClick: () => void exportEml(),
+          },
+        ]
+      : []),
     { label: t("chat.select"), icon: <Check className="h-4 w-4" />, onClick: onEnterSelect },
     { label: t("chat.delete"), icon: <Trash2 className="h-4 w-4" />, danger: true, onClick: onDeleteOne },
   ];
@@ -6293,7 +6350,13 @@ function Bubble({
         {empty ? (
           <BodySkeleton />
         ) : message.bodyHtml ? (
-          <HtmlBody html={message.bodyHtml} messageId={message.id} subject={message.subject} />
+          <HtmlBody
+            html={message.bodyHtml}
+            messageId={message.id}
+            subject={message.subject}
+            mailbox={message.mailbox}
+            imapUid={message.imapUid}
+          />
         ) : (
           <div className="whitespace-pre-wrap break-words text-[1rem] leading-relaxed" dir="auto">
             <LinkedText text={text} />

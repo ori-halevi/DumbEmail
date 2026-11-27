@@ -340,6 +340,11 @@ export interface MessageDTO {
   hasAttachments: boolean;
   inReplyTo: string | null;
   messageId: string | null;
+  // Where the message actually lives in IMAP. Needed to fetch it RAW — which is
+  // what an export of a mail is (see /api/sync/relay-raw). Null for a message
+  // whose coordinates were never recorded; it simply cannot be exported.
+  mailbox: string | null;
+  imapUid: number | null;
   // Sender identity passed DKIM/DMARC → show a verified ✓.
   verified: boolean;
   // A one-time code detected in the body, ready to copy (null if none).

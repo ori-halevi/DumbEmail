@@ -11,6 +11,7 @@ import {
   ZoomOut,
   MoreVertical,
   FileDown,
+  Mail,
   RotateCwSquare,
   RotateCcwSquare,
 } from "lucide-react";
@@ -22,6 +23,7 @@ import { api } from "@/lib/client/api";
 import { linkifyHtml } from "@/lib/mail/linkify";
 import { installInAppLinks } from "@/lib/client/in-app-links";
 import { printHtml } from "@/lib/client/print-doc";
+import { saveEml } from "@/lib/client/export-mail";
 import { pushToast } from "@/lib/client/toast";
 
 // Wrap the fidelity-sanitized body in a self-contained white-page document for a
@@ -58,6 +60,8 @@ export function EmailSourceView({
   load,
   origin,
   title,
+  mailbox,
+  imapUid,
   initialScale,
   onClose,
 }: {
@@ -69,6 +73,9 @@ export function EmailSourceView({
   origin?: { x: number; y: number } | null;
   /** The mail's subject, used to name a PDF saved from it. */
   title?: string | null;
+  /** Where the message lives in IMAP — needed to export it as itself (.eml). */
+  mailbox?: string | null;
+  imapUid?: number | null;
   /**
    * A zoom the gesture that opened this view had already reached, so a pinch
    * started on the collapsed mail carries on instead of snapping back to fit.
@@ -330,6 +337,25 @@ export function EmailSourceView({
     }
   };
 
+  // The message as the message it is, rather than a picture of it.
+  const saveEmlFile = async () => {
+    setMenuOpen(false);
+    if (!mailbox || imapUid == null || printing) return;
+    setPrinting(true);
+    try {
+      const ok = await saveEml(mailbox, imapUid, title ?? null);
+      pushToast(
+        ok
+          ? { kind: "success", message: t("file.saved") }
+          : { kind: "warning", message: t("chat.exportFailed") },
+      );
+    } catch {
+      pushToast({ kind: "warning", message: t("chat.exportFailed") });
+    } finally {
+      setPrinting(false);
+    }
+  };
+
   const iconBtn =
     "flex items-center justify-center rounded p-1.5 disabled:opacity-40";
 
@@ -482,6 +508,15 @@ export function EmailSourceView({
                       <FileDown className="h-4 w-4 shrink-0" style={{ color: "var(--muted)" }} />
                       {t("source.savePdf")}
                     </button>
+                    {mailbox && imapUid != null && (
+                      <button
+                        onClick={() => void saveEmlFile()}
+                        className="flex w-full items-center gap-2.5 px-3 py-2.5 text-start text-[0.875rem] active:bg-black/10"
+                      >
+                        <Mail className="h-4 w-4 shrink-0" style={{ color: "var(--muted)" }} />
+                        {t("chat.saveEml")}
+                      </button>
+                    )}
                   </div>
                 </>
               )}

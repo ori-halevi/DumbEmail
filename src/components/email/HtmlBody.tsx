@@ -114,6 +114,8 @@ export function HtmlBody({
   messageId,
   loadSource,
   subject,
+  mailbox,
+  imapUid,
 }: {
   html: string;
   className?: string;
@@ -125,6 +127,9 @@ export function HtmlBody({
   loadSource?: () => Promise<string>;
   /** The mail's subject — only used to name a PDF saved from the full view. */
   subject?: string | null;
+  /** Where the message lives in IMAP, for the "save as a mail file" export. */
+  mailbox?: string | null;
+  imapUid?: number | null;
 }) {
   const { prefs } = usePrefs();
   const t = useT();
@@ -412,6 +417,8 @@ export function HtmlBody({
           load={loadSource}
           origin={tapOrigin}
           title={subject}
+          mailbox={mailbox}
+          imapUid={imapUid}
           initialScale={openScale}
           onClose={() => setSourceOpen(false)}
         />

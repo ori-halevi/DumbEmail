@@ -1685,6 +1685,8 @@ function toLocalMessageDTO(m: Row): MessageDTO {
     hasAttachments: num(m.has_attachments) === 1,
     inReplyTo: (m.in_reply_to as string) ?? null,
     messageId: (m.message_id as string) ?? null,
+    mailbox: (m.mailbox as string) ?? null,
+    imapUid: m.imap_uid == null ? null : num(m.imap_uid),
     verified: false,
     otp: null,
     calendar: null,

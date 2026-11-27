@@ -298,6 +298,8 @@ export function messageDTO(m: MessageRow): MessageDTO {
     flagged: m.flagged === 1,
     hasAttachments: m.has_attachments === 1,
     inReplyTo: m.in_reply_to,
+    mailbox: m.mailbox ?? null,
+    imapUid: m.imap_uid ?? null,
     messageId: m.message_id,
     verified: isVerified(m.auth_results),
     otp: m.direction === "in" ? extractOtp(m.body_text || m.snippet || m.subject) : null,

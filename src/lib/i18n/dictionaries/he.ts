@@ -936,6 +936,14 @@ export const he: Messages = {
   "chat.attachment": "קובץ מצורף",
   "chat.previewFile": "תצוגה מקדימה",
 
+  // ייצוא דואר בפורמטים שהעולם קורא. PDF הוא תמונה של הודעה; אלה ההודעה עצמה.
+  "chat.saveEml": "שמירה כקובץ דואר",
+  "chat.exportThread": "ייצוא השיחה",
+  "chat.exporting": "מייצא…",
+  "chat.exported": "{n} הודעות נשמרו",
+  "chat.exportedSome": "{n} מתוך {total} הודעות נשמרו — השאר כבר לא בתיבה",
+  "chat.exportFailed": "הייצוא נכשל",
+
   // ההודעה המורחבת (הרנדר הנאמן במסגרת מבודדת). היו כאן מחרוזות עברית
   // קשיחות בקוד — באנגלית המסך הזה דיבר עברית.
   "source.zoomIn": "הגדלה",

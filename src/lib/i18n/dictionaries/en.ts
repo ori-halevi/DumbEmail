@@ -953,6 +953,15 @@ export const en = {
   "chat.attachment": "Attachment",
   "chat.previewFile": "Preview",
 
+  // Exporting mail in the formats the rest of the world reads. A PDF is a
+  // picture of a message; these are the message itself.
+  "chat.saveEml": "Save as a mail file",
+  "chat.exportThread": "Export this conversation",
+  "chat.exporting": "Exporting…",
+  "chat.exported": "{n} messages saved",
+  "chat.exportedSome": "{n} of {total} messages saved — the rest are no longer in the mailbox",
+  "chat.exportFailed": "The export failed",
+
   // The expanded message (the faithful render in its isolated frame). These
   // were hardcoded Hebrew strings — in English this screen spoke Hebrew.
   "source.zoomIn": "Zoom in",
