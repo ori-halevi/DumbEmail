@@ -25,6 +25,18 @@
 //   node mobile/scripts/de.mjs log [lines]
 //   node mobile/scripts/de.mjs notify "Title" "Body"
 //   node mobile/scripts/de.mjs restart
+//   node mobile/scripts/de.mjs up                 (block until the app answers)
+//   node mobile/scripts/de.mjs buttons            (what is tappable on screen)
+//   node mobile/scripts/de.mjs tap "תצוגה מקדימה"
+//   node mobile/scripts/de.mjs wait ".m-pop" [ms]
+//   node mobile/scripts/de.mjs css ".m-pop" [prop ...]
+//   node mobile/scripts/de.mjs sql "SELECT id FROM threads LIMIT 3"
+//
+// THE RULE THIS TOOL GREW BY: anything on the phone you are about to do by
+// hand for the third time becomes a command here, as long as it is cheap and
+// cannot hurt anything. Tapping a button by its label, waiting for the server
+// to come up, asking the local database a question — each of those was a
+// hand-written snippet of DevTools JavaScript, repeated, until it was not.
 //
 // `npm run de -- <command>` from mobile/ is the short form.
 
@@ -115,6 +127,20 @@ function evaluate(wsUrl, expression) {
       reject(new Error("could not open the DevTools socket"));
     });
   });
+}
+
+/** Like target(), but answers null instead of exiting — for polling. */
+async function tryTarget() {
+  try {
+    return await target();
+  } catch {
+    return null;
+  }
+}
+
+/** Run an expression in the page, attaching first. */
+async function run(expression) {
+  return evaluate(await target(), expression);
 }
 
 /** Call a method on window.__deDebug, with a clear error when it is absent. */
@@ -221,10 +247,113 @@ const COMMANDS = {
     console.log("posted — look at the shade");
   },
 
+  /**
+   * Block until the app's page is actually serving. The in-APK Node server
+   * takes tens of seconds after an install (it unpacks the payload once), and
+   * guessing that with a sleep is how a test run reports "no overlay" for a
+   * feature that was never given the chance to load.
+   */
+  async up([seconds = "120"]) {
+    const deadline = Date.now() + Number(seconds) * 1000;
+    for (;;) {
+      const ws = await tryTarget();
+      if (ws) {
+        try {
+          await evaluate(ws, "document.readyState");
+          console.log("up");
+          return;
+        } catch {
+          /* attached, not answering yet */
+        }
+      }
+      if (Date.now() > deadline) die(`the app did not come up within ${seconds}s`);
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  },
+
+  /** Every accessible name on screen — what `tap` can be given. */
+  async buttons() {
+    const names = await run(
+      `(()=>[...document.querySelectorAll('button,a[href],[role="button"]')]` +
+        `.map(e=>(e.getAttribute('aria-label')||e.textContent||'').trim().replace(/\s+/g,' '))` +
+        `.filter(Boolean).slice(0,120))()`,
+    );
+    console.log((names || []).join("\n"));
+  },
+
+  /**
+   * Tap a control by what it says. Exact aria-label first, then a contains
+   * match, so a truncated or decorated label still works.
+   */
+  async tap([text]) {
+    if (!text) die('tap "<label or text>"');
+    const q = JSON.stringify(text);
+    const hit = await run(
+      `(()=>{const all=[...document.querySelectorAll('button,a[href],[role="button"]')];` +
+        `const name=e=>(e.getAttribute('aria-label')||e.textContent||'').trim().replace(/\s+/g,' ');` +
+        `const el=all.find(e=>name(e)===${q})||all.find(e=>name(e).includes(${q}));` +
+        `if(!el)return null;el.click();return name(el)})()`,
+    );
+    if (!hit) die(`nothing on screen is called "${text}" — try: de buttons`);
+    console.log(`tapped: ${hit}`);
+  },
+
+  /** Wait for a selector to exist — the honest form of a sleep. */
+  async wait([selector, ms = "15000"]) {
+    if (!selector) die('wait "<css selector>" [ms]');
+    const deadline = Date.now() + Number(ms);
+    const q = JSON.stringify(selector);
+    for (;;) {
+      if (await run(`!!document.querySelector(${q})`)) {
+        console.log(`${selector} is there`);
+        return;
+      }
+      if (Date.now() > deadline) die(`${selector} did not appear within ${ms}ms`);
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  },
+
+  /**
+   * Computed style of the first match. The defaults are the properties worth
+   * checking from here: what animation is playing (the exit half is the one
+   * that silently goes missing) and whether the surface follows the theme.
+   */
+  async css([selector, ...props]) {
+    if (!selector) die('css "<css selector>" [prop ...]');
+    const wanted = props.length
+      ? props
+      : ["animation-name", "animation-duration", "background-color", "color", "transform-origin"];
+    const value = await run(
+      `(()=>{const el=document.querySelector(${JSON.stringify(selector)});if(!el)return null;` +
+        `const cs=getComputedStyle(el);const out={};` +
+        `for(const p of ${JSON.stringify(wanted)})out[p]=cs.getPropertyValue(p).trim();return out})()`,
+    );
+    if (!value) die(`nothing matches ${selector}`);
+    show(value);
+  },
+
+  /**
+   * Ask the LIVE local database a question. Read-only on purpose: this is for
+   * finding something to test against (which chat has a file in it, what a
+   * thread's id is), not for editing the mailbox behind the app's back.
+   */
+  async sql([query]) {
+    if (!query) die('sql "SELECT ..."');
+    if (!/^\s*select\b/i.test(query)) die("sql takes SELECT only");
+    const rows = await run(
+      `(()=>{const w=window.__dumbemailDbWorker;if(!w)return {error:'the DB worker is not up yet'};` +
+        `return new Promise(res=>{const id=Math.floor(Math.random()*1e6);` +
+        `const h=e=>{if(e.data&&e.data.id===id){w.removeEventListener('message',h);res(e.data.rows??e.data)}};` +
+        `w.addEventListener('message',h);w.postMessage({id,op:'all',sql:${JSON.stringify(query)},params:[]});` +
+        `setTimeout(()=>res({error:'the DB did not answer in 8s'}),8000)})})()`,
+    );
+    show(rows);
+  },
+
   async restart() {
     adb("shell", "am", "force-stop", PKG);
     adb("shell", "am", "start", "-n", `${PKG}/.MainActivity`);
-    console.log("restarted (the server takes a few seconds)");
+    console.log("restarted (the server takes a few seconds) — `de up` blocks until it answers");
   },
 };
 

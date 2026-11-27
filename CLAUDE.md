@@ -98,6 +98,17 @@ running app over CDP: `state` prints prefs/locale/theme/safe-area in one object;
 `lang he|en|system`, `theme <key>` and `pref '<json>'` put the app into a state;
 `go /path` navigates; `shot` pulls a screenshot; `log` tails the app's own
 logcat; `notify` posts a test notification; `restart` force-stops and relaunches.
+`up` blocks until the in-APK server answers (an install makes it unpack first,
+so a `sleep` guess reports failures that never happened); `buttons` lists what
+is tappable and `tap "<label>"` taps it; `wait`/`css` check that something
+appeared and how it is drawn; `sql "SELECT …"` asks the live on-device database
+read-only, which is how you find a chat that actually has a file in it.
+
+**Grow this tool rather than hand-writing the same snippet again.** Anything on
+the phone you are about to do by hand for the third time belongs here, as long
+as it is cheap and cannot hurt anything — every command above started as a
+pasted line of DevTools JavaScript.
+
 Debuggable builds only — the page installs the surface behind `data-debuggable`,
 which the server sets from `FLAG_DEBUGGABLE`.
 
@@ -142,13 +153,18 @@ be updated again.
 - **Comments explain why**, including why an obvious alternative was rejected.
   Several decisions here look wrong until you know what they prevent; the ones
   that cost a day to learn are worth a paragraph.
-- **Nothing appears or disappears instantly.** Every overlay enters and LEAVES
-  with the app's one motion vocabulary (the `.m-*` classes in `globals.css`:
-  `.m-screen`, `.m-sheet`, `.m-pop`, `.m-backdrop`). The exit is the half that
-  gets forgotten — route every way out (✕, Back, Esc, backdrop, drag) through
-  `useAnimatedClose`, which sets `data-closing` and plays the same class in
-  reverse. A window that blinks out of existence reads as a crash, and a
-  hand-rolled fade in one component is how an app stops feeling like one app.
+- **Motion comes from the vocabulary, and it has to earn its place.** The
+  `.m-*` classes in `globals.css` (`.m-sheet`, `.m-pop`, `.m-screen`,
+  `.m-backdrop`, `.m-fade`) are the whole repertoire — don't hand-roll a fade
+  in one component, which is how an app stops feeling like one app. Pick the
+  one that tells the truth about where the thing came from: a sheet rises, a
+  viewer opened from a button grows out of that button, a screen pushed onto
+  the stack slides. Whatever enters that way should LEAVE that way — that half
+  gets forgotten, and a window that blinks out of existence reads as a crash;
+  route every exit (✕, Back, Esc, backdrop, drag) through `useAnimatedClose`.
+  But motion is not owed to everything: on something the user does constantly,
+  or something that should feel instant, the right animation is a short one or
+  none at all. Delay the person and the animation is the annoyance.
 - **Theme and presentation belong to the device, not the account.** One person
   with five mailboxes is still one person with one screen. (Not implemented yet —
   everything still lives in `accounts.prefs_json`.)

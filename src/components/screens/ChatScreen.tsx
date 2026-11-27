@@ -4434,6 +4434,8 @@ function AttachmentChip({ att, messageId }: { att: AttachmentDTO; messageId: str
   const [busy, setBusy] = useState(false);
   // The bytes being looked at right now, if any — the in-app viewer owns them.
   const [viewing, setViewing] = useState<Blob | null>(null);
+  // Where the eye was when it was tapped: the viewer grows out of that point.
+  const [origin, setOrigin] = useState<{ x: number; y: number } | null>(null);
   // Just-sent bytes are cached locally → download straight from the blob (instant,
   // and works before this message's Sent UID is reconciled).
   const cached = getSentAttachment(messageId, att.index);
@@ -4560,7 +4562,11 @@ function AttachmentChip({ att, messageId }: { att: AttachmentDTO; messageId: str
       {chip}
       <button
         type="button"
-        onClick={() => void preview()}
+        onClick={(e) => {
+          const r = e.currentTarget.getBoundingClientRect();
+          setOrigin({ x: r.left + r.width / 2, y: r.top + r.height / 2 });
+          void preview();
+        }}
         disabled={busy}
         aria-label={t("chat.previewFile")}
         title={t("chat.previewFile")}
@@ -4574,6 +4580,7 @@ function AttachmentChip({ att, messageId }: { att: AttachmentDTO; messageId: str
           blob={viewing}
           filename={att.filename ?? "attachment"}
           mime={att.contentType}
+          origin={origin}
           onClose={() => setViewing(null)}
         />
       )}

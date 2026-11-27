@@ -815,15 +815,21 @@ body.dragging-x * {
 [data-closing].m-backdrop {
   animation: m-fade-out var(--dur-fast) var(--ease-in) forwards;
 }
-[data-closing] .m-sheet {
+[data-closing] .m-sheet,
+[data-closing].m-sheet {
   animation: m-sink-out var(--dur-fast) var(--ease-in) forwards;
 }
 @media (min-width: 640px) {
-  [data-closing] .m-sheet {
+  [data-closing] .m-sheet,
+  [data-closing].m-sheet {
     animation-name: m-pop-out;
   }
 }
-[data-closing] .m-pop {
+/* Both forms, like .m-backdrop and .m-screen: an overlay that IS the popping
+   element carries data-closing on that same element, and the descendant
+   selector alone would silently skip its exit. */
+[data-closing] .m-pop,
+[data-closing].m-pop {
   animation: m-pop-out var(--dur-fast) var(--ease-in) forwards;
 }
 [data-closing] .m-screen,

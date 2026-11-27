@@ -55,11 +55,14 @@ export function FilePreview({
   blob,
   filename,
   mime,
+  origin,
   onClose,
 }: {
   blob: Blob;
   filename: string;
   mime: string;
+  /** Screen point the viewer grows out of — the button that opened it. */
+  origin?: { x: number; y: number } | null;
   onClose: () => void;
 }) {
   const t = useT();
@@ -85,9 +88,12 @@ export function FilePreview({
   const pinch = useRef<{ distance: number; zoom: number } | null>(null);
 
   // Every way out of this viewer goes through requestClose, so the exit plays
-  // instead of the file blinking out of existence. The app has one motion
-  // vocabulary (see globals.css) — a full-screen overlay is .m-screen, and
-  // data-closing runs it backwards.
+  // instead of the file blinking out of existence.
+  //
+  // .m-pop rather than .m-screen: this is not a screen pushed onto a stack, it
+  // is a file opening out of the eye that was tapped — so it grows from that
+  // point and shrinks back into it. Sliding in from the side would claim a
+  // journey that did not happen.
   const { closing, requestClose } = useAnimatedClose(onClose);
   useBackClose(requestClose);
   useOnEscape(requestClose);
@@ -283,30 +289,38 @@ export function FilePreview({
 
   return createPortal(
     <div
-      className="m-screen fixed inset-0 z-[120] flex flex-col"
+      className="m-pop fixed inset-0 z-[120] flex flex-col"
       data-closing={closing || undefined}
-      style={{ background: "#0b0b0b" }}
+      style={{
+        background: "var(--chat-bg)",
+        transformOrigin: origin ? `${origin.x}px ${origin.y}px` : "center",
+      }}
     >
       <div
         className="flex shrink-0 items-center gap-1 px-2"
-        style={{ paddingTop: "max(env(safe-area-inset-top), 0.5rem)", paddingBottom: "0.5rem" }}
+        style={{
+          background: "var(--chat-panel)",
+          borderBottom: "1px solid var(--border)",
+          paddingTop: "max(env(safe-area-inset-top), 0.5rem)",
+          paddingBottom: "0.5rem",
+        }}
       >
         <button
           type="button"
           onClick={requestClose}
           aria-label={t("common.close")}
-          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white active:bg-white/20"
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full active:bg-black/10"
         >
           <X className="h-5 w-5" />
         </button>
-        <div className="min-w-0 flex-1 truncate text-[0.875rem] text-white" dir="auto">
+        <div className="min-w-0 flex-1 truncate text-[0.875rem] font-medium" dir="auto">
           {filename}
         </div>
         <button
           type="button"
           onClick={() => void keep()}
           aria-label={t("preview.save")}
-          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white active:bg-white/20"
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full active:bg-black/10"
         >
           <Download className="h-5 w-5" />
         </button>
@@ -314,7 +328,7 @@ export function FilePreview({
           type="button"
           onClick={() => void handOver()}
           aria-label={t("preview.openExternal")}
-          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white active:bg-white/20"
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full active:bg-black/10"
         >
           <ExternalLink className="h-5 w-5" />
         </button>
@@ -333,7 +347,7 @@ export function FilePreview({
         style={{ touchAction: zoom > 1 ? "pan-x pan-y" : "pan-y" }}
       >
         {state === "loading" && (
-          <div className="flex h-full items-center justify-center text-white/70">
+          <div className="flex h-full items-center justify-center" style={{ color: "var(--muted)" }}>
             <Loader2 className="h-7 w-7 animate-spin" />
           </div>
         )}
@@ -353,7 +367,7 @@ export function FilePreview({
                 style={{ aspectRatio: `${s.w} / ${s.h}` }}
               />
             ))}
-            <div className="py-2 text-center text-[0.75rem] text-white/50">
+            <div className="py-2 text-center text-[0.75rem]" style={{ color: "var(--muted)" }}>
               {shapes.length === 1
                 ? t("preview.onePage")
                 : t("preview.pages", { n: String(shapes.length) })}
@@ -373,8 +387,8 @@ export function FilePreview({
 
         {(state === "unsupported" || state === "failed") && (
           <div className="flex h-full flex-col items-center justify-center gap-4 px-6 text-center">
-            <FileQuestion className="h-10 w-10 text-white/60" />
-            <p className="text-[0.9375rem] text-white/80">
+            <FileQuestion className="h-10 w-10" style={{ color: "var(--muted)" }} />
+            <p className="text-[0.9375rem]" style={{ color: "var(--muted)" }}>
               {t(state === "failed" ? "preview.failed" : "preview.cantShow")}
             </p>
             <button
