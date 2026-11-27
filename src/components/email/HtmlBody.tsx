@@ -271,6 +271,12 @@ export function HtmlBody({
   // Repeat the toolbar at the foot only for tall bodies — so you don't have to
   // scroll back up to switch views — while short mail isn't double-barred.
   // Measured live with a ResizeObserver, since images load late and grow it.
+  //
+  // LATCHED ON, never off. Hiding the images (or switching to the reader view)
+  // is exactly what shrinks a mail below the threshold, so the bar would answer
+  // a tap by deleting itself — and the control you just used is the one you are
+  // most likely to want back. Once this message has earned a foot bar it keeps
+  // it for as long as it is on screen.
   const [tall, setTall] = useState(false);
   useEffect(() => {
     const el = ref.current;
@@ -278,7 +284,7 @@ export function HtmlBody({
       setTall(false);
       return;
     }
-    const measure = () => setTall(el.scrollHeight > 320);
+    const measure = () => setTall((was) => was || el.scrollHeight > 320);
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
