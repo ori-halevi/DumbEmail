@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { readFile, rm } from "node:fs/promises";
+import { readdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { getSessionAccount } from "@/lib/auth/session";
 import { isNativeShell } from "@/lib/native";
@@ -61,9 +61,11 @@ export async function POST(req: Request) {
   }
 }
 
-// Clearing the staging directory once the page has what it needs. A share the
-// person abandoned would otherwise sit in the cache until Android reclaims it.
-export async function DELETE() {
+// Clearing the staging copies once the page has read them. Named one by one,
+// not as a directory: a second share can arrive while the first is still being
+// read, and wiping the whole staging root would delete ITS bytes — which the
+// page would then fail to fetch, and bounce to the chat list with nothing.
+export async function DELETE(req: Request) {
   if (!isNativeShell()) {
     return NextResponse.json({ error: "not found" }, { status: 404 });
   }
@@ -72,8 +74,29 @@ export async function DELETE() {
     return NextResponse.json({ error: "not authenticated" }, { status: 401 });
   }
   const dir = process.env.NATIVE_CACHE_DIR;
-  if (dir) {
-    await rm(path.resolve(dir, "de-share"), { recursive: true, force: true }).catch(() => {});
+  if (!dir) return NextResponse.json({ ok: true });
+
+  let paths: string[] = [];
+  try {
+    const body = (await req.json()) as { paths?: string[] };
+    if (Array.isArray(body.paths)) paths = body.paths.filter((p) => typeof p === "string");
+  } catch {
+    /* no list, nothing to clear */
+  }
+  const root = path.resolve(dir, "de-share");
+  for (const wanted of paths.slice(0, 64)) {
+    const file = path.resolve(wanted);
+    if (!file.startsWith(root + path.sep)) continue;
+    await rm(file, { force: true }).catch(() => {});
+    // And the per-share directory, once nothing is left in it. `rm` refuses a
+    // directory without `recursive`, which is exactly the guard wanted here:
+    // emptiness is checked first, so a share still being read keeps its own.
+    const box = path.dirname(file);
+    try {
+      if ((await readdir(box)).length === 0) await rm(box, { recursive: true, force: true });
+    } catch {
+      /* already gone, or not ours to clear */
+    }
   }
   return NextResponse.json({ ok: true });
 }

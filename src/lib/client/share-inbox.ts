@@ -67,6 +67,9 @@ export async function takePendingShare(): Promise<PendingShare | null> {
   }
 }
 
+// ~18MB raw, the same ceiling the share screen (and a send) enforces.
+const MAX_SHARE_BYTES = 18 * 1024 * 1024;
+
 interface NativeShare {
   text?: string;
   title?: string;
@@ -84,7 +87,14 @@ async function takeNativeShare(): Promise<PendingShare | null> {
     return null;
   }
   const files: File[] = [];
+  // The screen enforces the same ceiling when it builds the mail, but by then
+  // the bytes are already in memory — and what arrives here is whatever someone
+  // shared, a 400MB video included. The manifest states each size, so an
+  // oversized file is skipped before it is ever read.
+  let budget = MAX_SHARE_BYTES;
+  const consumed: string[] = [];
   for (const meta of payload.files ?? []) {
+    if (meta.size > 0 && meta.size > budget) continue;
     try {
       const res = await fetch("/api/native/shared-file", {
         method: "POST",
@@ -93,14 +103,24 @@ async function takeNativeShare(): Promise<PendingShare | null> {
       });
       if (!res.ok) continue;
       const blob = await res.blob();
+      budget -= blob.size;
+      consumed.push(meta.path);
       files.push(new File([blob], meta.name || "shared", { type: meta.type || blob.type }));
     } catch {
       /* one file that will not come along is not worth losing the share for */
     }
   }
   // The staging copies have been read into memory; the cache does not need a
-  // second copy of someone's photo sitting in it.
-  void fetch("/api/native/shared-file", { method: "DELETE" }).catch(() => {});
+  // second copy of someone's photo sitting in it. Only the files THIS share
+  // named: another share may have arrived in the meantime, and clearing the
+  // whole staging directory would take its bytes with it.
+  if (consumed.length) {
+    void fetch("/api/native/shared-file", {
+      method: "DELETE",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ paths: consumed }),
+    }).catch(() => {});
+  }
 
   const text = payload.text ?? "";
   const title = payload.title ?? "";

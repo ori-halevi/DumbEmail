@@ -1115,6 +1115,7 @@ export const he: Messages = {
   "share.pickRecipient": "שיתוף עם…",
   "share.fileCount": "{count} קבצים",
   "share.oneFile": "קובץ אחד",
+  "share.textOnly": "טקסט בלבד",
   "share.searchPlaceholder": "חיפוש איש קשר או הקלדת כתובת",
   "share.clearSearch": "ניקוי חיפוש",
   "share.sendToAddress": "שליחה לכתובת הזו",

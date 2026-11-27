@@ -159,11 +159,15 @@ export async function destinationFromShell(route: string): Promise<MailDestinati
     return { route: CHATS, reload: false };
   }
   // A share is a ONE-SHOT payload that its screen consumes when it mounts. If
-  // the app was already sitting on /share — the second thing shared in a row —
-  // a router push to the same path changes nothing on screen and the new files
-  // are never collected. So this one navigates for real.
+  // the app is already sitting on /share — the second thing shared in a row — a
+  // router push to the same path changes nothing on screen and the new files
+  // are never collected, so THAT case navigates for real. Only that case: a
+  // cold start is already loading the page it needs, and reloading it would
+  // boot the app (and its OPFS database) a second time.
   if (route === "/share" || route.startsWith("/share?")) {
-    return { route, reload: true };
+    const alreadyThere =
+      typeof window !== "undefined" && window.location.pathname === "/share";
+    return { route, reload: alreadyThere };
   }
   const q = route.indexOf("?");
   const loc = q === -1 ? null : parseLocator(route.slice(q));

@@ -50,7 +50,10 @@ export function ShareScreen({ accountEmail }: { accountEmail: string }) {
         api.contacts().catch(() => ({ contacts: [] as ContactDTO[] })),
       ]);
       if (!alive) return;
-      if (!share || (!share.files.length && !share.text && !share.url)) {
+      // The title counts too: an app that shares a page often sends a subject
+      // and nothing else, and treating that as "nothing was shared" sent the
+      // person back to the chat list from a share they had just made.
+      if (!share || (!share.files.length && !share.text && !share.url && !share.title)) {
         router.replace("/chats");
         return;
       }
@@ -62,8 +65,10 @@ export function ShareScreen({ accountEmail }: { accountEmail: string }) {
         accepted.push(f);
       }
       setFiles(accepted);
-      // Seed the message box with any shared text/url (e.g. a shared link).
+      // Seed the message box with any shared text/url (e.g. a shared link),
+      // and the subject line with the title the sharing app gave it.
       setBody([share.text, share.url].filter(Boolean).join("\n").trim());
+      if (share.title) setSubject(share.title);
       setContacts(list.contacts ?? []);
       setLoading(false);
     })();
@@ -144,9 +149,11 @@ export function ShareScreen({ accountEmail }: { accountEmail: string }) {
             {picked ? displayNameOf(picked) : t("share.pickRecipient")}
           </div>
           <div className="truncate text-[0.75rem]" style={{ color: "var(--muted)" }}>
-            {files.length === 1
-              ? t("share.oneFile")
-              : t("share.fileCount", { count: String(files.length) })}
+            {files.length === 0
+              ? t("share.textOnly")
+              : files.length === 1
+                ? t("share.oneFile")
+                : t("share.fileCount", { count: String(files.length) })}
           </div>
         </div>
       </div>

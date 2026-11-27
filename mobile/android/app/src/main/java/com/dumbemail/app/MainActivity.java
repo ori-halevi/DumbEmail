@@ -132,10 +132,39 @@ public class MainActivity extends BridgeActivity {
      * route as it mounts) and equally when the app was already open — the same
      * path a tapped notification takes.
      */
-    private void handleShareIntent(Intent intent) {
-        if (!stageShare(intent)) return;
-        setPendingRoute("/share");
-        deliverPendingRoute();
+    private void handleShareIntent(final Intent intent) {
+        if (intent == null) return;
+        final String action = intent.getAction();
+        if (!Intent.ACTION_SEND.equals(action) && !Intent.ACTION_SEND_MULTIPLE.equals(action)) {
+            return;
+        }
+        // Copied off the UI thread: the payload is whatever someone shared, and
+        // a video is tens of megabytes. Every other copy in this file is on a
+        // thread for the same reason.
+        //
+        // The uris are read inside this Activity's lifetime, so the grant that
+        // came with the intent is still good.
+        final Intent snapshot = new Intent(intent);
+        // Consumed from the real intent, so an Activity recreation (a rotation,
+        // a configuration change) cannot share the same thing all over again —
+        // the same reason EXTRA_ROUTE is removed where it is read.
+        intent.removeExtra(Intent.EXTRA_STREAM);
+        intent.removeExtra(Intent.EXTRA_TEXT);
+        intent.removeExtra(Intent.EXTRA_SUBJECT);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                if (!stageShare(snapshot)) return;
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        setPendingRoute("/share");
+                        // On a cold start the page may not exist yet; it asks
+                        // for a parked route as it mounts, so this is a
+                        // best-effort nudge for the already-running case.
+                        deliverPendingRoute();
+                    }
+                });
+            }
+        }, "stage-share").start();
     }
 
     /**
@@ -706,7 +735,11 @@ public class MainActivity extends BridgeActivity {
                 if (staged != null) files.put(staged);
             }
             out.put("files", files);
-            if (files.length() == 0 && out.getString("text").isEmpty()) return false;
+            if (files.length() == 0
+                    && out.getString("text").isEmpty()
+                    && out.getString("title").isEmpty()) {
+                return false;
+            }
             setPendingShare(out.toString());
             return true;
         } catch (Exception e) {
@@ -718,6 +751,16 @@ public class MainActivity extends BridgeActivity {
 
     /** Copies one shared uri into our cache; null when it cannot be read. */
     private JSONObject copyShared(Uri uri, File dir) {
+        // ONLY content://. This Activity is exported — it has to be — so any app
+        // can start it with any extra, and a file:// uri would be opened with
+        // OUR identity: an app could hand us a path inside our own data
+        // directory and have it attached to a mail. A real share is always a
+        // content uri from a provider.
+        final String scheme = uri.getScheme();
+        if (!"content".equalsIgnoreCase(scheme)) {
+            Log.w(TAG, "refusing a shared uri that is not content://");
+            return null;
+        }
         String name = "shared";
         String type = getContentResolver().getType(uri);
         try (Cursor c = getContentResolver().query(uri, null, null, null, null)) {
@@ -731,7 +774,16 @@ public class MainActivity extends BridgeActivity {
         // One path segment, like everywhere else a name arrives from outside.
         String safe = name.replaceAll("[\\\\/\u0000-\u001f]", "_").trim();
         if (safe.isEmpty()) safe = "shared";
+        // Two shared items can carry the same display name (two IMG_0001.jpg
+        // from different folders). Without this the second overwrites the
+        // first and both manifest entries point at one file.
         File dest = new File(dir, safe);
+        for (int i = 1; dest.exists() && i < 1000; i++) {
+            int dot = safe.lastIndexOf('.');
+            String stem = dot > 0 ? safe.substring(0, dot) : safe;
+            String ext = dot > 0 ? safe.substring(dot) : "";
+            dest = new File(dir, stem + " (" + i + ")" + ext);
+        }
         InputStream in = null;
         OutputStream out = null;
         try {

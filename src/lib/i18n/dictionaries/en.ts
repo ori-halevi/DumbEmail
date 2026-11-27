@@ -1132,6 +1132,7 @@ export const en = {
   "share.pickRecipient": "Share with…",
   "share.fileCount": "{count} files",
   "share.oneFile": "One file",
+  "share.textOnly": "Text only",
   "share.searchPlaceholder": "Search a contact or type an address",
   "share.clearSearch": "Clear search",
   "share.sendToAddress": "Send to this address",
