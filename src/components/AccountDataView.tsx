@@ -1,5 +1,6 @@
 "use client";
 
+import { isNativeShell } from "@/lib/client/shell";
 import { useState } from "react";
 import {
   Mail,
@@ -70,11 +71,14 @@ export function DataRow({
 }) {
   return (
     <div className="px-4 py-3" style={last ? undefined : { borderBottom: "1px solid var(--border)" }}>
-      <div className="flex items-center gap-3">
-        {icon && <span style={{ color: "var(--muted)" }}>{icon}</span>}
-        <span className="flex-1 text-[0.875rem]">{label}</span>
+      {/* Wraps, like the settings rows: at a large system font a label beside
+          its value is wider than the screen, and a rigid line pushes the whole
+          panel sideways rather than giving way. */}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        {icon && <span className="shrink-0" style={{ color: "var(--muted)" }}>{icon}</span>}
+        <span className="min-w-0 flex-1 text-[0.875rem]">{label}</span>
         <span
-          className={`max-w-[60%] truncate text-end text-[0.8125rem] ${mono ? "tabular-nums" : ""}`}
+          className={`min-w-0 max-w-full truncate text-end text-[0.8125rem] ${mono ? "tabular-nums" : ""}`}
           style={{ color: "var(--muted)" }}
         >
           {value}
@@ -124,7 +128,7 @@ export function AccountDataView({ data, simple }: { data: AccountDataDTO; simple
     <div className="px-4 py-3">
       <div className="flex items-center gap-3">
         <KeyRound className="h-4 w-4" style={{ color: "var(--muted)" }} />
-        <span className="flex-1 text-[0.875rem]">{t("mydata.passwordHash")}</span>
+        <span className="min-w-0 flex-1 text-[0.875rem]">{t("mydata.passwordHash")}</span>
       </div>
       <p dir="ltr" className="mt-1 ps-7 break-all font-mono text-[0.625rem]" style={{ color: "var(--muted)" }}>
         {data.passwordEnc || "—"}
@@ -157,7 +161,9 @@ export function AccountDataView({ data, simple }: { data: AccountDataDTO; simple
         <DataSection icon={<Database className="h-4 w-4" />} title={t("mydata.section.connection")}>
           <DataRow label={t("mydata.connection")} value={<span dir="ltr">{data.imapHost}:{data.imapPort}</span>} />
           <DataRow icon={<KeyRound className="h-4 w-4" />} label={t("mydata.authType")} value={data.authType} />
-          <DataRow label={t("mydata.status")} value={statusBadge} />
+          {/* Same dead concept as the settings row: the approval gate does
+              not exist in the app, so this can only ever read "Approved". */}
+          {!isNativeShell() && <DataRow label={t("mydata.status")} value={statusBadge} />}
           {passwordHashRow}
         </DataSection>
 

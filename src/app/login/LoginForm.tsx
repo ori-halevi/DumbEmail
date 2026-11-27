@@ -20,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { api, ApiError } from "@/lib/client/api";
+import { isNativeShell } from "@/lib/client/shell";
 import { suppressErrorToasts } from "@/lib/client/toast";
 import { clearSnapshots } from "@/lib/client/snapshot";
 import { shouldOfferInstall, dismissInstallOffer } from "@/lib/client/pwa";
@@ -445,7 +446,7 @@ export function LoginForm() {
               style={{ color: "var(--muted)" }}
             >
               <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
-              <span>{t("login.gmailHelp")}</span>
+              <span>{t(isNativeShell() ? "login.gmailHelpNative" : "login.gmailHelp")}</span>
             </div>
 
             {/* Accounts already signed in this session — an escape hatch back into

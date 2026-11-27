@@ -68,6 +68,13 @@ export const en = {
   // covers it far better — so this line keeps only the security reassurance.
   "login.gmailHelp":
     "Your password is stored encrypted, and is used only to connect to your mailbox.",
+  // The app can say something stronger and more specific, and the Hebrew had to
+  // say something DIFFERENT: it read "stored with us, encrypted", which is false
+  // here — the password is sealed with a key minted in the Android Keystore and
+  // never leaves the phone. Of every sentence in the app this is the one where
+  // being exactly right matters most.
+  "login.gmailHelpNative":
+    "Your password is encrypted and kept on this phone. It is sent to nobody but your mail provider.",
   "login.addTitle": "Add account",
   "login.addTagline": "Sign in to another mailbox — you'll stay logged into the others and can switch between them anytime.",
   "login.connected": "Already signed in — tap to switch",
@@ -465,6 +472,24 @@ export const en = {
   "logout.doneBodyKept": "All data for {email} has been completely deleted from our servers and this device. Your real mailbox at your provider is left intact.",
   "logout.doneCta": "Done",
   "logout.error": "Couldn't erase your data. Please try again.",
+  // NATIVE variants for the whole leave-and-erase flow. The originals describe
+  // a hosted service: data deleted "from our servers", an account that "waits
+  // for re-approval". In the app there are no servers of ours to delete from
+  // and no approval to wait for — and this is the one flow where being exactly
+  // right matters most, because it is destructive and irreversible.
+  "logout.justLogoutDescNative":
+    "Clears the mail cached on this phone and signs you out. Signing back in just downloads it again.",
+  "logout.forgetDescNative":
+    "Erases everything this app holds on this phone — mail, contacts, settings and your saved password — and signs you out. Your real mailbox is untouched.",
+  "logout.confirmBodyNative":
+    "Every saved message, contact, conversation and file for {email} will be permanently deleted from this phone, and cannot be recovered. Your real mailbox is not touched. Are you sure?",
+  "logout.mailboxSafeNative":
+    "Your real mailbox at your email provider (Gmail, etc.) is not touched — only the copy on this phone is deleted. Every message stays in your original inbox.",
+  "logout.workingNative": "Erasing all your data from this phone…",
+  "logout.doneBodyOutNative":
+    "Everything this app held on this phone has been deleted. You're logged out, and your real mailbox at your provider is intact.",
+  "logout.doneBodyKeptNative":
+    "Everything this app held for {email} on this phone has been deleted. Your real mailbox at your provider is intact.",
   "logout.loggingOut": "Signing out and clearing this device…",
   "logout.wipeFailedTitle": "Couldn't clear this device",
   "logout.wipeFailedBody":

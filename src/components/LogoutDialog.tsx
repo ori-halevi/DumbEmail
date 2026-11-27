@@ -1,6 +1,8 @@
 "use client";
 
 import { useState } from "react";
+
+import { isNativeShell } from "@/lib/client/shell";
 import { useRouter } from "next/navigation";
 import { LogOut, Trash2, ShieldAlert, Loader2, CheckCircle2, Inbox } from "lucide-react";
 import { BottomSheet, SheetRow } from "@/components/ui/BottomSheet";
@@ -28,6 +30,11 @@ export function LogoutDialog({
   email: string;
   onClose: () => void;
 }) {
+  // The erase flow describes what is about to be destroyed, so it has to be
+  // exact. The hosted wording promises deletion "from our servers" and an
+  // account that then "waits for re-approval" — in the app there are no servers
+  // of ours and no approval to wait for. Everything it erases is on this phone.
+  const native = isNativeShell();
   const router = useRouter();
   const { t } = usePrefs();
   const [step, setStep] = useState<Step>("choose");
