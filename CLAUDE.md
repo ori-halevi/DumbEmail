@@ -142,6 +142,13 @@ be updated again.
 - **Comments explain why**, including why an obvious alternative was rejected.
   Several decisions here look wrong until you know what they prevent; the ones
   that cost a day to learn are worth a paragraph.
+- **Nothing appears or disappears instantly.** Every overlay enters and LEAVES
+  with the app's one motion vocabulary (the `.m-*` classes in `globals.css`:
+  `.m-screen`, `.m-sheet`, `.m-pop`, `.m-backdrop`). The exit is the half that
+  gets forgotten — route every way out (✕, Back, Esc, backdrop, drag) through
+  `useAnimatedClose`, which sets `data-closing` and plays the same class in
+  reverse. A window that blinks out of existence reads as a crash, and a
+  hand-rolled fade in one component is how an app stops feeling like one app.
 - **Theme and presentation belong to the device, not the account.** One person
   with five mailboxes is still one person with one screen. (Not implemented yet —
   everything still lives in `accounts.prefs_json`.)

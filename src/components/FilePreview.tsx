@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { X, ExternalLink, Download, Loader2, FileQuestion } from "lucide-react";
 import { useT } from "@/components/prefs/PrefsProvider";
+import { useAnimatedClose } from "@/components/util/useAnimatedClose";
 import { useBackClose } from "@/components/util/useBackClose";
 import { useOnEscape } from "@/components/util/useOnEscape";
 import { openFile, saveFile } from "@/lib/client/save-file";
@@ -62,7 +63,6 @@ export function FilePreview({
   onClose: () => void;
 }) {
   const t = useT();
-  const [shown, setShown] = useState(false);
   const [state, setState] = useState<"loading" | "pdf" | "text" | "unsupported" | "failed">(
     "loading",
   );
@@ -84,12 +84,13 @@ export function FilePreview({
   // A ref, because a gesture must not re-render per frame.
   const pinch = useRef<{ distance: number; zoom: number } | null>(null);
 
-  useBackClose(onClose);
-  useOnEscape(onClose);
-  useEffect(() => {
-    const id = requestAnimationFrame(() => setShown(true));
-    return () => cancelAnimationFrame(id);
-  }, []);
+  // Every way out of this viewer goes through requestClose, so the exit plays
+  // instead of the file blinking out of existence. The app has one motion
+  // vocabulary (see globals.css) — a full-screen overlay is .m-screen, and
+  // data-closing runs it backwards.
+  const { closing, requestClose } = useAnimatedClose(onClose);
+  useBackClose(requestClose);
+  useOnEscape(requestClose);
 
   // ── open ────────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -282,8 +283,9 @@ export function FilePreview({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[120] flex flex-col"
-      style={{ background: "#0b0b0b", opacity: shown ? 1 : 0, transition: "opacity 180ms ease" }}
+      className="m-screen fixed inset-0 z-[120] flex flex-col"
+      data-closing={closing || undefined}
+      style={{ background: "#0b0b0b" }}
     >
       <div
         className="flex shrink-0 items-center gap-1 px-2"
@@ -291,7 +293,7 @@ export function FilePreview({
       >
         <button
           type="button"
-          onClick={onClose}
+          onClick={requestClose}
           aria-label={t("common.close")}
           className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white active:bg-white/20"
         >
