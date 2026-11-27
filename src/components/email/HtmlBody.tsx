@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { EyeOff, Image as ImageIcon } from "lucide-react";
+import { Image as ImageIcon, ImageOff } from "lucide-react";
 import { usePrefs, useT } from "@/components/prefs/PrefsProvider";
 import { toReaderHtml } from "@/lib/mail/reader";
 import { linkifyHtml } from "@/lib/mail/linkify";
@@ -11,23 +11,26 @@ import { EmailSourceView } from "@/components/EmailSourceView";
 // Input HTML must already be server-sanitized (see sanitizeEmailHtml): remote
 // images held back as data-blocked-src, only a safe inline subset of tags.
 
-function EmailChip({
-  icon,
-  label,
-  onClick,
-}: {
-  icon: React.ReactNode;
-  label: string;
-  onClick: () => void;
-}) {
+// An icon that IS the state, not a worded chip — the same control as the one
+// in the expanded view, so the two places where a mail's images are turned on
+// and off look and behave alike. Its two states are a picture; naming them in
+// words cost a line of the bubble to say what the icon already says.
+function ImagesToggle({ shown, onClick }: { shown: boolean; onClick: () => void }) {
+  const t = useT();
+  const label = shown ? t("chat.hideImages") : t("chat.showImages");
   return (
     <button
       onClick={onClick}
-      className="flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium transition-opacity hover:opacity-80"
-      style={{ background: "rgba(0,0,0,0.06)", color: "var(--muted)" }}
+      aria-pressed={shown}
+      aria-label={label}
+      title={label}
+      className="flex h-6 w-6 items-center justify-center rounded-full transition-opacity hover:opacity-80"
+      style={{
+        background: "rgba(0,0,0,0.06)",
+        color: shown ? "var(--accent)" : "var(--muted)",
+      }}
     >
-      {icon}
-      {label}
+      {shown ? <ImageIcon className="h-3.5 w-3.5" /> : <ImageOff className="h-3.5 w-3.5" />}
     </button>
   );
 }
@@ -94,17 +97,10 @@ function EmailControls({
   imagesShown: boolean;
   onToggleImages: () => void;
 }) {
-  const t = useT();
   return (
     <div className="flex flex-wrap items-center gap-1.5">
       {canReader && <ViewToggle view={view} onChange={onView} />}
-      {showImages && (
-        <EmailChip
-          icon={imagesShown ? <EyeOff className="h-3 w-3" /> : <ImageIcon className="h-3 w-3" />}
-          label={imagesShown ? t("chat.hideImages") : t("chat.showImages")}
-          onClick={onToggleImages}
-        />
-      )}
+      {showImages && <ImagesToggle shown={imagesShown} onClick={onToggleImages} />}
     </div>
   );
 }
