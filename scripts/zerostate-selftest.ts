@@ -793,6 +793,55 @@ function checkWatermark() {
   });
 }
 
+// ── The native runtime must be 16 KB-page aligned ──────────────────────
+// Android 15+ runs some devices on 16 KB memory pages. A .so whose LOAD segments
+// are aligned to 4 KB will not load there AT ALL — which in this app means no
+// server, so nothing works — and Play requires 16 KB support for targetSdk 35+.
+//
+// It is invisible on a 4 KB device, which is every phone this was ever tested
+// on: libnode.so shipped at 0x1000 for months and the only warning was a system
+// dialog on a fresh install, which named the wrong two libraries.
+//
+// libnode.so is gitignored (84MB), so a clean clone has nothing to check and the
+// guard skips. It is here for the machine that builds the APK.
+function checkNativeAlignment() {
+  const libs = [
+    "mobile/android/app/src/main/jniLibs/arm64-v8a/libnode.so",
+    "mobile/android/app/src/main/jniLibs/x86_64/libnode.so",
+  ].filter((f) => existsSync(f));
+
+  if (libs.length === 0) return; // nothing built here; nothing to say
+
+  console.log("");
+  console.log("native runtime (16 KB pages):");
+  for (const lib of libs) {
+    check(`${lib.split("/").pop()} in ${lib.split("/").slice(-2, -1)[0]} is 16 KB aligned`, () => {
+      const buf = readFileSync(lib);
+      if (buf.readUInt32BE(0) !== 0x7f454c46) throw new Error("not an ELF file");
+      if (buf[4] !== 2) throw new Error("not ELF64");
+      const phoff = Number(buf.readBigUInt64LE(0x20));
+      const phentsize = buf.readUInt16LE(0x36);
+      const phnum = buf.readUInt16LE(0x38);
+      const bad: string[] = [];
+      let loads = 0;
+      for (let i = 0; i < phnum; i++) {
+        const off = phoff + i * phentsize;
+        if (buf.readUInt32LE(off) !== 1 /* PT_LOAD */) continue;
+        loads++;
+        const align = Number(buf.readBigUInt64LE(off + 0x30));
+        if (align < 16384) bad.push(`0x${align.toString(16)}`);
+      }
+      if (loads === 0) throw new Error("no PT_LOAD segments — unreadable ELF");
+      if (bad.length) {
+        throw new Error(
+          `${bad.length}/${loads} LOAD segments under 16 KB (${bad.join(", ")}). ` +
+            "Rebuild with -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384.",
+        );
+      }
+    });
+  }
+}
+
 // ── Hebrew notifications: the folder MUST be values-iw ──────────────────
 // Android packs a Hebrew locale as the LEGACY code "iw" when it matches
 // resources, so a `values-he` folder is never consulted — the strings sit in the
@@ -1042,6 +1091,7 @@ async function main() {
   checkPrefScopes();
   checkLocators();
   checkHebrewResources();
+  checkNativeAlignment();
 
   console.log("");
   console.log("stable-id server↔client agreement:");
