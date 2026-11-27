@@ -196,19 +196,22 @@ export function SettingsScreen({
             <label className="mb-1 block text-[0.75rem] font-medium" style={{ color: "var(--muted)" }}>
               {t("settings.account.displayName")}
             </label>
-            <div className="flex items-center gap-2">
+            {/* Wraps for the same reason the info rows do: at a large system
+                font the field and its Save button together are wider than the
+                screen, and a rigid row pushed the button off the edge. */}
+            <div className="flex flex-wrap items-center gap-2">
               <input
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder={t("settings.account.displayNamePlaceholder")}
                 dir="auto"
-                className="h-10 flex-1 rounded-lg px-3 text-sm outline-none"
+                className="h-10 min-w-0 flex-1 basis-40 rounded-lg px-3 text-sm outline-none"
                 style={{ background: "var(--chat-bg)", border: "1px solid var(--border)" }}
               />
               <button
                 onClick={saveName}
                 disabled={savingName || name.trim() === (displayName ?? "").trim()}
-                className="flex h-10 items-center gap-1.5 rounded-lg px-3 text-sm font-semibold text-white disabled:opacity-50"
+                className="flex h-10 shrink-0 items-center gap-1.5 rounded-lg px-3 text-sm font-semibold text-white disabled:opacity-50"
                 style={{ background: "var(--accent)" }}
               >
                 {savingName ? <Loader2 className="h-4 w-4 animate-spin" /> : nameSaved ? <Check className="h-4 w-4" /> : null}
@@ -787,10 +790,16 @@ function InfoRow({
 }) {
   return (
     <div className="px-4 py-3" style={last ? undefined : { borderBottom: "1px solid var(--border)" }}>
-      <div className="flex items-center gap-3">
-        <span style={{ color: "var(--muted)" }}>{icon}</span>
-        <span className="flex-1 text-[0.875rem]">{label}</span>
-        <span className="text-[0.8125rem]" style={{ color: "var(--muted)" }}>{value}</span>
+      {/* WRAPS, and nothing in it refuses to shrink. At a large system font the
+          label and the value together are wider than a phone, and a rigid row
+          pushed the whole settings panel sideways — icons clipped off the edge,
+          a horizontal scrollbar under the screen. The icon keeps its size, the
+          text gets min-w-0 so flexbox is allowed to break it, and the value
+          drops to its own line rather than forcing the row to grow. */}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <span className="shrink-0" style={{ color: "var(--muted)" }}>{icon}</span>
+        <span className="min-w-0 flex-1 text-[0.875rem]">{label}</span>
+        <span className="min-w-0 break-words text-[0.8125rem]" style={{ color: "var(--muted)" }}>{value}</span>
       </div>
       {hint && <p className="mt-1 ps-7 text-[0.6875rem]" style={{ color: "var(--muted)" }}>{hint}</p>}
     </div>

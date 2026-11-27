@@ -78,7 +78,14 @@ export function Header({
         >
           {start}
           <div className="min-w-0 flex-1">
-            <div className="truncate text-base font-semibold leading-tight" dir="auto">{title}</div>
+            {/* dir follows forceLtr. With dir="auto" this cell resolved RTL —
+              one of the swap layers holds Hebrew — so the LTR brand row was
+              laid out right-aligned, and when it outgrew the cell at a large
+              system font it overflowed to the LEFT: the clip landed on the
+              START of the wordmark, slicing "DumbEmail" into "bEmail" at the
+              window edge. Overflow on the correct side at least cuts the end,
+              which reads as an abbreviation. */}
+            <div className="truncate text-base font-semibold leading-tight" dir={forceLtr ? "ltr" : "auto"}>{title}</div>
             {subtitle && (
               <div className="truncate text-xs" style={{ color: "var(--muted)" }} dir="auto">
                 {subtitle}
@@ -90,7 +97,14 @@ export function Header({
         <>
           {start}
           <div className="min-w-0 flex-1">
-            <div className="truncate text-base font-semibold leading-tight" dir="auto">{title}</div>
+            {/* dir follows forceLtr. With dir="auto" this cell resolved RTL —
+              one of the swap layers holds Hebrew — so the LTR brand row was
+              laid out right-aligned, and when it outgrew the cell at a large
+              system font it overflowed to the LEFT: the clip landed on the
+              START of the wordmark, slicing "DumbEmail" into "bEmail" at the
+              window edge. Overflow on the correct side at least cuts the end,
+              which reads as an abbreviation. */}
+            <div className="truncate text-base font-semibold leading-tight" dir={forceLtr ? "ltr" : "auto"}>{title}</div>
             {subtitle && (
               <div className="truncate text-xs" style={{ color: "var(--muted)" }} dir="auto">
                 {subtitle}
@@ -99,7 +113,13 @@ export function Header({
           </div>
         </>
       )}
-        {actions && <div className="flex items-center gap-1">{actions}</div>}
+        {/* min-w-0 so this cell can SHRINK. Without it flexbox gives it
+            min-width:auto — the width of its content — and at a large system
+            font the account block (name + address + avatar) took 234px of a
+            384px bar, leaving the brand 114px for a 187px wordmark, which then
+            spilled past the window edge and was sliced mid-letter. Measured on
+            the phone; it is not visible at the default font size. */}
+        {actions && <div className="flex min-w-0 shrink items-center gap-1">{actions}</div>}
       </header>
     </>
   );

@@ -190,6 +190,18 @@ html {
 /* Use small-viewport units so mobile browser chrome doesn't clip the layout. */
 .app-screen {
   height: 100svh;
+  /* NOTHING SLIDES SIDEWAYS. At a large system font some row inevitably comes
+     out wider than the window — a label beside its value, a brand row beside an
+     account block — and the page then scrolls horizontally. In RTL that shift
+     goes left, so the first glyphs of the wordmark were sliced off at the
+     window edge and the settings icons disappeared past the other edge, both of
+     them a long way from whatever actually overflowed.
+
+     This does not make those rows fit; it stops one row's overflow from moving
+     everything else. Anything that genuinely needs to scroll sideways — the
+     filter tabs, a wide mail body — carries its own overflow-x and still does,
+     because this clips only at the screen level. */
+  overflow-x: hidden;
 }
 
 /* ── Desktop multi-pane shell ────────────────────────────────────────────────

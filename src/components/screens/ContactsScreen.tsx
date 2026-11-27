@@ -1371,12 +1371,17 @@ export function ContactsScreen({
               </span>
             }
           >
+          {/* SHRINKS AND TRUNCATES rather than overflowing. At a large system
+              font the wordmark is wider than the cell the header gives it, and
+              without min-w-0 flexbox refuses to shrink it: the name was cut
+              mid-glyph at the window edge ("ɔEmail"). An ellipsis reads as a
+              deliberate abbreviation; a sliced letter reads as a broken app. */}
           <span
             dir="ltr"
-            className="logo-tap inline-flex items-center gap-1.5 px-2 py-0.5"
+            className="logo-tap inline-flex min-w-0 max-w-full items-center gap-1.5 overflow-hidden px-2 py-0.5"
             title={t("chats.sync")}
           >
-            <span className={`text-[1.125rem] font-bold tracking-tight${syncing ? " logo-sync" : ""}`}>
+            <span className={`truncate text-[1.125rem] font-bold tracking-tight${syncing ? " logo-sync" : ""}`}>
               {t("app.name")}
             </span>
             <RefreshCw
