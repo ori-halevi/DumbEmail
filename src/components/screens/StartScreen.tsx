@@ -27,9 +27,13 @@ const LANG_FLAG: Record<LangPref, "il" | "us" | null> = { system: null, he: "il"
 export function StartScreen({
   accountEmail,
   displayName,
+  firstOnThisDevice,
 }: {
   accountEmail: string;
   displayName: string | null;
+  /** False when another mailbox is already signed in here — then the look has
+   *  already been chosen and asking again is a question with a known answer. */
+  firstOnThisDevice: boolean;
 }) {
   const router = useRouter();
   const { t, prefs, setTheme, setLang, locale } = usePrefs();
@@ -142,6 +146,11 @@ export function StartScreen({
           {/* Theme gallery — pick the app's look right here, and watch the whole
               screen re-skin live. setTheme persists to the cookie + DB just like
               Settings, so the choice carries into the app once they start. */}
+          {/* Only the first mailbox on a device is asked. The theme belongs to
+              the DEVICE (one person, one screen, however many mailboxes), so on
+              an added account the answer is already on file — and an extra
+              question between signing in and seeing the mail is pure cost. */}
+          {firstOnThisDevice && (
           <ThemeGallery
             selected={prefs.theme}
             onPick={setTheme}
@@ -151,6 +160,7 @@ export function StartScreen({
             hint={t("start.theme.hint")}
             label={(key) => t(`theme.${key}`)}
           />
+          )}
 
         </div>
       </div>

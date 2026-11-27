@@ -220,15 +220,22 @@ export function SettingsScreen({
             </p>
           </div>
           <InfoRow icon={<Mail className="h-4 w-4" />} label={t("settings.account.email")} value={<span dir="ltr">{email}</span>} />
-          <InfoRow
-            icon={<ShieldCheck className="h-4 w-4" />}
-            label={t("settings.account.status")}
-            value={
-              <span className="rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold" style={{ background: statusColor.bg, color: statusColor.color }}>
-                {t(STATUS_KEY[status] ?? "admin.status.error")}
-              </span>
-            }
-          />
+          {/* WEB ONLY. "Approved" describes the hosted service's approval gate,
+              and in the app that gate does not exist: REQUIRE_APPROVAL is off,
+              there is no administrator and /admin is unreachable. The row could
+              therefore only ever show one value — a label that answers a
+              question nobody asked, about a mechanism that was left behind. */}
+          {!isNativeShell() && (
+            <InfoRow
+              icon={<ShieldCheck className="h-4 w-4" />}
+              label={t("settings.account.status")}
+              value={
+                <span className="rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold" style={{ background: statusColor.bg, color: statusColor.color }}>
+                  {t(STATUS_KEY[status] ?? "admin.status.error")}
+                </span>
+              }
+            />
+          )}
           <InfoRow icon={<Database className="h-4 w-4" />} label={t("settings.account.connection")} value={<span dir="ltr">{imapHost}:{imapPort}</span>} />
           <InfoRow icon={<RefreshCw className="h-4 w-4" />} label={t("settings.account.lastSync")} value={when(lastSyncAt)} last />
         </Section>

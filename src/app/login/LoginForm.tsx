@@ -204,6 +204,27 @@ export function LoginForm() {
       {/* Language switch — a discreet globe pinned in the top corner, identical to
           the welcome screen. A globe (not a flag/word) reads as "language" no
           matter which tongue the screen is currently in. */}
+      {/* Back sits on the TOP BAR, level with the language chip, rather than
+          inside the form. As the form's first child it owned a whole row of its
+          own and pushed everything below it down a floor — on the one screen
+          where a second account is being added and the form is already long. */}
+      {(adding || accounts.length > 0) && (
+        <button
+          type="button"
+          onClick={() => router.replace("/chats")}
+          aria-label={t("common.back")}
+          className="absolute start-4 top-[max(0.875rem,env(safe-area-inset-top))] z-10 flex h-9 w-9 items-center justify-center rounded-full transition-transform active:scale-90"
+          style={{
+            border: "1px solid var(--border)",
+            background: "color-mix(in srgb, var(--chat-panel) 75%, transparent)",
+            backdropFilter: "blur(8px)",
+            WebkitBackdropFilter: "blur(8px)",
+          }}
+        >
+          <ChevronRight className="h-5 w-5 rtl:rotate-0 ltr:rotate-180" />
+        </button>
+      )}
+
       <button
         type="button"
         onClick={() => setLangOpen(true)}
@@ -231,16 +252,6 @@ export function LoginForm() {
               On a wide screen a centred panel is exactly right, so it comes back
               at `sm`, where there is width to spend. */}
           <div className="w-full sm:rounded-3xl sm:border sm:border-[var(--border)] sm:bg-[var(--chat-panel)] sm:p-6 sm:shadow-xl">
-            {(adding || accounts.length > 0) && (
-              <button
-                type="button"
-                onClick={() => router.replace("/chats")}
-                className="-ms-1 mb-2 flex h-9 w-9 items-center justify-center rounded-full transition-transform active:scale-90 active:bg-black/10"
-                aria-label={t("common.back")}
-              >
-                <ChevronRight className="h-6 w-6" />
-              </button>
-            )}
             {/* Install-as-app hint — a slim, ignorable banner (the strong offer is
                 the post-login sheet). Tapping it opens that same sheet; the ×
                 hides it for this session only. */}

@@ -1,6 +1,6 @@
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { getSessionAccount } from "@/lib/auth/session";
+import { getSessionAccount, getSessionAccounts } from "@/lib/auth/session";
 import { isAccountUsable, isAdminEmail } from "@/lib/auth/admin";
 import { PendingNotice } from "@/components/PendingNotice";
 import { ChatsShell } from "@/components/screens/ChatsShell";
@@ -29,8 +29,21 @@ export default async function ChatsLayout({ children }: { children: React.ReactN
   // covers mobile, the desktop shell, AND any deep /chats/* link in one place; the
   // "start" button stamps started_at and router.refresh()es back through here into
   // the real app, which then syncs as usual.
-  if (account.started_at == null)
-    return <StartScreen accountEmail={account.email} displayName={account.display_name} />;
+  if (account.started_at == null) {
+    // Is this the FIRST mailbox on this device, or one being added to a device
+    // that is already set up? The welcome screen offers a theme, and offering it
+    // to someone who already picked one asks a question we know the answer to —
+    // the look is a property of the DEVICE, not of the mailbox.
+    const session = await getSessionAccounts();
+    const firstOnThisDevice = (session?.accounts.length ?? 1) <= 1;
+    return (
+      <StartScreen
+        accountEmail={account.email}
+        displayName={account.display_name}
+        firstOnThisDevice={firstOnThisDevice}
+      />
+    );
+  }
 
   // Seed the desktop/mobile decision from the cookie the boot script stamped, so a
   // returning desktop user SSRs the multi-pane layout with no flash.
