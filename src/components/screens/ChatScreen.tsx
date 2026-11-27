@@ -4494,8 +4494,10 @@ function AttachmentChip({ att, messageId }: { att: AttachmentDTO; messageId: str
     if (busy) return;
     setBusy(true);
     try {
-      const bytes = await loadBytes();
-      report(bytes ? await saveFile(bytes, att.filename ?? "attachment") : false);
+      const got = await loadBytes();
+      report(
+        got ? await saveFile(got.blob, att.filename ?? got.filename ?? "attachment") : false,
+      );
     } catch {
       /* a failed save just leaves the button tappable to retry */
       report(false);
@@ -4508,19 +4510,21 @@ function AttachmentChip({ att, messageId }: { att: AttachmentDTO; messageId: str
   // this runs with the viewer ALREADY on screen: an attachment still in the
   // mailbox takes a second to come down, and opening after it arrived put that
   // second between the finger and the window.
-  const loadBytes = async (): Promise<Blob | null> => {
+  const loadBytes = async (): Promise<{ blob: Blob; filename?: string } | null> => {
     const cachedBytes = getSentAttachmentBlob(messageId, att.index);
-    if (cachedBytes) return cachedBytes;
+    if (cachedBytes) return { blob: cachedBytes };
     if (lazy) {
       const f = await fetchAttachmentBlob(att.mailbox!, att.imapUid!, att.index);
       if (f) {
         setTimeout(() => URL.revokeObjectURL(f.url), 10_000);
-        return f.blob;
+        // The part carries a name of its own, which is the better one when the
+        // chip has none.
+        return { blob: f.blob, filename: f.filename };
       }
     }
     if (att.url) {
       const res = await fetch(att.url, { credentials: "same-origin" });
-      if (res.ok) return res.blob();
+      if (res.ok) return { blob: await res.blob() };
     }
     return null;
   };
@@ -4567,7 +4571,7 @@ function AttachmentChip({ att, messageId }: { att: AttachmentDTO; messageId: str
       </button>
       {viewing && (
         <FilePreview
-          load={loadBytes}
+          load={async () => (await loadBytes())?.blob ?? null}
           filename={att.filename ?? "attachment"}
           mime={att.contentType}
           origin={origin}
@@ -6084,6 +6088,16 @@ function Bubble({
   const onTouchMove = (e: React.TouchEvent) => {
     const start = touchRef.current;
     if (!start) return;
+    // Two fingers on a message is a pinch (the rich-mail bubble reads it as
+    // "open this properly"), never a swipe-to-reply. Abandon the gesture rather
+    // than track one finger of it.
+    if (e.touches.length > 1) {
+      cancelPress();
+      touchRef.current = null;
+      swipeXRef.current = 0;
+      setSwipeX(0);
+      return;
+    }
     const t = e.touches[0];
     const dx = t.clientX - start.x;
     const dy = t.clientY - start.y;
@@ -6141,7 +6155,10 @@ function Bubble({
   // exactly as it arrived, and it opens in any mail client. Only offered when we
   // know where it lives in IMAP — a message still being sent has no copy to
   // fetch yet.
-  const canExport = !!message.mailbox && message.imapUid != null;
+  // uid 0 means "no coordinates" — a sent copy the app mirrored locally before
+  // the provider filed it. IMAP uids start at 1, and relay-raw rejects 0, so
+  // offering the export there is offering a button that always fails.
+  const canExport = !!message.mailbox && !!message.imapUid && message.imapUid > 0;
   const exportEml = async () => {
     const id = toastPending(t("chat.exporting"));
     const ok = await saveEml(message.mailbox!, message.imapUid!, message.subject).catch(

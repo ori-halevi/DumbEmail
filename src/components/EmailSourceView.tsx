@@ -105,6 +105,7 @@ export function EmailSourceView({
   // loads, so anything they read from the render closure is frozen at that
   // moment — which made every pinch after the first start again from fit.
   const scaleRef = useRef<number | null>(initialScale ?? null);
+  const pinching = useRef(false);
   useEffect(() => {
     scaleRef.current = scale;
   }, [scale]);
@@ -112,6 +113,13 @@ export function EmailSourceView({
   // tapped and shrinks back into it; every exit — Esc, Back, ✕, the backdrop —
   // goes through requestClose so none of them can skip the way out.
   const { closing, requestClose } = useAnimatedClose(onClose);
+  // The opening animation belongs to the opening. Toggling landscape off
+  // re-adds the class to a panel that is already on screen, which replays it.
+  const [entered, setEntered] = useState(false);
+  useEffect(() => {
+    const id = window.setTimeout(() => setEntered(true), 400);
+    return () => window.clearTimeout(id);
+  }, []);
   useOnEscape(requestClose);
   useBackClose(requestClose);
 
@@ -132,6 +140,10 @@ export function EmailSourceView({
   // No script runs in the email (sandbox has no allow-scripts); we only read layout
   // via allow-same-origin.
   const refit = useCallback(() => {
+    // Never while fingers are down: this resets the zoom to measure, and the
+    // focal-point scroll correction in the pinch handler is computed against
+    // the scale it just applied.
+    if (pinching.current) return;
     const ifr = iframeRef.current;
     const body = getBody();
     if (!ifr || !body) return;
@@ -168,6 +180,7 @@ export function EmailSourceView({
       Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
     const onStart = (e: TouchEvent) => {
       if (e.touches.length !== 2) return;
+      pinching.current = true;
       start = { distance: spread(e.touches), scale: scaleRef.current ?? fitRef.current };
     };
     const onMove = (e: TouchEvent) => {
@@ -198,7 +211,10 @@ export function EmailSourceView({
       setScale(next);
     };
     const onEnd = (e: TouchEvent) => {
-      if (e.touches.length < 2) start = null;
+      if (e.touches.length < 2) {
+        start = null;
+        pinching.current = false;
+      }
     };
     frameDoc.addEventListener("touchstart", onStart, { passive: true });
     frameDoc.addEventListener("touchmove", onMove, { passive: false });
@@ -340,7 +356,7 @@ export function EmailSourceView({
   // The message as the message it is, rather than a picture of it.
   const saveEmlFile = async () => {
     setMenuOpen(false);
-    if (!mailbox || imapUid == null || printing) return;
+    if (!mailbox || !imapUid || imapUid <= 0 || printing) return;
     setPrinting(true);
     try {
       const ok = await saveEml(mailbox, imapUid, title ?? null);
@@ -374,7 +390,7 @@ export function EmailSourceView({
             : "mx-auto flex h-full w-full max-w-3xl flex-col overflow-hidden") +
           // Not while rotated: that layout is already driven by a transform of
           // its own, and two would fight.
-          (cssRotate || rotated ? "" : " m-expand")
+          (cssRotate || rotated || entered ? "" : " m-expand")
         }
         style={
           cssRotate
@@ -508,7 +524,7 @@ export function EmailSourceView({
                       <FileDown className="h-4 w-4 shrink-0" style={{ color: "var(--muted)" }} />
                       {t("source.savePdf")}
                     </button>
-                    {mailbox && imapUid != null && (
+                    {mailbox && !!imapUid && imapUid > 0 && (
                       <button
                         onClick={() => void saveEmlFile()}
                         className="flex w-full items-center gap-2.5 px-3 py-2.5 text-start text-[0.875rem] active:bg-black/10"

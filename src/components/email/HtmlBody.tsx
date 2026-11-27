@@ -197,6 +197,9 @@ export function HtmlBody({
   );
   const displayHtml = wantReader ? (readerHtml ?? html) : paperHtml;
   const paper = rich && (!canReader || view === "paper");
+  // Tapping the mail opens the full view only where the mail is SHRUNK to fit
+  // the bubble — which is what makes its own links too small to mean anything.
+  const tapToExpand = showSource && paper;
   const hasControls = canReader || showImagesBtn || showSource;
 
   // ── Fit the email to the BUBBLE, instead of the bubble to the email ─────────
@@ -323,7 +326,10 @@ export function HtmlBody({
   const [openScale, setOpenScale] = useState<number | null>(null);
   const pinch = useRef<{ distance: number } | null>(null);
   const openSource = (e: React.MouseEvent) => {
-    if (!showSource) return;
+    // Only the fitted "paper" view. The clean reader projection is already laid
+    // out at full size, so its links are real targets — swallowing them there
+    // would make them unfollowable for no gain.
+    if (!tapToExpand) return;
     // A tap that ends a text selection is not a tap on the mail.
     if (!window.getSelection()?.isCollapsed) return;
     e.preventDefault();
@@ -338,7 +344,7 @@ export function HtmlBody({
   // fingers, and the view starts at the zoom the pinch had reached rather than
   // snapping back to fit.
   const onTouchStart = (e: React.TouchEvent) => {
-    if (!showSource || e.touches.length !== 2) return;
+    if (!tapToExpand || e.touches.length !== 2) return;
     pinch.current = {
       distance: Math.hypot(
         e.touches[0].clientX - e.touches[1].clientX,
@@ -380,19 +386,19 @@ export function HtmlBody({
       <div
         ref={ref}
         className={className ?? `email-html text-[1rem] leading-relaxed${paper ? " email-paper" : ""}`}
-        style={showSource ? { cursor: "zoom-in", ...style } : style}
+        style={tapToExpand ? { cursor: "zoom-in", ...style } : style}
         dir="auto"
-        onClick={showSource ? openSource : undefined}
-        onTouchStart={showSource ? onTouchStart : undefined}
-        onTouchMove={showSource ? onTouchMove : undefined}
-        onTouchEnd={showSource ? onTouchEnd : undefined}
+        onClick={tapToExpand ? openSource : undefined}
+        onTouchStart={tapToExpand ? onTouchStart : undefined}
+        onTouchMove={tapToExpand ? onTouchMove : undefined}
+        onTouchEnd={tapToExpand ? onTouchEnd : undefined}
         // Announced, but not a <button>: the mail inside is a document, and
         // wrapping a document in a button is a worse lie than this is.
-        role={showSource ? "button" : undefined}
-        tabIndex={showSource ? 0 : undefined}
-        aria-label={showSource ? t("chat.expand") : undefined}
+        role={tapToExpand ? "button" : undefined}
+        tabIndex={tapToExpand ? 0 : undefined}
+        aria-label={tapToExpand ? t("chat.expand") : undefined}
         onKeyDown={
-          showSource
+          tapToExpand
             ? (e) => {
                 if (e.key !== "Enter" && e.key !== " ") return;
                 e.preventDefault();
@@ -420,7 +426,12 @@ export function HtmlBody({
           mailbox={mailbox}
           imapUid={imapUid}
           initialScale={openScale}
-          onClose={() => setSourceOpen(false)}
+          onClose={() => {
+            setSourceOpen(false);
+            // A zoom belongs to the gesture that asked for it; leaving it set
+            // would re-open the next plain tap at the last pinch's scale.
+            setOpenScale(null);
+          }}
         />
       )}
     </>

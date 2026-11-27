@@ -45,7 +45,13 @@ async function fetchRaw(mailbox: string, uids: number[]): Promise<RawMessage[]> 
 
 /** Trim a subject down to something a file system will accept as a name. */
 function fileNameFor(subject: string | null | undefined, fallback: string): string {
-  const base = (subject ?? "").replace(/[\/:*?"<>|\u0000-\u001f]/g, " ").trim();
+  // Every separator and control character, not just the forward slash: a
+  // subject with a backslash in it would otherwise name a file into a
+  // directory that is not there.
+  const base = [...(subject ?? "")]
+    .map((c) => (c < " " || '\\/:*?"<>|'.includes(c) ? " " : c))
+    .join("")
+    .trim();
   const short = base.length > 70 ? base.slice(0, 70).trim() : base;
   return short || fallback;
 }
@@ -116,10 +122,18 @@ export async function saveMbox(
   const parts: Uint8Array<ArrayBuffer>[] = [];
   let exported = 0;
   for (const [mailbox, list] of byMailbox) {
-    const raws = await fetchRaw(
-      mailbox,
-      list.map((m) => m.imapUid!),
-    );
+    // One folder failing (everything in it deleted since the sync, or a cap
+    // hit) must not throw away the messages that DID come back from the
+    // others — the export says how many it got, so a partial one is honest.
+    let raws: RawMessage[] = [];
+    try {
+      raws = await fetchRaw(
+        mailbox,
+        list.map((m) => m.imapUid!),
+      );
+    } catch {
+      continue;
+    }
     const byUid = new Map(raws.map((r) => [r.uid, r.base64]));
     for (const m of list) {
       const base64 = byUid.get(m.imapUid!);

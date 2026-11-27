@@ -62,7 +62,13 @@ export async function printHtml(doc: string, name: string): Promise<boolean> {
     frame.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;";
     document.body.appendChild(frame);
     frame.srcdoc = standalone;
-    await new Promise((r) => frame.addEventListener("load", r, { once: true }));
+    // Bounded: a load event that never arrives would otherwise leave the caller
+    // waiting forever on a frame nobody can see.
+    await new Promise<void>((resolve) => {
+      const done = () => resolve();
+      frame.addEventListener("load", done, { once: true });
+      setTimeout(done, 10_000);
+    });
     try {
       frame.contentWindow?.focus();
       frame.contentWindow?.print();
