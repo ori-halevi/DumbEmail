@@ -8,6 +8,8 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
 import android.provider.MediaStore;
+import android.provider.OpenableColumns;
+import android.database.Cursor;
 import android.print.PrintAttributes;
 import android.print.PrintManager;
 import android.view.ViewGroup;
@@ -33,6 +35,7 @@ import androidx.webkit.WebViewFeature;
 
 import com.getcapacitor.BridgeActivity;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
@@ -40,7 +43,9 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -108,6 +113,7 @@ public class MainActivity extends BridgeActivity {
         // A notification may have launched us. Nothing is on screen yet, so this
         // only parks the route — the page collects it when it mounts.
         handleRouteIntent(getIntent());
+        handleShareIntent(getIntent());
     }
 
     @Override
@@ -117,6 +123,19 @@ public class MainActivity extends BridgeActivity {
         // notification tapped while the app is already running arrives here.
         setIntent(intent);
         handleRouteIntent(intent);
+        handleShareIntent(intent);
+    }
+
+    /**
+     * Something was shared INTO the app. Staged here and parked as a route, so
+     * the share screen opens on a cold start (where the page asks for a pending
+     * route as it mounts) and equally when the app was already open — the same
+     * path a tapped notification takes.
+     */
+    private void handleShareIntent(Intent intent) {
+        if (!stageShare(intent)) return;
+        setPendingRoute("/share");
+        deliverPendingRoute();
     }
 
     /**
@@ -633,6 +652,112 @@ public class MainActivity extends BridgeActivity {
      * Payload is path\nname\nmime. Off the UI thread: this is a file copy whose
      * size is whatever someone emailed.
      */
+    // ── "Share to DumbEmail" ──────────────────────────────────────────────────
+    //
+    // The system hands us a text, or a list of content:// uris that belong to
+    // the app that shared them — readable only while this intent's permission
+    // grant lasts. So they are COPIED into our cache at once; by the time the
+    // page has picked a recipient, the grant may be gone.
+    //
+    // The page cannot read a file:// path either, so what crosses the bridge is
+    // a manifest, and the bytes come back through the server inside the app
+    // (/api/native/shared-file) — the same shape as every other file that moves
+    // between the two halves here.
+    private static String pendingShare = null;
+
+    private static synchronized String consumePendingShare() {
+        String s = pendingShare;
+        pendingShare = null;
+        return s;
+    }
+
+    private static synchronized void setPendingShare(String s) {
+        pendingShare = s;
+    }
+
+    /** @return true when the intent was a share and has been staged. */
+    private boolean stageShare(Intent intent) {
+        if (intent == null) return false;
+        final String action = intent.getAction();
+        final boolean single = Intent.ACTION_SEND.equals(action);
+        final boolean multiple = Intent.ACTION_SEND_MULTIPLE.equals(action);
+        if (!single && !multiple) return false;
+
+        try {
+            JSONObject out = new JSONObject();
+            CharSequence text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+            CharSequence subject = intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT);
+            out.put("text", text == null ? "" : text.toString());
+            out.put("title", subject == null ? "" : subject.toString());
+
+            List<Uri> uris = new ArrayList<>();
+            if (single) {
+                Uri one = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+                if (one != null) uris.add(one);
+            } else {
+                ArrayList<Uri> many = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+                if (many != null) uris.addAll(many);
+            }
+
+            JSONArray files = new JSONArray();
+            File dir = new File(getCacheDir(), "de-share/" + java.util.UUID.randomUUID());
+            for (Uri uri : uris) {
+                JSONObject staged = copyShared(uri, dir);
+                if (staged != null) files.put(staged);
+            }
+            out.put("files", files);
+            if (files.length() == 0 && out.getString("text").isEmpty()) return false;
+            setPendingShare(out.toString());
+            return true;
+        } catch (Exception e) {
+            // Never log what was shared.
+            Log.w(TAG, "could not stage a share: " + e.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    /** Copies one shared uri into our cache; null when it cannot be read. */
+    private JSONObject copyShared(Uri uri, File dir) {
+        String name = "shared";
+        String type = getContentResolver().getType(uri);
+        try (Cursor c = getContentResolver().query(uri, null, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (i >= 0 && !c.isNull(i)) name = c.getString(i);
+            }
+        } catch (Exception ignored) {
+            /* a provider that will not answer still gets a default name */
+        }
+        // One path segment, like everywhere else a name arrives from outside.
+        String safe = name.replaceAll("[\\\\/\u0000-\u001f]", "_").trim();
+        if (safe.isEmpty()) safe = "shared";
+        File dest = new File(dir, safe);
+        InputStream in = null;
+        OutputStream out = null;
+        try {
+            if (!dir.exists() && !dir.mkdirs()) return null;
+            in = getContentResolver().openInputStream(uri);
+            if (in == null) return null;
+            out = new FileOutputStream(dest);
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            out.flush();
+            JSONObject o = new JSONObject();
+            o.put("path", dest.getAbsolutePath());
+            o.put("name", safe);
+            o.put("type", type == null ? "application/octet-stream" : type);
+            o.put("size", dest.length());
+            return o;
+        } catch (Exception e) {
+            Log.w(TAG, "a shared file could not be copied: " + e.getClass().getSimpleName());
+            return null;
+        } finally {
+            close(in);
+            close(out);
+        }
+    }
+
     /**
      * Prints a staged HTML document through Android's own print stack, where
      * "Save as PDF" is one of the printers.
@@ -1028,6 +1153,12 @@ public class MainActivity extends BridgeActivity {
                                 // WebView cannot download anything by itself; see
                                 // saveFile() on the page's side.
                                 saveToDownloads(view, data.substring("save:".length()), reply);
+                            } else if ("share:pending".equals(data)) {
+                                // The page asks on load (and after a share
+                                // arrives while it is running). Consumed once,
+                                // so a reload cannot resurrect a stale share.
+                                String payload = consumePendingShare();
+                                reply.postMessage("share:" + (payload == null ? "" : payload));
                             } else if (data != null && data.startsWith("print:")) {
                                 // "Save as PDF" — the page staged the finished
                                 // document and Android does the printing, which

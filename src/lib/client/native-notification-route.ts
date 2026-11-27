@@ -158,6 +158,13 @@ export async function destinationFromShell(route: string): Promise<MailDestinati
   if (!route.startsWith("/") || route.startsWith("//") || route.startsWith("/\\")) {
     return { route: CHATS, reload: false };
   }
+  // A share is a ONE-SHOT payload that its screen consumes when it mounts. If
+  // the app was already sitting on /share — the second thing shared in a row —
+  // a router push to the same path changes nothing on screen and the new files
+  // are never collected. So this one navigates for real.
+  if (route === "/share" || route.startsWith("/share?")) {
+    return { route, reload: true };
+  }
   const q = route.indexOf("?");
   const loc = q === -1 ? null : parseLocator(route.slice(q));
   if (!loc) return { route, reload: false };

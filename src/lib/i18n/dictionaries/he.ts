@@ -1114,6 +1114,7 @@ export const he: Messages = {
   // שיתוף מבחוץ — מסך הנחיתה כששיתפו קבצים אל DumbEmail מהמכשיר
   "share.pickRecipient": "שיתוף עם…",
   "share.fileCount": "{count} קבצים",
+  "share.oneFile": "קובץ אחד",
   "share.searchPlaceholder": "חיפוש איש קשר או הקלדת כתובת",
   "share.clearSearch": "ניקוי חיפוש",
   "share.sendToAddress": "שליחה לכתובת הזו",

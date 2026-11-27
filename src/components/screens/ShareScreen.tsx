@@ -144,7 +144,9 @@ export function ShareScreen({ accountEmail }: { accountEmail: string }) {
             {picked ? displayNameOf(picked) : t("share.pickRecipient")}
           </div>
           <div className="truncate text-[0.75rem]" style={{ color: "var(--muted)" }}>
-            {t("share.fileCount", { count: String(files.length) })}
+            {files.length === 1
+              ? t("share.oneFile")
+              : t("share.fileCount", { count: String(files.length) })}
           </div>
         </div>
       </div>

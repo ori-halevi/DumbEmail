@@ -1131,6 +1131,7 @@ export const en = {
   // share target — landing screen when files are shared into DumbEmail from the OS
   "share.pickRecipient": "Share with…",
   "share.fileCount": "{count} files",
+  "share.oneFile": "One file",
   "share.searchPlaceholder": "Search a contact or type an address",
   "share.clearSearch": "Clear search",
   "share.sendToAddress": "Send to this address",
