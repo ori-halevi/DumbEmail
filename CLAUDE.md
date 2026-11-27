@@ -45,7 +45,20 @@ freshly-synced messages vanish from lists while search still finds them.
 break tears it into something unreadable. Two languages means two lines, each
 with its own `dir`.
 
-**6. Never `git checkout --` a file to undo your own edits.** It destroys
+**6. Nothing real goes into git — not mail, not addresses, not a server's
+name.** This repository is PUBLIC. Every commit is permanent and world-readable
+the moment it is pushed, and removing a file later does not remove it from
+history. A sample of a real message is the most natural thing to drop in while
+debugging a parser and the least safe thing to commit: three `.eml` files once
+lived in `docs/` and `TEMP/`, one of them a genuine invitation carrying **194
+strangers' email addresses**. Purging them meant rewriting all 88 commits and
+deleting the remote, because a force-push alone leaves the blobs fetchable by
+SHA. `.gitignore` now blocks `*.eml`, `*.msg`, `/TEMP/` and `/scratch/` — do not
+override it. Before any commit, look at what is actually staged: real addresses,
+real message bodies, hostnames, internal IPs, usernames, tokens. If you need a
+fixture, invent one (`bob@x.com`).
+
+**7. Never `git checkout --` a file to undo your own edits.** It destroys
 whatever the author had in flight. Reverse your change with an edit, or restore
 from a copy you read earlier.
 

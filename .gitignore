@@ -29,3 +29,18 @@ npm-debug.log*
 
 # local secrets / emergency recovery notes — NEVER commit
 /.secrets/
+
+# Real mail, and anywhere real mail lands.
+#
+# Three .eml files were once committed here. One of them was a genuine
+# invitation carrying 194 strangers' addresses — people who never agreed to
+# appear in a repository. They were purged from the whole history on
+# 2026-11-27 before this repo was made public; see docs/PUBLISHING-PRIVACY.md.
+#
+# A sample of a real message is the most natural thing in the world to drop in
+# while debugging a parser, and the least safe thing to commit. Keep them out
+# of git by default — on disk is fine, tracked is not.
+*.eml
+*.msg
+/TEMP/
+/scratch/
