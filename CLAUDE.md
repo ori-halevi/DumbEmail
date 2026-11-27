@@ -165,6 +165,15 @@ be updated again.
   But motion is not owed to everything: on something the user does constantly,
   or something that should feel instant, the right animation is a short one or
   none at all. Delay the person and the animation is the annoyance.
+- **A bar has a start and an end, never a left and a right.** The way out
+  (back, ✕) goes at the START of a top bar; the overflow menu (⋮) and the
+  actions go at the END; the title takes what is between. That is what the
+  app's own `Header` does, and what every platform does, so a person already
+  knows where to reach before they look. Express it as DOM order inside a
+  `dir`-aware row — never as `left`/`right`, never as a hardcoded side — and
+  Hebrew and English mirror it for free. The same goes for spacing and
+  rounding: logical properties (`ms-`, `me-`, `ps-`, `pe-`, `start`, `end`),
+  not physical ones.
 - **Theme and presentation belong to the device, not the account.** One person
   with five mailboxes is still one person with one screen. (Not implemented yet —
   everything still lives in `accounts.prefs_json`.)

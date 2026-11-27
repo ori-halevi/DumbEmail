@@ -94,6 +94,13 @@ export function EmailSourceView({
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const fitRef = useRef(1); // last computed fit-to-width scale (base for zoom buttons)
+  // The LIVE zoom, for the pinch listeners. They are bound once, when the frame
+  // loads, so anything they read from the render closure is frozen at that
+  // moment — which made every pinch after the first start again from fit.
+  const scaleRef = useRef<number | null>(initialScale ?? null);
+  useEffect(() => {
+    scaleRef.current = scale;
+  }, [scale]);
   // Opening a mail is not a navigation, so it grows out of the point it was
   // tapped and shrinks back into it; every exit — Esc, Back, ✕, the backdrop —
   // goes through requestClose so none of them can skip the way out.
@@ -154,14 +161,34 @@ export function EmailSourceView({
       Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
     const onStart = (e: TouchEvent) => {
       if (e.touches.length !== 2) return;
-      start = { distance: spread(e.touches), scale: scale ?? fitRef.current };
+      start = { distance: spread(e.touches), scale: scaleRef.current ?? fitRef.current };
     };
     const onMove = (e: TouchEvent) => {
       if (!start || e.touches.length !== 2 || start.distance <= 0) return;
       // Otherwise the mail pans under the fingers while it scales.
       e.preventDefault();
-      const next = (start.scale * spread(e.touches)) / start.distance;
-      setScale(Math.min(MAX_SCALE, Math.max(MIN_SCALE, next)));
+      const next = Math.min(
+        MAX_SCALE,
+        Math.max(MIN_SCALE, (start.scale * spread(e.touches)) / start.distance),
+      );
+      const win = frameDoc.defaultView;
+      const body = frameDoc.body;
+      const current = scaleRef.current ?? fitRef.current;
+      if (win && body && current > 0) {
+        // Keep what is between the fingers where it is. `zoom` scales the
+        // document from its top-left corner, so without this the mail runs
+        // away toward the top of the page whatever you were looking at.
+        const mx = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+        const my = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+        const ratio = next / current;
+        // Applied here, not left to the effect: the scroll correction below is
+        // computed against this exact scale, and a frame of lag between them
+        // is a visible jump.
+        body.style.setProperty("zoom", String(next));
+        win.scrollTo((win.scrollX + mx) * ratio - mx, (win.scrollY + my) * ratio - my);
+      }
+      scaleRef.current = next;
+      setScale(next);
     };
     const onEnd = (e: TouchEvent) => {
       if (e.touches.length < 2) start = null;
@@ -346,10 +373,17 @@ export function EmailSourceView({
             and on a phone that line was the widest thing in a bar that needed
             the room for its controls. */}
         <div
-          className="flex items-center justify-end gap-1 px-2 py-1.5"
+          className="flex items-center gap-1 px-2 py-1.5"
           style={{ background: "var(--chat-header)", borderBottom: "1px solid var(--border)" }}
         >
-          <div className="flex items-center gap-1" style={{ color: "var(--muted)" }}>
+          {/* The way out sits at the START of the bar and the overflow menu at
+              the END — the same arrangement as the app's own Header, and the
+              one every platform uses. Both mirror with the language on their
+              own: this is DOM order in a dir-aware row, not a hardcoded side. */}
+          <button onClick={requestClose} aria-label={t("common.close")} className={iconBtn}>
+            <X className="h-5 w-5" />
+          </button>
+          <div className="flex flex-1 items-center justify-end gap-1" style={{ color: "var(--muted)" }}>
             <button
               onClick={() => zoomBy(1 / ZOOM_STEP)}
               aria-label={t("source.zoomOut")}
@@ -452,9 +486,6 @@ export function EmailSourceView({
                 </>
               )}
             </div>
-            <button onClick={requestClose} aria-label={t("common.close")} className={iconBtn}>
-              <X className="h-5 w-5" />
-            </button>
           </div>
         </div>
 
