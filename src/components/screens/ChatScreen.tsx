@@ -83,6 +83,11 @@ import {
   clearDraftNote,
   type PendingForward,
 } from "@/lib/client/pending-forward";
+import {
+  takePendingShareFor,
+  peekPendingShareFor,
+  clearPendingShare,
+} from "@/lib/client/pending-share";
 import type {
   AddressDTO,
   AttachmentDTO,
@@ -245,6 +250,17 @@ export function ChatScreen({
   // already consumed it) and clears the chip the first run just set. Holds the
   // last threadId we ran the pickup for.
   const consumedForwardRef = useRef<string | null>(null);
+  // The same guard for a share handed to this chat: its consume is destructive,
+  // and in dev Strict Mode runs the effect twice.
+  const consumedShareRef = useRef<string | null>(null);
+  // Set by the pickup so the send that follows knows it is a share (and which
+  // subject to create a new conversation under).
+  const sharedSubjectRef = useRef<string | null>(null);
+  // Who a brand-new conversation is being written to. The thread cannot say — it
+  // does not exist until this send creates it.
+  const sharedToRef = useRef<{ address: string; name: string | null } | null>(null);
+  const armedShareRef = useRef<{ body: string } | null>(null);
+  const [shareArmed, setShareArmed] = useState(0);
   // A forward is slow (IMAP fetch of the source + attachments), and unlike a normal
   // send it shows no optimistic bubble — so without a guard a second tap during the
   // wait fires a duplicate send. `sendingForwardRef` blocks re-entry synchronously
@@ -752,9 +768,13 @@ export function ChatScreen({
     // consumed — the chip-pickup effect consumes it) and stop. send() creates the
     // real conversation and replaces the route.
     if (isDraft) {
+      // Two things open a draft chat: a forward's "create & enter", and a share
+      // aimed at a new conversation. Either way the header is built from whoever
+      // the payload says it is going to — there is no thread to ask yet.
       const p = peekPendingForwardFor(threadId);
-      const to = p?.draftTo?.[0];
-      const label = p?.draftTitle || to?.name || to?.address || "";
+      const sh = peekPendingShareFor(threadId);
+      const to = p?.draftTo?.[0] ?? sh?.to;
+      const label = p?.draftTitle || sh?.subject || to?.name || to?.address || "";
       setContact({
         id: contactId,
         email: to?.address ?? "",
@@ -1265,6 +1285,38 @@ export function ChatScreen({
     setFwd(p);
   }, [threadId]);
 
+  // Pick up a share handed to this chat and SEND it.
+  //
+  // The share screen no longer waits on SMTP; it parks the payload and routes
+  // here, so the message appears in the timeline straight away with the same
+  // optimistic bubble, undo window and retry as anything typed here. One-shot and
+  // guarded the same way the forward pickup is, so a remount cannot send twice.
+  useEffect(() => {
+    if (consumedShareRef.current === threadId) return;
+    consumedShareRef.current = threadId;
+    const sh = takePendingShareFor(threadId);
+    if (!sh) return;
+    sharedSubjectRef.current = sh.subject;
+    sharedToRef.current = sh.to;
+    armedShareRef.current = { body: sh.body };
+    setFiles(sh.files);
+    setShareArmed((n) => n + 1);
+  }, [threadId]);
+
+  // Fired once the files are in state and the composer exists — send() reads both.
+  // Re-runs when the chat finishes loading, which is when a cold open mounts the
+  // composer; until then there is nothing to write into.
+  useEffect(() => {
+    const armed = armedShareRef.current;
+    if (!shareArmed || !armed) return;
+    const el = editorRef.current;
+    if (!el) return;
+    armedShareRef.current = null;
+    el.innerText = armed.body;
+    setComposerEmpty(!armed.body.trim());
+    void send();
+  }, [shareArmed, loading]);
+
   // In-chat search: ids of messages matching the query (in order).
   const matches = useMemo(() => {
     const q = chatQuery.trim().toLowerCase();
@@ -1767,6 +1819,43 @@ export function ChatScreen({
     sendStagingRef.current = true;
 
     setError(null);
+    // A conversation that does not exist yet (a share aimed at a new topic): this
+    // send creates it, then steps into the real thread it returns. No optimistic
+    // bubble here — there is no timeline to put one in until the thread exists —
+    // but the person is already looking at the chat rather than at the screen they
+    // pressed send on, which was the whole complaint.
+    if (isDraft) {
+      const to = sharedToRef.current;
+      if (!to) {
+        setError(t("chat.pickRecipient"));
+        sendStagingRef.current = false;
+        return;
+      }
+      try {
+        const dsig = signatureToAppend(prefs, false);
+        const dtext = dsig ? (text ? `${text}\n\n${dsig}` : dsig) : text;
+        const res = await api.compose({
+          to: [to],
+          subject: sharedSubjectRef.current ?? "",
+          // The text part must be non-empty; fall back to the filenames, exactly
+          // as the normal send below does.
+          body: dtext || files.map((f) => f.name).join(", "),
+          bodyHtml: text || dsig ? buildSendHtml(text ? html : "", dsig) : null,
+          files: files.length ? files : undefined,
+        });
+        if (el) el.innerHTML = "";
+        setComposerEmpty(true);
+        setFiles([]);
+        clearPendingShare();
+        router.replace(`/chats/${res.contactId}/${res.threadId}`);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : t("chat.sendFailedRetry"));
+      } finally {
+        sendStagingRef.current = false;
+      }
+      return;
+    }
+
     // Hold the send briefly so it can be undone (Gmail-style). If a previous
     // send is still in its undo window, flush it first so nothing is lost.
     flushPendingNow();

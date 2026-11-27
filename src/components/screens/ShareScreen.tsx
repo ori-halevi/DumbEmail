@@ -2,23 +2,41 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowRight, File as FileIcon, Loader2, Search, Send, X } from "lucide-react";
+import {
+  ArrowRight,
+  File as FileIcon,
+  Loader2,
+  MessageSquare,
+  Plus,
+  Search,
+  Send,
+  X,
+} from "lucide-react";
 import { api } from "@/lib/client/api";
-import type { ContactDTO } from "@/lib/api/dto";
+import type { ContactDTO, ThreadDTO } from "@/lib/api/dto";
 import { takePendingShare } from "@/lib/client/share-inbox";
+import { DRAFT_SHARE_THREAD, setPendingShare } from "@/lib/client/pending-share";
 import { Avatar } from "@/components/Avatar";
 import { usePrefs, useT } from "@/components/prefs/PrefsProvider";
 import { useHasFinePointer } from "@/components/util/useIsDesktop";
 import { handleComposerSendKey } from "@/components/util/composerSendKeys";
 import { contactMatchesQuery, displayNameFor, formatBytes } from "@/lib/utils";
-import { signatureToAppend, styledBodyHtml } from "@/lib/prefs/prefs";
 
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 // ~18MB raw, not 20MB: base64 inflates ~33% on the wire and providers reject a
 // whole message over ~25MB. Mirrors the send cap in ChatScreen (see the note there).
 const MAX_ATTACH_BYTES = 18 * 1024 * 1024;
 
-type Recipient = { address: string; name: string | null };
+type Recipient = {
+  address: string;
+  name: string | null;
+  // The contact we already know, when the person picked one from the list. Null
+  // for an address typed by hand — there are no existing topics to offer.
+  contactId: string | null;
+};
+
+/** Where the share is going: an existing topic, or a conversation to be created. */
+type Target = { threadId: string; subject: string };
 
 // Landing screen for OS-level "Share → DumbEmail". The service worker stashed the
 // shared files/text; here the user picks who to send them to (just like WhatsApp's
@@ -34,6 +52,9 @@ export function ShareScreen({ accountEmail }: { accountEmail: string }) {
   const [contacts, setContacts] = useState<ContactDTO[]>([]);
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState<Recipient | null>(null);
+  // The chosen topic. Null while the topic list is on screen.
+  const [target, setTarget] = useState<Target | null>(null);
+  const [topics, setTopics] = useState<ThreadDTO[] | null>(null);
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
   const [sending, setSending] = useState(false);
@@ -77,6 +98,32 @@ export function ShareScreen({ accountEmail }: { accountEmail: string }) {
     };
   }, [router]);
 
+  // The topics this person already has. Shared into an existing one, the mail is
+  // a real reply in a real conversation — which is what a chat app does, and what
+  // sharing quietly failed to offer: every share opened yet another topic with
+  // the same person.
+  useEffect(() => {
+    const cid = picked?.contactId;
+    if (!cid) {
+      setTopics(null);
+      return;
+    }
+    let alive = true;
+    setTopics(null);
+    api
+      .threads(cid)
+      .then((r) => {
+        if (alive) setTopics(r.threads ?? []);
+      })
+      .catch(() => {
+        // No list is not a dead end: the new-topic row is always there.
+        if (alive) setTopics([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [picked?.contactId]);
+
   const trimmed = query.trim();
   const filtered = useMemo(() => {
     if (!trimmed) return contacts;
@@ -91,8 +138,15 @@ export function ShareScreen({ accountEmail }: { accountEmail: string }) {
       ? trimmed
       : null;
 
-  async function doSend() {
-    if (!picked || sendingRef.current) return;
+  // Hand the share to the conversation instead of sending it here.
+  //
+  // This screen has no timeline to show a message in, so sending from it meant
+  // standing on a spinner until SMTP answered — on the one action where every
+  // chat app shows the message at once. The chat already sends optimistically,
+  // with an undo window and a retry on the bubble, so the payload goes there and
+  // the person goes with it.
+  function doSend() {
+    if (!picked || !target || sendingRef.current) return;
     if (!files.length && !body.trim()) {
       setError(t("share.nothingToSend"));
       return;
@@ -100,23 +154,31 @@ export function ShareScreen({ accountEmail }: { accountEmail: string }) {
     sendingRef.current = true;
     setSending(true);
     setError(null);
-    const sig = signatureToAppend(prefs, true);
-    const base = body.trim();
-    const finalBody = sig ? `${base}\n\n${sig}`.trim() : base || t("share.defaultBody");
-    try {
-      const res = await api.compose({
-        to: [picked],
-        subject: subject.trim(),
-        body: finalBody,
-        bodyHtml: styledBodyHtml(prefs, finalBody),
-        files,
-      });
-      router.replace(`/chats/${res.contactId}/${res.threadId}`);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : t("common.loadFailed"));
-      setSending(false);
-      sendingRef.current = false;
-    }
+    setPendingShare({
+      threadId: target.threadId,
+      // A conversation that does not exist yet has no contact id either; the chat
+      // builds its header from `to` until the send creates the real one.
+      contactId: picked.contactId ?? DRAFT_SHARE_THREAD,
+      to: { address: picked.address, name: picked.name },
+      subject: target.subject,
+      body: body.trim(),
+      files,
+    });
+    router.replace(`/chats/${picked.contactId ?? DRAFT_SHARE_THREAD}/${target.threadId}`);
+  }
+
+  /** Back steps through this screen's own stages before leaving it. */
+  function stepBack() {
+    if (target) setTarget(null);
+    else if (picked) setPicked(null);
+    else router.replace("/chats");
+  }
+
+  // A hand-typed address has no topics to choose between, so that step is skipped
+  // rather than shown empty.
+  function pick(r: Recipient) {
+    setPicked(r);
+    if (!r.contactId) setTarget({ threadId: DRAFT_SHARE_THREAD, subject });
   }
 
   if (loading) {
@@ -138,7 +200,7 @@ export function ShareScreen({ accountEmail }: { accountEmail: string }) {
         style={{ background: "var(--chat-header)", borderBottom: "1px solid var(--border)" }}
       >
         <button
-          onClick={() => (picked ? setPicked(null) : router.replace("/chats"))}
+          onClick={stepBack}
           aria-label={t("common.back")}
           className="shrink-0"
         >
@@ -146,7 +208,11 @@ export function ShareScreen({ accountEmail }: { accountEmail: string }) {
         </button>
         <div className="min-w-0 flex-1">
           <div className="truncate font-semibold">
-            {picked ? displayNameOf(picked) : t("share.pickRecipient")}
+            {!picked
+              ? t("share.pickRecipient")
+              : !target
+                ? t("share.pickTopic")
+                : displayNameOf(picked)}
           </div>
           <div className="truncate text-[0.75rem]" style={{ color: "var(--muted)" }}>
             {files.length === 0
@@ -210,7 +276,7 @@ export function ShareScreen({ accountEmail }: { accountEmail: string }) {
                 email={adHocEmail}
                 color="var(--accent)"
                 sub={t("share.sendToAddress")}
-                onClick={() => setPicked({ address: adHocEmail, name: null })}
+                onClick={() => pick({ address: adHocEmail, name: null, contactId: null })}
               />
             )}
             {filtered
@@ -222,7 +288,7 @@ export function ShareScreen({ accountEmail }: { accountEmail: string }) {
                   email={c.email}
                   color={c.avatarColor}
                   sub={c.email}
-                  onClick={() => setPicked({ address: c.email, name: c.name })}
+                  onClick={() => pick({ address: c.email, name: c.name, contactId: c.id })}
                 />
               ))}
             {!filtered.length && !adHocEmail && (
@@ -232,18 +298,95 @@ export function ShareScreen({ accountEmail }: { accountEmail: string }) {
             )}
           </div>
         </>
+      ) : !target ? (
+        /* Which conversation — an existing topic, or a new one */
+        <div className="mt-2 flex-1 overflow-y-auto">
+          <button
+            onClick={() => setTarget({ threadId: DRAFT_SHARE_THREAD, subject })}
+            className="flex w-full items-center gap-3 px-4 py-3 text-start active:bg-black/5"
+          >
+            <span
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full"
+              style={{ background: "var(--accent)", color: "#fff" }}
+            >
+              <Plus className="h-5 w-5" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate font-medium">{t("share.newTopic")}</span>
+              <span className="block truncate text-[0.75rem]" style={{ color: "var(--muted)" }}>
+                {t("share.newTopicSub")}
+              </span>
+            </span>
+          </button>
+
+          {topics === null ? (
+            <div className="flex justify-center py-6">
+              <Loader2 className="h-5 w-5 animate-spin" style={{ color: "var(--muted)" }} />
+            </div>
+          ) : topics.length === 0 ? (
+            <p className="px-4 py-6 text-center text-sm" style={{ color: "var(--muted)" }}>
+              {t("share.noTopics")}
+            </p>
+          ) : (
+            topics.map((th) => (
+              <button
+                key={th.id}
+                onClick={() =>
+                  setTarget({ threadId: th.id, subject: th.subject ?? "" })
+                }
+                className="flex w-full items-center gap-3 px-4 py-2.5 text-start active:bg-black/5"
+              >
+                <span
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full"
+                  style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
+                >
+                  <MessageSquare className="h-4 w-4" style={{ color: "var(--muted)" }} />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-medium" dir="auto">
+                    {th.customName?.trim() || th.subject || t("common.noSubject")}
+                  </span>
+                  {th.snippet && (
+                    <span
+                      className="block truncate text-[0.75rem]"
+                      style={{ color: "var(--muted)" }}
+                      dir="auto"
+                    >
+                      {th.snippet}
+                    </span>
+                  )}
+                </span>
+              </button>
+            ))
+          )}
+        </div>
       ) : (
         <>
           {/* Compose to the chosen recipient */}
           <div className="flex flex-1 flex-col gap-2 px-3 pt-3">
-            <input
-              value={subject}
-              onChange={(e) => setSubject(e.target.value)}
-              placeholder={t("threads.subject")}
-              dir="auto"
-              className="w-full rounded-lg px-3 py-2 text-sm outline-none"
-              style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
-            />
+            {target.threadId === DRAFT_SHARE_THREAD ? (
+              <input
+                value={subject}
+                onChange={(e) => {
+                  setSubject(e.target.value);
+                  setTarget({ ...target, subject: e.target.value });
+                }}
+                placeholder={t("threads.subject")}
+                dir="auto"
+                className="w-full rounded-lg px-3 py-2 text-sm outline-none"
+                style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
+              />
+            ) : (
+              /* An existing conversation already has a subject, and changing it
+                 would fork the thread — so it is shown, not offered. */
+              <div
+                className="truncate rounded-lg px-3 py-2 text-sm"
+                style={{ background: "var(--chat-panel)", border: "1px solid var(--border)", color: "var(--muted)" }}
+                dir="auto"
+              >
+                {target.subject || t("common.noSubject")}
+              </div>
+            )}
             <textarea
               value={body}
               onChange={(e) => setBody(e.target.value)}

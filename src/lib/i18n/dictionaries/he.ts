@@ -1124,4 +1124,8 @@ export const he: Messages = {
   "share.send": "שליחה",
   "share.nothingToSend": "אין מה לשלוח",
   "share.defaultBody": "שיתפתי קובץ.",
+  "share.pickTopic": "לאיזה נושא?",
+  "share.newTopic": "נושא חדש",
+  "share.newTopicSub": "פתיחת שיחה חדשה",
+  "share.noTopics": "אין עדיין נושאים עם האדם הזה",
 };
