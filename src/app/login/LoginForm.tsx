@@ -20,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { api, ApiError } from "@/lib/client/api";
+import { suppressErrorToasts } from "@/lib/client/toast";
 import { clearSnapshots } from "@/lib/client/snapshot";
 import { shouldOfferInstall, dismissInstallOffer } from "@/lib/client/pwa";
 import { AccountRow } from "@/components/AccountRow";
@@ -96,16 +97,32 @@ export function LoginForm() {
 
   useEffect(() => {
     let alive = true;
-    api
-      .me()
-      .then((r) => {
-        if (!alive) return;
-        if (r.accounts?.length) setAccounts(r.accounts);
-        if (r.activeId) setActiveId(r.activeId);
-      })
-      .catch(() => {
-        /* not signed in — the plain login form is all that's needed */
-      });
+    // SILENCED, because on a FIRST RUN this call is supposed to fail: there is
+    // no session, /api/me answers 401, and the catch below is the whole
+    // handling — the plain login form is the right screen either way.
+    //
+    // The request layer toasts every non-2xx app-wide, and /api/me's 401 body
+    // is `{account:null}` with no `error`, so it surfaced as the bare "שגיאה
+    // (401)". Signing in is a CLIENT navigation, so that banner then rode into
+    // the chat list and sat there — a brand-new user's first sight of the app,
+    // seconds after handing over their mail password.
+    //
+    // Second instance of one pattern: a call that is EXPECTED to 401 before
+    // sign-in, whose caller handles it by ignoring it, while the request layer
+    // shouts. The other was the preferences pull in PrefsProvider. If you add a
+    // third pre-auth call, wrap it the same way.
+    suppressErrorToasts(() =>
+      api
+        .me()
+        .then((r) => {
+          if (!alive) return;
+          if (r.accounts?.length) setAccounts(r.accounts);
+          if (r.activeId) setActiveId(r.activeId);
+        })
+        .catch(() => {
+          /* not signed in — the plain login form is all that's needed */
+        }),
+    );
     return () => {
       alive = false;
     };

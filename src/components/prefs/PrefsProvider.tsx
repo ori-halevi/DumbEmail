@@ -13,6 +13,7 @@ import { THEMES, isThemeKey, type ThemeKey } from "@/lib/themes";
 import { nativeSend } from "@/lib/client/native-channel";
 import { syncSystemBars } from "@/lib/client/native-system-bars";
 import { installDebugApi } from "@/lib/client/debug-api";
+import { suppressErrorToasts } from "@/lib/client/toast";
 import {
   DEFAULT_PREFS,
   DEVICE_PREFS_KEY,
@@ -179,7 +180,23 @@ export function PrefsProvider({
    * sitting unreachable in the database.
    */
   const pullAccountPrefs = useCallback((hasLocalDevicePrefs: boolean) => {
-    api
+    // SILENCED, because this call is EXPECTED to fail before sign-in and the
+    // failure is already handled below by falling back to the cookie.
+    //
+    // This provider mounts on the login screen, where there is no session yet,
+    // so /api/settings answers 401 {error:"לא מחובר"} — and the request layer
+    // toasts every non-2xx app-wide. Signing in is a CLIENT navigation
+    // (LoginForm's router.replace), so the toast layer is never remounted and
+    // those two red banners — "לא מחובר" and "שגיאה (401)" — rode straight into
+    // the chat list. Seconds after a brand-new user handed us their mail
+    // password, the first thing the app showed them was two errors about
+    // something it had already recovered from.
+    //
+    // Invisible on any existing install, because there is always a session.
+    // Found 2026-11-26 by installing the signed release on a real phone, which
+    // forces the one path nothing else takes: a first run.
+    suppressErrorToasts(() =>
+      api
       .getSettings()
       .then((r) => {
         // ACCOUNT half only. The server already filters, but doing it here too
@@ -194,7 +211,8 @@ export function PrefsProvider({
       })
       .catch(() => {
         /* not logged in / offline — cookie + defaults are fine */
-      });
+      }),
+    );
   }, []);
 
   // The settings pull above runs once, on mount. Signing in is a CLIENT
