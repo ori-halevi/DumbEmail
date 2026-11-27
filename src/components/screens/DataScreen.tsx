@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ShieldCheck, Download, Loader2, Smartphone, Lock } from "lucide-react";
 import { Header } from "@/components/Header";
 import { useScreenBack } from "@/components/util/useBackClose";
+import { isNativeShell } from "@/lib/client/shell";
 import { usePrefs } from "@/components/prefs/PrefsProvider";
 import { api } from "@/lib/client/api";
 import type { MyDataDTO } from "@/lib/api/dto";
@@ -16,6 +17,10 @@ import { STATUS_KEY } from "@/lib/client/account-status";
 export function DataScreen() {
   const { t } = usePrefs();
   useScreenBack();
+  // In the app there is no server of ours: everything this screen lists lives on
+  // the phone. The web build is served from a real machine and keeps the "we"
+  // wording, which is true there.
+  const native = isNativeShell();
 
   const [payload, setPayload] = useState<MyDataDTO | null>(null);
   const [loading, setLoading] = useState(true);
@@ -54,7 +59,7 @@ export function DataScreen() {
         backHref="/settings"
         start={<ShieldCheck className="ms-1 h-6 w-6" style={{ color: "var(--accent)" }} />}
         title={t("mydata.title")}
-        subtitle={t("mydata.subtitle")}
+        subtitle={t(native ? "mydata.subtitleNative" : "mydata.subtitle")}
         actions={
           payload && (
             <button
@@ -88,7 +93,7 @@ export function DataScreen() {
               style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
             >
               <Lock className="mt-0.5 h-5 w-5 shrink-0" style={{ color: "var(--accent)" }} />
-              <p className="text-[0.8125rem] leading-relaxed">{t("mydata.intro")}</p>
+              <p className="text-[0.8125rem] leading-relaxed">{t(native ? "mydata.introNative" : "mydata.intro")}</p>
             </div>
 
             <AccountDataView data={payload.data} simple />

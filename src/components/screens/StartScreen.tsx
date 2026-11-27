@@ -3,14 +3,13 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { Sparkles, MessageSquarePlus, Smartphone, Server, ShieldCheck, ChevronLeft, Loader2, Check, Globe } from "lucide-react";
+import { Sparkles, MessageSquarePlus, ShieldCheck, ChevronLeft, ChevronRight, Loader2, Check, Globe } from "lucide-react";
 import { api } from "@/lib/client/api";
 import { usePrefs } from "@/components/prefs/PrefsProvider";
 import { Flag } from "@/components/ui/Flag";
 import { BottomSheet, SheetRow } from "@/components/ui/BottomSheet";
-import { formatBytes } from "@/components/AccountDataView";
 import { initClientDb, clientAll } from "@/lib/client/db/client-db";
-import { displayNameFor } from "@/lib/utils";
+import { isNativeShell } from "@/lib/client/shell";
 import { THEMES, type ThemeKey, type ThemeMeta } from "@/lib/themes";
 import type { LangPref } from "@/lib/prefs/prefs";
 
@@ -37,24 +36,6 @@ export function StartScreen({
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState(false);
   const [langOpen, setLangOpen] = useState(false);
-  // The two reassurance numbers: what lives on THIS device (our OPFS store) and the
-  // little the server keeps. null while loading.
-  const [localBytes, setLocalBytes] = useState<number | null>(null);
-  const [serverBytes, setServerBytes] = useState<number | null>(null);
-
-  useEffect(() => {
-    let alive = true;
-    void (async () => {
-      const [local, server] = await Promise.all([measureLocalBytes(), fetchServerBytes()]);
-      if (!alive) return;
-      setLocalBytes(local);
-      setServerBytes(server);
-    })();
-    return () => {
-      alive = false;
-    };
-  }, []);
-
   async function start() {
     if (starting) return;
     setStarting(true);
@@ -70,7 +51,17 @@ export function StartScreen({
     }
   }
 
-  const name = displayNameFor(displayName, accountEmail).split(" ")[0];
+  // A REAL display name only. displayNameFor falls back to the address's local
+  // part, which is right for a contact row — but here it greets the MAILBOX:
+  // dumb3mail.qzz@gmail.com came out as "Welcome, Dumb3mail", and a real user's
+  // john.smith1987@ would come out as "John.smith1987". That is the first word
+  // the app ever says, and a greeting with no name beats one with the wrong name.
+  const given = (displayName ?? "").trim();
+  const name =
+    given && given.toLowerCase() !== accountEmail.toLowerCase()
+      ? given.split(" ")[0]
+      : null;
+  const native = isNativeShell();
 
   return (
     // Column shell: a scrollable content area + a pinned action footer, so the
@@ -107,21 +98,46 @@ export function StartScreen({
           lives on the inner content instead. The big bottom padding lets the last
           theme card scroll clear of the floating button below. */}
       <div className="flex-1 overflow-y-auto">
-        <div className="mx-auto flex min-h-full w-full max-w-md flex-col items-center justify-center px-6 pb-32 pt-14 text-center">
-          {/* Hero mark */}
+        <div className="mx-auto flex min-h-full w-full max-w-md flex-col items-center px-6 pb-32 pt-8 text-center">
+          {/* Hero mark. Deliberately smaller than it wants to be: everything
+              above the theme row is a tax on the thing the user came to do. */}
           <div
-            className="mb-5 flex h-20 w-20 items-center justify-center rounded-3xl"
+            className="mb-4 flex h-16 w-16 items-center justify-center rounded-3xl"
             style={{ background: "var(--accent)", color: "#fff", boxShadow: "0 8px 24px color-mix(in srgb, var(--accent) 35%, transparent)" }}
           >
-            <Sparkles className="h-9 w-9" />
+            <Sparkles className="h-8 w-8" />
           </div>
 
           <h1 className="text-[1.5rem] font-bold leading-tight">
-            {t("start.title", { name })}
+            {name ? t("start.title", { name }) : t("start.titleNoName")}
           </h1>
           <p className="mt-2 text-[0.9375rem] leading-relaxed" style={{ color: "var(--muted)" }}>
             {t("start.subtitle")}
           </p>
+
+          {/* A LINK, not a readout. The byte counts that used to sit here
+              ("376 KB / 368 B") are engineering telemetry: a new user has loaded
+              nothing yet, so the numbers measure nothing they can recognise —
+              and they took the best space on the screen, pushing the theme row
+              and the one button this screen exists for down out of sight.
+
+              The claim behind them is worth keeping, so it stays as a sentence.
+              The numbers live in Settings -> My data, where someone who went
+              looking for them will find them in context. */}
+          <Link
+            href="/settings/data"
+            className="mt-5 flex items-center justify-center gap-1 text-[0.8125rem] font-medium active:opacity-80"
+            style={{ color: "var(--accent)" }}
+          >
+            <ShieldCheck className="h-4 w-4" />
+            {t(native ? "start.weight.linkNative" : "start.weight.link")}
+            {/* The chevron points the way the text runs. */}
+            {locale === "he" ? (
+              <ChevronLeft className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5" />
+            )}
+          </Link>
 
           {/* Theme gallery — pick the app's look right here, and watch the whole
               screen re-skin live. setTheme persists to the cookie + DB just like
@@ -136,27 +152,6 @@ export function StartScreen({
             label={(key) => t(`theme.${key}`)}
           />
 
-          {/* The "clean" indicator: how little is stored, with a link to the full
-              data-transparency view in settings. */}
-          <div
-            className="mt-7 w-full rounded-2xl p-1"
-            style={{ background: "var(--chat-bg)", border: "1px solid var(--border)" }}
-          >
-            <div className="flex">
-              <Weight icon={<Smartphone className="h-4 w-4" />} label={t("start.weight.local")} bytes={localBytes} />
-              <div className="my-2 w-px shrink-0" style={{ background: "var(--border)" }} />
-              <Weight icon={<Server className="h-4 w-4" />} label={t("start.weight.server")} bytes={serverBytes} />
-            </div>
-            <Link
-              href="/settings/data"
-              className="flex items-center justify-center gap-1 rounded-xl px-3 py-2 text-[0.75rem] font-medium active:opacity-80"
-              style={{ color: "var(--accent)" }}
-            >
-              <ShieldCheck className="h-3.5 w-3.5" />
-              {t("start.weight.link")}
-              <ChevronLeft className="h-3.5 w-3.5" />
-            </Link>
-          </div>
         </div>
       </div>
 
@@ -260,12 +255,19 @@ function ThemeGallery({
   label: (key: ThemeKey) => string;
 }) {
   return (
-    <section className="mt-8 w-full">
+    <section className="mt-6 w-full">
       <h2 className="text-[0.9375rem] font-semibold">{title}</h2>
       <p className="mt-1 text-[0.75rem]" style={{ color: "var(--muted)" }}>
         {hint}
       </p>
-      <div className="mt-3 grid grid-cols-2 gap-3">
+      {/* A SCROLLING ROW, not a grid. Eight themes two-abreast is four rows, and
+          on a phone that put the whole gallery — and the one button this screen
+          exists for — below the fold: a new user saw a greeting, a paragraph and
+          half of one card. A row shows that the choice exists, shows the live
+          re-skin on the first tap, and leaves the button on screen.
+          The negative margins let it bleed to the window edges so the last card
+          is visibly cut off — which is what tells a thumb there is more. */}
+      <div className="-mx-6 mt-3 flex snap-x snap-mandatory gap-3 overflow-x-auto px-6 pb-1">
         {THEMES.map((th) => (
           <ThemePreviewCard
             key={th.key}
@@ -304,7 +306,9 @@ function ThemePreviewCard({
       onClick={onPick}
       aria-pressed={selected}
       aria-label={label}
-      className="group flex flex-col gap-2 rounded-2xl p-1.5 text-start transition-transform active:scale-[0.98]"
+      // A fixed width and snap alignment: in a scrolling row the card can no
+      // longer take its width from a grid column.
+      className="group flex w-[9.5rem] shrink-0 snap-start flex-col gap-2 rounded-2xl p-1.5 text-start transition-transform active:scale-[0.98]"
       style={{
         background: "var(--chat-bg)",
         border: `2px solid ${selected ? "var(--accent)" : "var(--border)"}`,
@@ -363,54 +367,6 @@ function ThemePreviewCard({
   );
 }
 
-function Weight({
-  icon,
-  label,
-  bytes,
-}: {
-  icon: React.ReactNode;
-  label: string;
-  bytes: number | null;
-}) {
-  return (
-    <div className="flex flex-1 flex-col items-center gap-1 px-3 py-3">
-      <span className="flex items-center gap-1.5 text-[0.6875rem] font-medium" style={{ color: "var(--muted)" }}>
-        {icon}
-        {label}
-      </span>
-      <span className="text-[1.0625rem] font-bold tabular-nums" dir="ltr">
-        {bytes == null ? "…" : formatBytes(bytes)}
-      </span>
-    </div>
-  );
-}
-
 // Bytes our OPFS SQLite store physically occupies on this device — the honest
 // "what's kept here" figure (just the mail cache, not the PWA shell). Falls back to
 // the Storage-estimate API, then 0, if the pragma path isn't available.
-async function measureLocalBytes(): Promise<number> {
-  try {
-    await initClientDb();
-    const [pc] = await clientAll<{ page_count: number }>("PRAGMA page_count");
-    const [ps] = await clientAll<{ page_size: number }>("PRAGMA page_size");
-    const bytes = (pc?.page_count ?? 0) * (ps?.page_size ?? 0);
-    if (bytes > 0) return bytes;
-  } catch {
-    /* fall through to the estimate */
-  }
-  try {
-    const est = await navigator.storage?.estimate?.();
-    return est?.usage ?? 0;
-  } catch {
-    return 0;
-  }
-}
-
-async function fetchServerBytes(): Promise<number> {
-  try {
-    const { bytes } = await api.accountStorage();
-    return bytes;
-  } catch {
-    return 0;
-  }
-}

@@ -1,5 +1,6 @@
 "use client";
 
+import { isNativeShell } from "@/lib/client/shell";
 import { useState } from "react";
 import Link from "next/link";
 import {
@@ -664,7 +665,7 @@ export function SettingsScreen({
             <ShieldCheck className="h-4 w-4" style={{ color: "var(--accent)" }} />
             <div className="min-w-0 flex-1">
               <div className="text-[0.875rem] font-medium">{t("mydata.open")}</div>
-              <div className="mt-0.5 text-[0.6875rem]" style={{ color: "var(--muted)" }}>{t("mydata.openHint")}</div>
+              <div className="mt-0.5 text-[0.6875rem]" style={{ color: "var(--muted)" }}>{t(isNativeShell() ? "mydata.openHintNative" : "mydata.openHint")}</div>
             </div>
             <ChevronLeft className="h-4 w-4 shrink-0" style={{ color: "var(--muted)" }} />
           </Link>

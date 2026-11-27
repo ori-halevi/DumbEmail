@@ -115,17 +115,22 @@ export const he: Messages = {
   "guide.step3.done": "הבנתי, בוא/י נתחבר",
   "guide.copy": "העתק",
   "guide.copied": "הועתק!",
-  "guide.openHint": "נפתח בכרטיסייה חדשה",
+  // נכון בשתי המעטפות: כרטיסייה בדפדפן, ודפדפן מעל האפליקציה באנדרואיד.
+  "guide.openHint": "נפתח מחוץ לאפליקציה",
 
   // ── start screen (המסך הנקי והמזמין לפני הסנכרון הראשון) ──
   "start.title": "ברוך/ה הבא/ה, {name} 👋",
-  "start.subtitle":
-    "כאן הכל שקט וריק — עדיין לא נטען כלום. מתי שמתאים לך, נביא את הדואר שלך ונהפוך אותו לשיחות.",
+  "start.subtitle": "עדיין לא נטען כלום. בלחיצה אחת הדואר נכנס — כשיחות.",
+  "start.titleNoName": "שמחים שהגעת 👋",
   "start.cta": "להתחיל — להביא את הדואר שלי",
   "start.starting": "מכינים הכל…",
   "start.failed": "משהו השתבש. נסה/י שוב.",
   "start.weight.local": "אצלך במכשיר",
   "start.weight.server": "אצלנו בשרת",
+  // גרסאות לאפליקציה: שם אין לנו שרת בכלל.
+  "start.weight.localNative": "מטמון הדואר",
+  "start.weight.serverNative": "נתוני האפליקציה",
+  "start.weight.linkNative": "בדיוק מה האפליקציה שומרת",
   "start.weight.link": "לראות בדיוק מה אנחנו שומרים עליך",
   "start.theme.title": "בחרו מראה",
   "start.theme.hint": "לחיצה מחליפה מיד — תמיד אפשר לשנות בהגדרות.",
@@ -680,6 +685,13 @@ export const he: Messages = {
   // ── המידע שלי (תצוגת השקיפות של המשתמש על עצמו) ──
   "mydata.title": "המידע שלי",
   "mydata.subtitle": "כל מה שאנחנו מחזיקים עליך",
+  "mydata.subtitleNative": "כל מה שהאפליקציה שומרת בטלפון הזה",
+  "mydata.openHintNative": "בדיוק מה האפליקציה שומרת — ומה לעולם לא.",
+  "mydata.introNative":
+    "לאפליקציה הזו אין שרת משלה. כל מה שלמטה יושב בטלפון הזה — וזה הכול.",
+  "mydata.section.notStoredNative": "מה לעולם לא נשמר",
+  "mydata.techHintNative":
+    "שאר מה שהאפליקציה מחזיקה עבור התיבה הזו. בעיקר צנרת — כאן לשקיפות מלאה.",
   "mydata.open": "צפייה במידע שלי",
   "mydata.openHint": "ראה/י בדיוק מה אנחנו מחזיקים עליך — ומה לעולם לא.",
   "mydata.intro": "בגלל האופן שבו האפליקציה עובדת, אנחנו מחזיקים עליך כמעט כלום — וכאן תוכל/י לראות הכל.",

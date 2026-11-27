@@ -113,17 +113,34 @@ export const en = {
   "guide.step3.done": "Got it — let's sign in",
   "guide.copy": "Copy",
   "guide.copied": "Copied!",
-  "guide.openHint": "Opens in a new tab",
+  // True in both shells: a browser tab on the web, a browser over the app on
+  // Android. "A new tab" stopped being true the day external links started
+  // opening in a Custom Tab.
+  "guide.openHint": "Opens outside the app",
 
   // ── start screen (the clean, inviting empty state before the first sync) ──
   "start.title": "Welcome, {name} 👋",
-  "start.subtitle":
-    "It's all quiet and empty here — nothing is loaded yet. Whenever you're ready, we'll bring your mail in and turn it into chats.",
+  // ONE LINE on a phone. The long version pushed the theme row and the only
+  // button this screen exists for below the fold: a new user saw a greeting, a
+  // paragraph, and half of one card.
+  "start.subtitle": "Nothing is loaded yet. One tap and your mail comes in — as chats.",
+  // Used when there is no real display name. Deriving one from the address
+  // greets the MAILBOX: dumb3mail.qzz@gmail.com came out as "Welcome,
+  // Dumb3mail", and john.smith1987@ would come out as "John.smith1987".
+  "start.titleNoName": "Welcome 👋",
   "start.cta": "Start — bring in my mail",
   "start.starting": "Getting things ready…",
   "start.failed": "Something went wrong. Try again.",
   "start.weight.local": "On your device",
   "start.weight.server": "On our server",
+  // NATIVE variants. The app build has no server of ours at all — the second
+  // number is the in-APK server's own database, sitting on this phone. Saying
+  // "on our server" on the first screen a new user sees contradicts the
+  // product, the privacy policy and the Data safety form at once. The web build
+  // is served from a real machine, so it keeps the original wording.
+  "start.weight.localNative": "Mail cache",
+  "start.weight.serverNative": "App data",
+  "start.weight.linkNative": "See exactly what the app keeps",
   "start.weight.link": "See exactly what we keep about you",
   "start.theme.title": "Pick your look",
   "start.theme.hint": "Tap to try it — you can change it anytime in Settings.",
@@ -675,6 +692,13 @@ export const en = {
   // ── my data (the user's own data-transparency view) ──
   "mydata.title": "My data",
   "mydata.subtitle": "Everything we keep about you",
+  "mydata.subtitleNative": "Everything the app keeps on this phone",
+  "mydata.openHintNative": "See exactly what the app keeps — and what it never does.",
+  "mydata.introNative":
+    "This app has no server of its own. Everything below sits on this phone — and this is all of it.",
+  "mydata.section.notStoredNative": "What is never kept",
+  "mydata.techHintNative":
+    "The rest of what the app holds for this mailbox. Mostly plumbing — here for full transparency.",
   "mydata.open": "View my data",
   "mydata.openHint": "See exactly what we keep about you — and what we never do.",
   "mydata.intro": "Because of how this app works, we keep almost nothing about you — and here you can see all of it.",
