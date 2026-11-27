@@ -4486,45 +4486,28 @@ function AttachmentChip({ att, messageId }: { att: AttachmentDTO; messageId: str
     else pushToast({ kind: "warning", message: t("file.saveFailed") });
   };
 
-  const downloadLazy = async () => {
+  // Tapping a file SHOWS it; the arrow beside it saves it. That is the order
+  // people actually want — you look at an invoice far more often than you file
+  // it — and it retires the separate eye, for the same reason the mail bubble's
+  // "expand" chip went: the thing itself is the obvious target.
+  const save = async () => {
     if (busy) return;
     setBusy(true);
     try {
-      const f = await fetchAttachmentBlob(att.mailbox!, att.imapUid!, att.index);
-      if (f) {
-        report(await saveFile(f.blob, att.filename ?? f.filename ?? "attachment"));
-        // Give the browser time to start the download before reclaiming the blob.
-        setTimeout(() => URL.revokeObjectURL(f.url), 10_000);
-      } else {
-        report(false);
-      }
+      const bytes = await loadBytes();
+      report(bytes ? await saveFile(bytes, att.filename ?? "attachment") : false);
     } catch {
-      /* a failed download just leaves the chip tappable to retry */
+      /* a failed save just leaves the button tappable to retry */
       report(false);
     } finally {
       setBusy(false);
     }
   };
 
-  // The already-local case (a cached blob, or our own API URL): the web lets the
-  // anchor do it, the app has to route through Android as well.
-  const downloadDirect = async (src: Blob | string) => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      report(await saveFile(src, att.filename ?? "attachment"));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  // The eye: look at the file without leaving the chat. FilePreview draws a PDF
-  // or a text file, and hands over only what it genuinely cannot draw.
-  //
-  // This only FETCHES; the viewer is already on screen by the time it runs. An
-  // attachment still in the mailbox takes a second to come down, and opening
-  // after it arrived put that second between the finger and the window — long
-  // enough that the window no longer looked like it came out of the button.
+  // Fetches the bytes, for whichever of the two wants them. On the preview path
+  // this runs with the viewer ALREADY on screen: an attachment still in the
+  // mailbox takes a second to come down, and opening after it arrived put that
+  // second between the finger and the window.
   const loadBytes = async (): Promise<Blob | null> => {
     const cachedBytes = getSentAttachmentBlob(messageId, att.index);
     if (cachedBytes) return cachedBytes;
@@ -4542,26 +4525,16 @@ function AttachmentChip({ att, messageId }: { att: AttachmentDTO; messageId: str
     return null;
   };
   const chip = (
-    <a
-      href={cached ?? (lazy ? undefined : att.url)}
-      download={lazy ? undefined : att.filename ?? undefined}
-      onClick={
-        lazy
-          ? (e) => {
-              e.preventDefault();
-              void downloadLazy();
-            }
-          : nativeSave
-            ? (e) => {
-                e.preventDefault();
-                // The cached copy is a blob: URL, which this WebView will
-                // not fetch back — hand over the bytes instead.
-                const src = getSentAttachmentBlob(messageId, att.index) ?? att.url;
-                if (src) void downloadDirect(src);
-              }
-            : undefined
-      }
-      className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 active:opacity-80"
+    <button
+      type="button"
+      onClick={(e) => {
+        const r = e.currentTarget.getBoundingClientRect();
+        // The viewer grows out of the file it is showing.
+        setOrigin({ x: r.left + r.width / 2, y: r.top + r.height / 2 });
+        setViewing(true);
+      }}
+      aria-label={t("chat.previewFile")}
+      className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-start active:opacity-80"
       style={{ background: "rgba(0,0,0,0.06)" }}
       dir="rtl"
     >
@@ -4576,29 +4549,21 @@ function AttachmentChip({ att, messageId }: { att: AttachmentDTO; messageId: str
           </div>
         )}
       </div>
-      <Download
-        className={`h-4 w-4 shrink-0 ${busy ? "animate-pulse" : ""}`}
-        style={{ color: "var(--muted)" }}
-      />
-    </a>
+    </button>
   );
   return (
     <div className="flex items-center gap-1">
       {chip}
       <button
         type="button"
-        onClick={(e) => {
-          const r = e.currentTarget.getBoundingClientRect();
-          setOrigin({ x: r.left + r.width / 2, y: r.top + r.height / 2 });
-          setViewing(true);
-        }}
+        onClick={() => void save()}
         disabled={busy}
-        aria-label={t("chat.previewFile")}
-        title={t("chat.previewFile")}
+        aria-label={t("preview.save")}
+        title={t("preview.save")}
         className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg active:opacity-80"
         style={{ background: "rgba(0,0,0,0.06)", color: "var(--muted)" }}
       >
-        <Eye className={`h-4 w-4 ${busy ? "animate-pulse" : ""}`} />
+        <Download className={`h-4 w-4 ${busy ? "animate-pulse" : ""}`} />
       </button>
       {viewing && (
         <FilePreview
