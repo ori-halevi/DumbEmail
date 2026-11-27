@@ -798,7 +798,6 @@ export const en = {
   "mydata.pref.font": "Writing font",
   "mydata.pref.size": "Text size when writing",
   "mydata.pref.color": "Text colour when writing",
-  "mydata.pref.advanced": "Advanced writing editor",
 
   // ── chat screen (header / composer / bubbles / system lines) ──
   // header actions & subtitles
@@ -932,12 +931,13 @@ export const en = {
   "chat.fmt.italic": "Italic",
   "chat.fmt.underline": "Underline",
   "chat.fmt.strike": "Strikethrough",
+  "chat.fmt.mono": "Monospace",
   "chat.fmt.list": "List",
   "chat.fmt.link": "Link",
   "chat.fmt.color": "Color",
   "chat.fmt.clear": "Clear formatting",
   "chat.fmt.signature": "Insert signature",
-  "chat.fmt.advanced": "Advanced mode",
+  "chat.fmt.bar": "Text formatting",
   "chat.palette.text": "Text",
   "chat.palette.hilite": "Highlight",
   "chat.swatch": "Color {color}",

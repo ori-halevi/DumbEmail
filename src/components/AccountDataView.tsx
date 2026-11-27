@@ -267,7 +267,6 @@ const PREF_LABEL: Record<string, MessageKey> = {
   composeFont: "mydata.pref.font",
   composeSize: "mydata.pref.size",
   composeColor: "mydata.pref.color",
-  composerAdvanced: "mydata.pref.advanced",
 };
 const PREF_ORDER = Object.keys(PREF_LABEL);
 

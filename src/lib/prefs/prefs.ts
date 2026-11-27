@@ -93,8 +93,6 @@ export interface Prefs {
   composeFont: ComposeFont;
   composeSize: ComposeSize;
   composeColor: string;
-  /** Whether the composer opens in advanced mode (more tools, taller editor). */
-  composerAdvanced: boolean;
   /** Saved signatures, the chosen one, and when it's appended. */
   signatures: SignatureItem[];
   activeSignatureId: string | null;
@@ -129,7 +127,6 @@ export const DEFAULT_PREFS: Prefs = {
   composeFont: "default",
   composeSize: 0,
   composeColor: "",
-  composerAdvanced: false,
   signatures: [],
   activeSignatureId: null,
   signatureMode: "newChat",
@@ -166,7 +163,6 @@ export const DEVICE_PREF_KEYS = [
   "syncIntervalSec",
   "syncBurst",
   "enterToSend",
-  "composerAdvanced",
 ] as const satisfies readonly (keyof Prefs)[];
 
 export type DevicePrefKey = (typeof DEVICE_PREF_KEYS)[number];
@@ -323,7 +319,6 @@ export function sanitizePrefs(raw: unknown): Partial<Prefs> {
       const c = r.composeColor.slice(0, 32);
       if (c === "" || /^#[0-9a-fA-F]{3,8}$/.test(c)) out.composeColor = c;
     }
-    if (typeof r.composerAdvanced === "boolean") out.composerAdvanced = r.composerAdvanced;
     if (Array.isArray(r.signatures)) out.signatures = sanitizeSignatures(r.signatures);
     if (r.activeSignatureId === null || typeof r.activeSignatureId === "string")
       out.activeSignatureId =

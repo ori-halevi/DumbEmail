@@ -23,11 +23,6 @@ import {
   Play,
   Pause,
   Info,
-  Bold,
-  Italic,
-  List,
-  Link2,
-  Palette,
   Star,
   Bookmark,
   ShieldCheck,
@@ -49,9 +44,6 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Underline,
-  Strikethrough,
-  Eraser,
   Sliders,
   PenLine,
   AlertCircle,
@@ -121,7 +113,8 @@ import { formatTime, formatDaySeparator, formatListStamp, intlLocale, sameDay } 
 import type { ShelfDraftDTO } from "@/lib/client/local-first";
 import { dropThread, getMessages, getThreads, pruneMessages, saveMessages } from "@/lib/client/snapshot";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
-import { fontFamilyFor, activeSignatureBody, signatureToAppend, dirFor } from "@/lib/prefs/prefs";
+import { fontFamilyFor, signatureToAppend, dirFor } from "@/lib/prefs/prefs";
+import { SelectionFormatBar } from "@/components/ui/SelectionFormatBar";
 import { HtmlBody } from "@/components/email/HtmlBody";
 import { LinkedText } from "@/components/email/LinkedText";
 import { firstUrl } from "@/lib/mail/linkify";
@@ -139,10 +132,6 @@ import type { TFunction } from "@/lib/i18n";
 // failed send / "only the names went". 18MB raw → ~24.7MB encoded, just under.
 const MAX_ATTACH_BYTES = 18 * 1024 * 1024;
 const MAX_ATTACH_LABEL = "18MB";
-
-// Composer palette: text colors and (lighter) highlight colors.
-const TEXT_COLORS = ["#dc2626", "#ea580c", "#16a34a", "#2563eb", "#7c3aed", "#0d9488", "#111827"];
-const HILITE_COLORS = ["#fef08a", "#bbf7d0", "#bfdbfe", "#fbcfe8", "#fed7aa"];
 
 // How far (px) a horizontal swipe must travel before it counts as "reply".
 const SWIPE_TRIGGER = 56;
@@ -281,7 +270,6 @@ export function ChatScreen({
   const [channelWriting, setChannelWriting] = useState(false);
   const [leaveConfirm, setLeaveConfirm] = useState(false);
   const [leaving, setLeaving] = useState(false);
-  const [paletteOpen, setPaletteOpen] = useState(false);
   const [files, setFiles] = useState<File[]>([]);
   // Desktop: drag files anywhere onto the conversation to attach them. Touch never
   // fires drag events, so this is naturally desktop-only.
@@ -1563,54 +1551,6 @@ export function ChatScreen({
     return () => flushPendingNow(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [threadId]);
-
-  // Rich-text formatting via the (still universally supported) execCommand.
-  // styleWithCSS=false makes bold/italic emit <b>/<i> tags rather than inline
-  // styles, so they survive our attribute-stripping sanitizer.
-  function format(command: string, value?: string) {
-    try {
-      document.execCommand("styleWithCSS", false, "false");
-    } catch {
-      /* not all engines expose this — ignore */
-    }
-    document.execCommand(command, false, value);
-    editorRef.current?.focus();
-    setComposerEmpty((editorRef.current?.innerText ?? "").trim().length === 0);
-  }
-
-  function addLink() {
-    const url = window.prompt(t("chat.linkPrompt"), "https://");
-    if (url && url.trim()) format("createLink", url.trim());
-  }
-
-  // Apply a text (foreColor) or highlight (hiliteColor) color to the selection.
-  // Uses styleWithCSS so it emits <span style="color/background-color"> — which
-  // our sanitizer now preserves — then restores tag-mode for bold/italic.
-  function colorize(command: "foreColor" | "hiliteColor", color: string) {
-    try {
-      document.execCommand("styleWithCSS", false, "true");
-    } catch {
-      /* ignore */
-    }
-    document.execCommand(command, false, color);
-    try {
-      document.execCommand("styleWithCSS", false, "false");
-    } catch {
-      /* ignore */
-    }
-    editorRef.current?.focus();
-    setComposerEmpty((editorRef.current?.innerText ?? "").trim().length === 0);
-  }
-
-  // Insert the active signature at the cursor (advanced-mode button).
-  function insertSignature() {
-    const sig = activeSignatureBody(prefs);
-    if (!sig) return;
-    editorRef.current?.focus();
-    document.execCommand("insertText", false, `\n\n${sig}`);
-    setComposerEmpty((editorRef.current?.innerText ?? "").trim().length === 0);
-    scheduleDraftSave();
-  }
 
   // Default text styling chosen in Settings — applied to the live editor.
   function composerStyle(): React.CSSProperties {
@@ -3591,67 +3531,6 @@ export function ChatScreen({
             boxShadow: "0 1px 3px rgba(0,0,0,0.12), 0 1px 2px rgba(0,0,0,0.08)",
           }}
         >
-          {/* Formatting toolbar — hidden until opened with the tools button next
-              to the paperclip. Open, it sits above the editor (which grows taller
-              for rich writing) and wraps onto a second row on narrow phones; the
-              same Sliders button, now accent, moves up here to close it (ms-auto). */}
-          {prefs.composerAdvanced && (
-            <div className="flex flex-wrap items-center gap-0.5 pb-0.5">
-              <FormatButton label={t("chat.fmt.bold")} onClick={() => format("bold")}>
-                <Bold className="h-4 w-4" />
-              </FormatButton>
-              <FormatButton label={t("chat.fmt.italic")} onClick={() => format("italic")}>
-                <Italic className="h-4 w-4" />
-              </FormatButton>
-              <FormatButton label={t("chat.fmt.underline")} onClick={() => format("underline")}>
-                <Underline className="h-4 w-4" />
-              </FormatButton>
-              <FormatButton label={t("chat.fmt.strike")} onClick={() => format("strikeThrough")}>
-                <Strikethrough className="h-4 w-4" />
-              </FormatButton>
-              <FormatButton label={t("chat.fmt.list")} onClick={() => format("insertUnorderedList")}>
-                <List className="h-4 w-4" />
-              </FormatButton>
-              <FormatButton label={t("chat.fmt.link")} onClick={addLink}>
-                <Link2 className="h-4 w-4" />
-              </FormatButton>
-              <FormatButton label={t("chat.fmt.color")} onClick={() => setPaletteOpen((v) => !v)}>
-                <Palette className="h-4 w-4" />
-              </FormatButton>
-              <FormatButton label={t("chat.fmt.clear")} onClick={() => format("removeFormat")}>
-                <Eraser className="h-4 w-4" />
-              </FormatButton>
-              <FormatButton label={t("chat.fmt.signature")} onClick={insertSignature}>
-                <PenLine className="h-4 w-4" />
-              </FormatButton>
-              <FormatButton
-                className="ms-auto"
-                label={t("chat.fmt.advanced")}
-                onClick={() => {
-                  setPaletteOpen(false);
-                  update({ composerAdvanced: false });
-                }}
-              >
-                <Sliders className="h-4 w-4" style={{ color: "var(--accent)" }} />
-              </FormatButton>
-            </div>
-          )}
-          {paletteOpen && (
-            <div className="flex flex-wrap items-center gap-1 pb-1">
-              <span className="text-[0.625rem]" style={{ color: "var(--muted)" }}>
-                {t("chat.palette.text")}
-              </span>
-              {TEXT_COLORS.map((c) => (
-                <Swatch key={`t${c}`} color={c} onClick={() => colorize("foreColor", c)} />
-              ))}
-              <span className="ms-1 text-[0.625rem]" style={{ color: "var(--muted)" }}>
-                {t("chat.palette.hilite")}
-              </span>
-              {HILITE_COLORS.map((c) => (
-                <Swatch key={`h${c}`} color={c} onClick={() => colorize("hiliteColor", c)} />
-              ))}
-            </div>
-          )}
           <div className="flex items-end gap-2">
             <div
               ref={editorRef}
@@ -3698,25 +3577,22 @@ export function ChatScreen({
                   send: () => void send(),
                 });
               }}
-              className={`composer-input ${prefs.composerAdvanced ? "max-h-64 min-h-[4.5rem]" : "max-h-32"} min-w-0 flex-1 overflow-y-auto py-1.5 text-sm outline-none`}
+              className="composer-input max-h-32 min-w-0 flex-1 overflow-y-auto py-1.5 text-sm outline-none"
               style={composerStyle()}
             />
-            {/* Tools toggle — hidden by default sits next to the paperclip; tapping
-                it reveals the formatting toolbar above (and itself moves up there to
-                close). mousedown-prevented so opening tools doesn't steal the
-                editor's selection / dismiss the keyboard. */}
-            {!prefs.composerAdvanced && (
-              <button
-                type="button"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => update({ composerAdvanced: true })}
-                className="mb-2 shrink-0"
-                aria-label={t("chat.fmt.advanced")}
-                title={t("chat.fmt.advanced")}
-              >
-                <Sliders className="h-5 w-5" style={{ color: "var(--muted)" }} />
-              </button>
-            )}
+            {/* The chat-grade formatting bar. It has no place of its own in the
+                composer: it appears over the selection, and only while there is
+                one. See SelectionFormatBar for why the sticky toolbar it
+                replaced was the wrong shape, and why its set stops where
+                Telegram's does. */}
+            <SelectionFormatBar
+              editorRef={editorRef}
+              onChange={() => {
+                const el = editorRef.current;
+                setComposerEmpty((el?.innerText ?? "").trim().length === 0);
+                scheduleDraftSave();
+              }}
+            />
             <button
               // Desktop's OS dialog already lets you reach photos and any folder,
               // so a mouse skips the menu and opens it straight away. On touch we
@@ -3935,49 +3811,6 @@ function ChannelFooter({
         {t("chat.channel.writeAnyway")}
       </button>
     </div>
-  );
-}
-
-// Toolbar button — mousedown-prevented so the editor keeps its selection.
-function FormatButton({
-  label,
-  onClick,
-  children,
-  className,
-}: {
-  label: string;
-  onClick: () => void;
-  children: React.ReactNode;
-  className?: string;
-}) {
-  return (
-    <button
-      type="button"
-      aria-label={label}
-      title={label}
-      onMouseDown={(e) => e.preventDefault()}
-      onClick={onClick}
-      className={`flex h-7 w-7 shrink-0 items-center justify-center rounded active:bg-black/10${className ? ` ${className}` : ""}`}
-      style={{ color: "var(--muted)" }}
-    >
-      {children}
-    </button>
-  );
-}
-
-// A composer color swatch — mousedown-prevented so it keeps the editor selection.
-function Swatch({ color, onClick }: { color: string; onClick: () => void }) {
-  const t = useT();
-  return (
-    <button
-      type="button"
-      aria-label={t("chat.swatch", { color })}
-      title={color}
-      onMouseDown={(e) => e.preventDefault()}
-      onClick={onClick}
-      className="h-5 w-5 rounded-full"
-      style={{ background: color, border: "1px solid var(--border)" }}
-    />
   );
 }
 

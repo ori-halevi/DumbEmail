@@ -17,4 +17,13 @@
     <string name="channel_watching_desc">ההודעה הקבועה שאנדרואיד דורש כל עוד האפליקציה מחזיקה חיבור פתוח. אפשר להשתיק אותה בבטחה.</string>
     <string name="watching_title">מעקב אחרי דואר חדש</string>
     <string name="mail_no_subject">(ללא נושא)</string>
+
+    <!-- סימוני הטקסט שבתוך תפריט הבחירה של אנדרואיד (FormatWebView). -->
+    <string name="format_bold">מודגש</string>
+    <string name="format_italic">נטוי</string>
+    <string name="format_underline">קו תחתון</string>
+    <string name="format_strike">קו חוצה</string>
+    <string name="format_mono">מונו</string>
+    <string name="format_link">קישור</string>
+    <string name="format_plain">רגיל</string>
 </resources>

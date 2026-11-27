@@ -50,7 +50,6 @@ const schema = z.object({
     .max(32)
     .regex(/^(#[0-9a-fA-F]{3,8})?$/)
     .optional(),
-  composerAdvanced: z.boolean().optional(),
   signatures: z
     .array(
       z.object({

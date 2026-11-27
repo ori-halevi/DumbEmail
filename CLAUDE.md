@@ -7,6 +7,15 @@ Two shells, **one codebase**: the web app (Next.js, served from a home server)
 and an Android app that runs the *same* Next server inside the APK. A handful of
 `isNativeShell()` branches is the whole difference.
 
+**Read [`lessons-learned.md`](lessons-learned.md) before you start working**, and
+update it as you go — especially after fixing a bug, after a check turns out to
+have been lying, and before reporting numbers. That file is for *how to work in
+this project*: failure patterns that recurred, false verifications, local tool
+traps. **This** file is for everything else — facts, measurements, architecture
+and the laws below. A lesson that is worth knowing beyond DumbEmail belongs in
+the cross-project `lessons-learned.md` (one directory up, under `CLAUDEAI/`),
+and only as a proposal for the author to approve — never edited directly.
+
 **The product is the Android app.** The web app is kept as the author's own
 private way in from a desktop; it is not offered to anyone else. Decided
 2026-11-26. Don't propose deleting the web half — it costs almost nothing and the
@@ -102,7 +111,10 @@ logcat; `notify` posts a test notification; `restart` force-stops and relaunches
 so a `sleep` guess reports failures that never happened); `buttons` lists what
 is tappable and `tap "<label>"` taps it; `wait`/`css` check that something
 appeared and how it is drawn; `sql "SELECT …"` asks the live on-device database
-read-only, which is how you find a chat that actually has a file in it.
+read-only, which is how you find a chat that actually has a file in it;
+`hold "<css>"` long-presses an element with a REAL touch, which is the only way
+to raise anything the system draws (the text-selection toolbar) — it takes a
+selector, not coordinates, because the keyboard moves everything.
 
 **Grow this tool rather than hand-writing the same snippet again.** Anything on
 the phone you are about to do by hand for the third time belongs here, as long
@@ -126,6 +138,14 @@ Gradle refuses it:
 
 The phone is attached and is the only honest test. `adb logcat -s DumbEmailNode`
 is the app's own channel.
+
+**The WebView is ours.** `mobile/.../FormatWebView.java` subclasses Capacitor's,
+and `res/layout/capacitor_bridge_layout_main.xml` overrides the library's layout
+to name it (an app resource wins over a library's). That is the only hook that
+can reach Android's text-selection toolbar, where the chat formatting marks live
+— the page cannot add to that toolbar, hide it, or know it is there. The page
+side is `window.__deFormat`, installed by `SelectionFormatBar`, which in the APK
+renders nothing and only carries the commands.
 
 **The packed payload is pure JavaScript**, so a boot failure reproduces on the PC
 in seconds — `node mobile/android/app/src/main/assets/nodeapp/server.js` with

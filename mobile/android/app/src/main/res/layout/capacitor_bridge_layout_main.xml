@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Capacitor's own bridge layout, overridden here for ONE reason: the WebView it
+  names. An app resource wins over the same-named resource in a library, so this
+  file replaces @capacitor/android's copy and puts our subclass in the view's
+  place. Bridge looks the view up by @id/webview and only requires that it be a
+  CapacitorWebView, which FormatWebView is.
+
+  Keep it identical to the library's otherwise — id, sizes and the surrounding
+  CoordinatorLayout are what the bridge expects to find.
+-->
+<androidx.coordinatorlayout.widget.CoordinatorLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    tools:context="com.getcapacitor.BridgeActivity"
+    >
+
+    <com.dumbemail.app.FormatWebView
+        android:id="@+id/webview"
+        android:layout_width="fill_parent"
+        android:layout_height="fill_parent" />
+
+</androidx.coordinatorlayout.widget.CoordinatorLayout>

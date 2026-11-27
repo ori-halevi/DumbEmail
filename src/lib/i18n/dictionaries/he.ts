@@ -780,7 +780,6 @@ export const he: Messages = {
   "mydata.pref.font": "סוג הגופן בכתיבה",
   "mydata.pref.size": "גודל הטקסט בכתיבה",
   "mydata.pref.color": "צבע הטקסט בכתיבה",
-  "mydata.pref.advanced": "עורך כתיבה מתקדם",
 
   // ── מסך השיחה (כותרת / עורך / בועות / שורות מערכת) ──
   // פעולות כותרת וכותרות משנה
@@ -915,12 +914,13 @@ export const he: Messages = {
   "chat.fmt.italic": "נטוי",
   "chat.fmt.underline": "קו תחתון",
   "chat.fmt.strike": "קו חוצה",
+  "chat.fmt.mono": "מונו",
   "chat.fmt.list": "רשימה",
   "chat.fmt.link": "קישור",
   "chat.fmt.color": "צבע",
   "chat.fmt.clear": "נקה עיצוב",
   "chat.fmt.signature": "הוסף חתימה",
-  "chat.fmt.advanced": "מצב מתקדם",
+  "chat.fmt.bar": "עיצוב טקסט",
   "chat.palette.text": "טקסט",
   "chat.palette.hilite": "הדגשה",
   "chat.swatch": "צבע {color}",

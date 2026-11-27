@@ -15,4 +15,14 @@
     <!-- A subject line is optional in email, and a blank notification body would
          look like a bug rather than like a message without a subject. -->
     <string name="mail_no_subject">(no subject)</string>
+
+    <!-- The chat-grade text marks, shown inside ANDROID's own selection
+         menu (see FormatWebView): platform strings, not page ones. -->
+    <string name="format_bold">Bold</string>
+    <string name="format_italic">Italic</string>
+    <string name="format_underline">Underline</string>
+    <string name="format_strike">Strikethrough</string>
+    <string name="format_mono">Monospace</string>
+    <string name="format_link">Link</string>
+    <string name="format_plain">Regular</string>
 </resources>

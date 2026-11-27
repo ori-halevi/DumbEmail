@@ -28,6 +28,7 @@
 //   node mobile/scripts/de.mjs up                 (block until the app answers)
 //   node mobile/scripts/de.mjs buttons            (what is tappable on screen)
 //   node mobile/scripts/de.mjs tap "תצוגה מקדימה"
+//   node mobile/scripts/de.mjs hold ".composer-input"   (a real long-press)
 //   node mobile/scripts/de.mjs wait ".m-pop" [ms]
 //   node mobile/scripts/de.mjs css ".m-pop" [prop ...]
 //   node mobile/scripts/de.mjs sql "SELECT id FROM threads LIMIT 3"
@@ -364,6 +365,36 @@ const COMMANDS = {
         `setTimeout(()=>res({error:'the DB did not answer in 8s'}),8000)})})()`,
     );
     show(rows);
+  },
+
+  /**
+   * Long-press the middle of an element, with a REAL touch.
+   *
+   * Why this is not `tap`: `tap` calls click() inside the page, and some of
+   * what the app does only exists outside it. Android's text-selection
+   * toolbar is the case that forced this — it is drawn by the system, a
+   * synthetic click never raises it, and the formatting marks now live inside
+   * it (see FormatWebView.java). This selects a word the way a thumb does, so
+   * the toolbar comes up and a screenshot can show what is in it.
+   *
+   * It takes a SELECTOR, not coordinates, because the coordinates are the part
+   * that goes wrong: the on-screen keyboard moves the composer by hundreds of
+   * pixels, so a position measured a moment earlier lands on a message bubble
+   * instead — which is a different gesture entirely (it starts multi-select).
+   * Measuring and pressing in one step cannot drift.
+   */
+  async hold([selector, ms = "700"]) {
+    if (!selector) die('hold "<css selector>" [ms]');
+    const at = await run(
+      `(()=>{const el=document.querySelector(${JSON.stringify(selector)});if(!el)return null;` +
+        `const r=el.getBoundingClientRect();if(!r.width||!r.height)return null;` +
+        `return {x:Math.round((r.left+r.width/2)*devicePixelRatio),` +
+        `y:Math.round((r.top+r.height/2)*devicePixelRatio)}})()`,
+    );
+    if (!at) die(`nothing visible matches ${selector}`);
+    // A swipe that does not move is a press; `input` has no "hold" of its own.
+    adb("shell", "input", "swipe", String(at.x), String(at.y), String(at.x), String(at.y), String(ms));
+    console.log(`held ${selector} at ${at.x},${at.y} for ${ms}ms`);
   },
 
   async restart() {
