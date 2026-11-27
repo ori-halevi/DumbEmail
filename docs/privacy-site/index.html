@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DumbEmail — Privacy Policy</title>
+<meta name="description" content="What DumbEmail does with your mail: nothing leaves your device except to your own mail provider.">
+<!--
+  THE PUBLISHED privacy policy. This file is the single source of truth — there
+  is deliberately no second copy in Markdown, because two versions of a legal
+  document are two versions that can disagree, and Google suspends apps for a
+  mismatch between the policy and what the app does.
+
+  Self-contained on purpose: no fonts, no CDN, no analytics, not one external
+  request. A privacy policy that phones a third party to render itself is an
+  argument against its own text.
+
+  Published from a SEPARATE PUBLIC repository (see docs/PUBLISHING-PRIVACY.md);
+  this repository is private and GitHub Pages will not serve a private one on a
+  free plan.
+-->
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #ffffff;
+    --fg: #1a1c22;
+    --muted: #5a6072;
+    --rule: #e3e6ee;
+    --accent: #2f6df6;
+    --card: #f6f8fc;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14161c;
+      --fg: #e8eaf0;
+      --muted: #a2a9bb;
+      --rule: #2a2e39;
+      --accent: #7aa2ff;
+      --card: #1b1f27;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 0 16px 64px;
+    background: var(--bg);
+    color: var(--fg);
+    font: 16px/1.65 system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+  }
+  main { max-width: 46rem; margin: 0 auto; }
+  header { padding: 48px 0 8px; border-bottom: 1px solid var(--rule); margin-bottom: 32px; }
+  h1 { font-size: 1.9rem; line-height: 1.25; margin: 0 0 8px; }
+  h2 { font-size: 1.25rem; margin: 40px 0 12px; }
+  .updated { color: var(--muted); font-size: 0.9rem; margin: 0; }
+  .lead { background: var(--card); border: 1px solid var(--rule); border-radius: 12px; padding: 16px 20px; }
+  table { border-collapse: collapse; width: 100%; margin: 16px 0; font-size: 0.95rem; }
+  th, td { border: 1px solid var(--rule); padding: 8px 12px; text-align: start; vertical-align: top; }
+  th { background: var(--card); font-weight: 600; }
+  /* Isolate every code run from the surrounding text. In a Hebrew paragraph an
+     un-isolated Latin run is reordered by the bidi algorithm and torn apart by
+     a line break — see the project's law 5. */
+  code { direction: ltr; unicode-bidi: isolate; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+         font-size: 0.92em; background: var(--card); padding: 1px 5px; border-radius: 5px; }
+  a { color: var(--accent); }
+  hr.lang { border: 0; border-top: 1px solid var(--rule); margin: 64px 0 0; }
+  section[dir="rtl"] { text-align: right; }
+  @media (max-width: 480px) { body { font-size: 15px; } h1 { font-size: 1.6rem; } }
+</style>
+</head>
+<body>
+<main>
+
+<section lang="en" dir="ltr">
+<header>
+  <h1>DumbEmail — Privacy Policy</h1>
+  <p class="updated">Last updated: 27 November 2026</p>
+</header>
+
+<p>DumbEmail is an email client for Android. It shows your existing mailbox as
+chats. It is not a mail service: you keep your email where it already is, and
+the app signs in to it the same way any mail client does.</p>
+
+<p class="lead"><strong>Your mail never reaches us, because there is no “us” to
+reach.</strong> DumbEmail has no account, no sign-up and no server of ours. The
+app talks directly to your mail provider from your phone. We — the developer —
+cannot see your messages, your contacts or your password, and we collect no
+analytics of any kind.</p>
+
+<h2>What stays on your device</h2>
+<p>Everything that is yours:</p>
+<ul>
+  <li><strong>Your messages, contacts and attachments</strong>, in a database inside the app's private storage.</li>
+  <li><strong>Your mail password</strong> (an app-specific password you create at your provider), encrypted with a key held in the Android Keystore, in a directory excluded from backups.</li>
+  <li><strong>Your settings</strong>: language, theme, notification and sync preferences.</li>
+</ul>
+<p>The app's internal server component runs <strong>inside the app, on your
+phone</strong>, and is reachable only from your own device. It deletes its copy
+of the mail tables every time it starts; the lasting copy is the on-device
+database.</p>
+<p>Android's automatic backup is <strong>switched off</strong> for this app, so
+none of this is copied to Google Drive or restored onto another device.</p>
+
+<h2>What leaves your device, and to whom</h2>
+<p>Being a mail client means connecting to the internet. These are all of the
+connections the app makes, and nothing else:</p>
+
+<p><strong>1. Your mail provider.</strong> Over IMAP and SMTP, encrypted with
+TLS, using the address and app password you entered. This is what makes the app
+work, and it is the same connection any mail client makes. Your password is sent
+only to that provider, only to sign in.</p>
+
+<p><strong>2. Contact pictures.</strong> To show a photo beside a correspondent,
+the app asks:</p>
+<table>
+  <tr><th>Service</th><th>What it receives</th></tr>
+  <tr><td><code>gravatar.com</code>, <code>seccdn.libravatar.org</code></td><td>a one-way hash of the contact's email address</td></tr>
+  <tr><td><code>icons.duckduckgo.com</code>, <code>api.brandfetch.io</code>, <code>cdn.brandfetch.io</code></td><td>the domain only (for example <code>example.com</code>), never a person's address</td></tr>
+</table>
+<p>No message content is ever sent to these services.</p>
+
+<p><strong>3. Images inside the emails you open</strong>, when those images live
+on the sender's own servers. This is <strong>on by default</strong> and can be
+turned off in Settings. While it is on, opening a message tells the sender's
+server your IP address and that the message was opened — this is true of every
+mail client that loads remote images, and is why the setting exists.</p>
+
+<p><strong>4. A page you ask the app to preview</strong>, when you use the
+link-preview feature.</p>
+
+<p><strong>5. Read receipts — only if you switch them on.</strong> This is
+<strong>off by default</strong>. When you enable it, outgoing messages ask the
+recipient's mail program to confirm that your message was opened.</p>
+
+<p><strong>That is the complete list.</strong> There are no analytics, no crash
+reporting, no advertising, no tracking, and no third-party SDKs that report
+anything about you.</p>
+
+<h2>The state folder in your mailbox</h2>
+<p>Settings that belong to a conversation rather than to one phone — custom
+names you give people, pinned and muted chats, deletions — travel between your
+own devices through a folder called <code>DumbEmail/State</code> inside your own
+mailbox. It stays in your mailbox, with your provider, and goes nowhere else.
+<strong>Deleting that folder is not recommended</strong>; it is how your other
+devices learn about those choices.</p>
+
+<h2>Permissions, and why each one exists</h2>
+<ul>
+  <li><strong>Internet</strong> — to reach your mail provider.</li>
+  <li><strong>Notifications</strong> — to tell you that mail arrived. You can refuse, and the app still works.</li>
+  <li><strong>Foreground service (data sync)</strong> — to keep a connection to your mailbox open while the app is in the background, so new mail can arrive promptly. Android limits how long this may run; after that the app checks periodically instead.</li>
+</ul>
+<p>The app does not ask for your contacts, your location, your camera or your
+microphone. It can open the gallery, the camera or the file picker when
+<strong>you</strong> choose to attach something, through the system's own picker.</p>
+
+<h2>Deleting your data</h2>
+<ul>
+  <li><strong>Settings → “Clear data”</strong> erases everything the app holds on the phone.</li>
+  <li><strong>Uninstalling</strong> the app removes all of it, including the stored password and the key that encrypts it.</li>
+</ul>
+<p>Neither touches your real mailbox: your mail stays with your provider,
+exactly as it was. To remove the conversation settings described above, delete
+the <code>DumbEmail/State</code> folder from your mailbox.</p>
+
+<h2>Children</h2>
+<p>DumbEmail is not directed at children and is not designed for them.</p>
+
+<h2>Changes to this policy</h2>
+<p>If the app ever starts doing something this page does not describe, this page
+will be updated before that version is released, and the date at the top will
+change.</p>
+
+<h2>Contact</h2>
+<p>Questions about this policy or about the app: <strong>[CONTACT EMAIL]</strong></p>
+</section>
+
+<hr class="lang">
+
+<section lang="he" dir="rtl">
+<header>
+  <h1>DumbEmail — מדיניות פרטיות</h1>
+  <p class="updated">עודכן לאחרונה: 27 בנובמבר 2026</p>
+</header>
+
+<p>DumbEmail היא אפליקציית דואר אלקטרוני לאנדרואיד, שמציגה את תיבת הדואר הקיימת
+שלך כצ'אטים. היא אינה שירות דואר: הדואר שלך נשאר במקום שבו הוא כבר נמצא,
+והאפליקציה מתחברת אליו כמו כל תוכנת דואר אחרת.</p>
+
+<p class="lead"><strong>הדואר שלך לא מגיע אלינו, כי אין "אלינו".</strong>
+לאפליקציה אין חשבון, אין הרשמה ואין שרת שלנו. היא מדברת ישירות עם ספק הדואר
+שלך, מהטלפון שלך. אנחנו — המפתח — לא יכולים לראות את ההודעות שלך, את אנשי הקשר
+שלך או את הסיסמה שלך, ואיננו אוספים שום נתוני שימוש.</p>
+
+<h2>מה נשאר במכשיר שלך</h2>
+<p>כל מה ששלך:</p>
+<ul>
+  <li><strong>ההודעות, אנשי הקשר והקבצים המצורפים</strong>, במסד נתונים באחסון הפרטי של האפליקציה.</li>
+  <li><strong>סיסמת הדואר שלך</strong> (סיסמת אפליקציה שאתה יוצר אצל הספק), מוצפנת במפתח ששמור במאגר המפתחות של אנדרואיד, בתיקייה שאינה נכללת בגיבויים.</li>
+  <li><strong>ההעדפות שלך</strong>: שפה, ערכת נושא, התראות וקצב סנכרון.</li>
+</ul>
+<p>רכיב השרת של האפליקציה רץ <strong>בתוך האפליקציה, על הטלפון שלך</strong>,
+ונגיש רק מהמכשיר עצמו. הוא מוחק את עותק טבלאות הדואר שלו בכל הפעלה; העותק הקבוע
+הוא מסד הנתונים שבמכשיר.</p>
+<p>הגיבוי האוטומטי של אנדרואיד <strong>מכובה</strong> עבור האפליקציה, כך ששום
+דבר מזה אינו מועתק ל-Google Drive ואינו משוחזר למכשיר אחר.</p>
+
+<h2>מה כן יוצא מהמכשיר, ולאן</h2>
+<p>אפליקציית דואר מתחברת לאינטרנט מעצם טבעה. אלה כל החיבורים שהאפליקציה יוצרת,
+ואין אחרים:</p>
+
+<p><strong>1. ספק הדואר שלך.</strong> בפרוטוקולי IMAP ו-SMTP, מוצפנים ב-TLS, עם
+הכתובת וסיסמת האפליקציה שהזנת. זה מה שמפעיל את האפליקציה, וזה אותו חיבור שכל
+תוכנת דואר יוצרת. הסיסמה נשלחת רק לספק הזה, ורק כדי להתחבר.</p>
+
+<p><strong>2. תמונות של אנשי קשר.</strong> כדי להציג תמונה ליד מי שהתכתבת איתו,
+האפליקציה פונה אל:</p>
+<table>
+  <tr><th>שירות</th><th>מה הוא מקבל</th></tr>
+  <tr><td><code>gravatar.com</code>, <code>seccdn.libravatar.org</code></td><td>גיבוב חד-כיווני של כתובת הדואר של איש הקשר</td></tr>
+  <tr><td><code>icons.duckduckgo.com</code>, <code>api.brandfetch.io</code>, <code>cdn.brandfetch.io</code></td><td>שם הדומיין בלבד, לעולם לא כתובת של אדם</td></tr>
+</table>
+<p>שום תוכן של הודעה אינו נשלח לשירותים האלה.</p>
+
+<p><strong>3. תמונות שבתוך ההודעות שאתה פותח</strong>, כשהן מאוחסנות בשרתים של
+השולח. האפשרות הזו <strong>פעילה כברירת מחדל</strong> וניתן לכבות אותה בהגדרות.
+כל עוד היא פעילה, פתיחת הודעה מגלה לשרת של השולח את כתובת ה-IP שלך ואת העובדה
+שההודעה נפתחה — כך זה בכל תוכנת דואר שטוענת תמונות מרוחקות, ובדיוק בשביל זה
+ההגדרה קיימת.</p>
+
+<p><strong>4. דף שביקשת ממנה לצפות בתצוגה מקדימה שלו</strong>, כשאתה משתמש
+בתכונה הזו.</p>
+
+<p><strong>5. אישורי קריאה — רק אם הפעלת אותם.</strong> האפשרות
+<strong>כבויה כברירת מחדל</strong>. כשמפעילים אותה, הודעות יוצאות מבקשות מתוכנת
+הדואר של הנמען לאשר שההודעה נפתחה.</p>
+
+<p><strong>זו הרשימה המלאה.</strong> אין נתוני שימוש, אין דיווחי קריסות, אין
+פרסום, אין מעקב, ואין ערכות פיתוח של צד שלישי שמדווחות עליך משהו.</p>
+
+<h2>תיקיית המצב בתיבת הדואר שלך</h2>
+<p>הגדרות ששייכות לשיחה ולא למכשיר מסוים — שמות שאתה נותן לאנשים, שיחות מוצמדות
+ומושתקות, מחיקות — נוסעות בין המכשירים שלך דרך תיקייה בשם
+<code>DumbEmail/State</code> שבתוך תיבת הדואר שלך. היא נשארת בתיבה שלך, אצל
+הספק שלך, ואינה מגיעה לשום מקום אחר. <strong>לא מומלץ למחוק אותה</strong>: זו
+הדרך שבה המכשירים האחרים שלך לומדים על הבחירות האלה.</p>
+
+<h2>ההרשאות, ולמה כל אחת מהן</h2>
+<ul>
+  <li><strong>אינטרנט</strong> — כדי להגיע לספק הדואר שלך.</li>
+  <li><strong>התראות</strong> — כדי לומר לך שהגיע דואר. אפשר לסרב, והאפליקציה תמשיך לעבוד.</li>
+  <li><strong>שירות קדמי (סנכרון נתונים)</strong> — כדי להחזיק חיבור פתוח לתיבה כשהאפליקציה ברקע, כדי שדואר חדש יגיע מהר. אנדרואיד מגביל את משך הזמן הזה, ואחריו האפליקציה בודקת מדי פרק זמן קבוע.</li>
+</ul>
+<p>האפליקציה אינה מבקשת את אנשי הקשר שלך, את המיקום, את המצלמה או את המיקרופון.
+היא יכולה לפתוח את הגלריה, המצלמה או בוחר הקבצים כש<strong>אתה</strong> בוחר
+לצרף משהו, דרך הבורר של המערכת עצמה.</p>
+
+<h2>מחיקת הנתונים שלך</h2>
+<ul>
+  <li><strong>הגדרות ← "ריקון"</strong> מוחק את כל מה שהאפליקציה מחזיקה בטלפון.</li>
+  <li><strong>הסרת האפליקציה</strong> מוחקת את הכול, כולל הסיסמה השמורה והמפתח שמצפין אותה.</li>
+</ul>
+<p>שתי הפעולות אינן נוגעות בתיבת הדואר האמיתית שלך: הדואר נשאר אצל הספק, בדיוק
+כפי שהיה. כדי להסיר את הגדרות השיחות שתוארו למעלה, מחק את התיקייה
+<code>DumbEmail/State</code> מתיבת הדואר שלך.</p>
+
+<h2>ילדים</h2>
+<p>DumbEmail אינה מיועדת לילדים ואינה מתוכננת עבורם.</p>
+
+<h2>שינויים במדיניות</h2>
+<p>אם האפליקציה תתחיל אי פעם לעשות משהו שהדף הזה אינו מתאר, הדף יעודכן לפני
+שאותה גרסה תשוחרר, והתאריך שבראש ישתנה.</p>
+
+<h2>יצירת קשר</h2>
+<p>שאלות על המדיניות או על האפליקציה: <strong>[CONTACT EMAIL]</strong></p>
+</section>
+
+</main>
+</body>
+</html>
