@@ -259,7 +259,6 @@ const PREF_LABEL: Record<string, MessageKey> = {
   enterToSend: "mydata.pref.enterToSend",
   loadRemoteImages: "mydata.pref.loadImages",
   readReceipts: "mydata.pref.readReceipts",
-  signatureMode: "mydata.pref.signatureMode",
   signature: "mydata.pref.signature",
   signatures: "mydata.pref.signatures",
   undoSend: "mydata.pref.undoSend",
@@ -282,8 +281,6 @@ function prefValueText(key: string, v: unknown, t: TFunction): string {
       return t(`wallpaper.${v}` as MessageKey);
     case "composeFont":
       return t(`settings.compose.font.${v}` as MessageKey);
-    case "signatureMode":
-      return t(`settings.sig.mode.${v}` as MessageKey);
     case "signatures":
       return Array.isArray(v) ? String(v.length) : "—";
     case "signature":

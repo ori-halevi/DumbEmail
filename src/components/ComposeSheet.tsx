@@ -2,14 +2,16 @@
 
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Loader2, Pencil, Plus, X } from "lucide-react";
+import { Loader2, Pencil, Plus, Type, X } from "lucide-react";
 import { api } from "@/lib/client/api";
 import { useOnEscape } from "@/components/util/useOnEscape";
 import { useBackClose } from "@/components/util/useBackClose";
 import { useKeyboardViewport } from "@/components/util/useKeyboardViewport";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { usePrefs, useT } from "@/components/prefs/PrefsProvider";
-import { signatureToAppend, styledBodyHtml } from "@/lib/prefs/prefs";
+import { fontFamilyFor } from "@/lib/prefs/prefs";
+import { composedBodyHtml, htmlToText, textToHtml } from "@/lib/mail/outgoing";
+import { ExpandedComposer } from "@/components/screens/ExpandedComposer";
 
 // A pragmatic email shape check — good enough to stop an obviously-broken
 // address ("", "bob", "bob@") from being sent and failing opaquely at SMTP.
@@ -49,6 +51,16 @@ export function ComposeSheet({
   const [toAddr, setToAddr] = useState(to.address ?? "");
   const [subject, setSubject] = useState(initialSubject ?? "");
   const [body, setBody] = useState(initialBody ?? "");
+  // The same message, formatted. Null until the expanded composer has been
+  // used: a plain first line stays a plain-text mail, and only what the person
+  // actually styled brings an HTML part with it.
+  const [bodyHtml, setBodyHtml] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const composedStyle = {
+    fontFamily: fontFamilyFor(prefs.composeFont),
+    fontSizePx: prefs.composeSize,
+    color: prefs.composeColor,
+  };
   const [sending, setSending] = useState(false);
   const [savingDraft, setSavingDraft] = useState(false);
   // The recipient actually used: the editable field when shown, else the fixed prop.
@@ -93,14 +105,17 @@ export function ComposeSheet({
     sendingRef.current = true;
     setSending(true);
     setError(null);
-    const sig = signatureToAppend(prefs, true);
-    const finalBody = sig ? `${body.trim()}\n\n${sig}` : body.trim();
+    // No signature is appended here any more: it is added by hand, from the
+    // expanded composer's own button, and only where the person asked for it.
+    const finalBody = body.trim();
     try {
       const res = await api.compose({
         to: [{ address: rcpt.address, name: rcpt.name }],
         subject: subject.trim(),
         body: finalBody,
-        bodyHtml: styledBodyHtml(prefs, finalBody),
+        bodyHtml: bodyHtml
+          ? composedBodyHtml(bodyHtml, composedStyle)
+          : composedBodyHtml(textToHtml(finalBody), composedStyle),
       });
       // If this compose was editing a saved new-conversation draft, the message is
       // now sent — remove that IMAP draft so it doesn't linger as an unsent copy.
@@ -136,7 +151,11 @@ export function ComposeSheet({
         to: [{ address: rcpt.address, name: rcpt.name }],
         subject: subject.trim(),
         body: body.trim(),
-        bodyHtml: styledBodyHtml(prefs, body.trim()),
+        // The draft keeps the formatting too — a draft that came back plain
+        // would quietly undo the work on the way to the mailbox.
+        bodyHtml: bodyHtml
+          ? composedBodyHtml(bodyHtml, composedStyle)
+          : composedBodyHtml(textToHtml(body.trim()), composedStyle),
         prev: draftToDelete ?? null,
       });
       onSaved?.();
@@ -191,16 +210,51 @@ export function ComposeSheet({
           className="mb-2 w-full rounded-lg px-3 py-2 text-sm outline-none"
           style={{ background: "var(--chat-bg)", border: "1px solid var(--border)" }}
         />
-        <textarea
-          value={body}
-          onChange={(e) => setBody(e.target.value)}
-          placeholder={t("threads.firstMessage")}
-          dir="auto"
-          rows={4}
-          autoFocus
-          className="w-full resize-none rounded-lg px-3 py-2 text-sm outline-none"
-          style={{ background: "var(--chat-bg)", border: "1px solid var(--border)" }}
-        />
+        {/* The same two ways to write as in a conversation: the plain field,
+            and the expanded surface behind the letterform — a first message is
+            as likely to want formatting as any other, and a form that only
+            offered plain text was the reason the two composers drifted. */}
+        {expanded ? (
+          <ExpandedComposer
+            initialHtml={bodyHtml ?? textToHtml(body)}
+            onSync={(html) => {
+              setBodyHtml(html);
+              // The plain field stays the source of truth for "is there
+              // anything to send" and for the draft, so it follows along.
+              setBody(htmlToText(html));
+            }}
+            buildPreview={(html) => composedBodyHtml(html, composedStyle)}
+            onClose={() => setExpanded(false)}
+          />
+        ) : (
+          <div className="relative">
+            <textarea
+              value={body}
+              onChange={(e) => {
+                setBody(e.target.value);
+                // Typed plain text replaces whatever was styled before: the
+                // field the person is looking at is the message.
+                setBodyHtml(null);
+              }}
+              placeholder={t("threads.firstMessage")}
+              dir="auto"
+              rows={4}
+              autoFocus
+              className="w-full resize-none rounded-lg px-3 py-2 pb-9 text-sm outline-none"
+              style={{ background: "var(--chat-bg)", border: "1px solid var(--border)" }}
+            />
+            <button
+              type="button"
+              onClick={() => setExpanded(true)}
+              aria-label={t("chat.expanded.open")}
+              title={t("chat.expanded.open")}
+              className="absolute bottom-1.5 end-2 flex h-7 w-7 items-center justify-center rounded-lg"
+              style={{ color: "var(--muted)" }}
+            >
+              <Type className="h-4 w-4" />
+            </button>
+          </div>
+        )}
 
         {error && (
           <p className="mt-2 text-[0.75rem]" style={{ color: "#ef4444" }}>

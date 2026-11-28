@@ -29,7 +29,12 @@ import { useBackClose } from "@/components/util/useBackClose";
 import { useOnEscape } from "@/components/util/useOnEscape";
 import { HtmlBody } from "@/components/email/HtmlBody";
 import { sanitizeEmailHtml } from "@/lib/mail/html";
-import { activeSignatureBody, fontFamilyFor, type ComposeFont } from "@/lib/prefs/prefs";
+import {
+  activeSignatureBody,
+  activeSignatureHtml,
+  fontFamilyFor,
+  type ComposeFont,
+} from "@/lib/prefs/prefs";
 
 // Expanded editing: the composer, become a page.
 //
@@ -117,17 +122,23 @@ export function ExpandedComposer({
   onSync: (html: string) => void;
   /** Close and stay in the chat — the words are already in the composer. */
   onClose: () => void;
-  /** Hand the send back to the chat, which owns it. */
-  onSend: () => void;
+  /**
+   * Hand the send back to the host, which owns it. Optional: a host with its
+   * own send button (the new-conversation forms) passes nothing, and no second
+   * send appears here — a surface should only offer what the place it is in
+   * can actually do.
+   */
+  onSend?: () => void;
   /**
    * Open the chat's own attachment picker. A letter with a document attached
    * to it is the most ordinary letter there is, and the paperclip went away
    * with the composer row — so it comes back here, wired to the same picker
    * and the same staged-files strip, which stays visible above the page.
+   * Optional, for hosts that cannot attach anything.
    */
-  onAttach: () => void;
-  /** The exact HTML this letter would be SENT as, for the preview. */
-  buildPreview: (html: string) => string;
+  onAttach?: () => void;
+  /** The exact HTML this would be SENT as, for the preview. Optional. */
+  buildPreview?: (html: string) => string;
 }) {
   const { prefs, t, locale } = usePrefs();
   const editorRef = useRef<HTMLDivElement | null>(null);
@@ -214,10 +225,14 @@ export function ExpandedComposer({
     if (url && url.trim()) run("createLink", url.trim());
   }, [run, t]);
 
+  // Signing is a thing the person DOES, at the moment they mean it — nothing
+  // in the app appends a signature any more. insertHTML, not insertText,
+  // because the signature is rich: it is written in this same surface, in
+  // Settings, with these same tools.
   const insertSignature = useCallback(() => {
-    const sig = activeSignatureBody(prefs);
+    const sig = activeSignatureHtml(prefs);
     if (!sig) return;
-    run("insertText", `\n\n${sig}`);
+    run("insertHTML", `<br><br>${sig}`);
   }, [prefs, run]);
 
   // "Start" and "end" rather than left and right: the letter can be in either
@@ -244,7 +259,7 @@ export function ExpandedComposer({
   // gets, including what our own rules strip on the way.
   const openPreview = useCallback(() => {
     const ed = editorRef.current;
-    if (!ed) return;
+    if (!ed || !buildPreview) return;
     setPalette(null);
     setPreview(sanitizeEmailHtml(buildPreview(ed.innerHTML)));
   }, [buildPreview]);
@@ -335,24 +350,30 @@ export function ExpandedComposer({
           >
             {preview !== null ? t("chat.expanded.previewTitle") : t("chat.expanded.title")}
           </div>
-          {tool("attach", t("chat.attachFile"), onAttach, <Paperclip className="h-5 w-5" />)}
-          {tool(
-            "preview",
-            preview !== null ? t("chat.expanded.backToEdit") : t("chat.expanded.preview"),
-            () => (preview !== null ? setPreview(null) : openPreview()),
-            preview !== null ? <Pencil className="h-5 w-5" /> : <Eye className="h-5 w-5" />,
-            preview !== null,
-          )}
-          <button
-            type="button"
-            onClick={onSend}
-            disabled={empty}
-            aria-label={t("common.send")}
-            className="flex h-9 w-9 items-center justify-center rounded-full disabled:opacity-40"
-            style={{ background: "var(--accent)", color: "#fff" }}
-          >
-            <Send className="h-4 w-4" />
-          </button>
+          {onAttach
+            ? tool("attach", t("chat.attachFile"), onAttach, <Paperclip className="h-5 w-5" />)
+            : null}
+          {buildPreview
+            ? tool(
+                "preview",
+                preview !== null ? t("chat.expanded.backToEdit") : t("chat.expanded.preview"),
+                () => (preview !== null ? setPreview(null) : openPreview()),
+                preview !== null ? <Pencil className="h-5 w-5" /> : <Eye className="h-5 w-5" />,
+                preview !== null,
+              )
+            : null}
+          {onSend ? (
+            <button
+              type="button"
+              onClick={onSend}
+              disabled={empty}
+              aria-label={t("common.send")}
+              className="flex h-9 w-9 items-center justify-center rounded-full disabled:opacity-40"
+              style={{ background: "var(--accent)", color: "#fff" }}
+            >
+              <Send className="h-4 w-4" />
+            </button>
+          ) : null}
         </div>
 
         {/* The toolbar. One scrolling row rather than a wrapping block: it keeps

@@ -61,7 +61,6 @@ const schema = z.object({
     .max(12)
     .optional(),
   activeSignatureId: z.string().max(64).nullable().optional(),
-  signatureMode: z.enum(["off", "newChat", "always"]).optional(),
 });
 
 export async function GET() {

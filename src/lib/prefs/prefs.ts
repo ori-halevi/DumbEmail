@@ -33,13 +33,14 @@ export const COMPOSE_SIZES = [0, 13, 15, 17, 20] as const;
 export type ComposeSize = (typeof COMPOSE_SIZES)[number];
 
 /** One saved signature. */
+import { textToHtml } from "@/lib/mail/outgoing";
+
 export interface SignatureItem {
   id: string;
   name: string;
   body: string;
 }
 /** When the active signature is appended: never / only new conversations / every message. */
-export type SignatureMode = "off" | "newChat" | "always";
 
 /** The CSS font-family for a composer font choice ("" = inherit). */
 export function fontFamilyFor(f: ComposeFont): string {
@@ -96,7 +97,6 @@ export interface Prefs {
   /** Saved signatures, the chosen one, and when it's appended. */
   signatures: SignatureItem[];
   activeSignatureId: string | null;
-  signatureMode: SignatureMode;
 }
 
 export const DEFAULT_PREFS: Prefs = {
@@ -129,7 +129,6 @@ export const DEFAULT_PREFS: Prefs = {
   composeColor: "",
   signatures: [],
   activeSignatureId: null,
-  signatureMode: "newChat",
 };
 
 /**
@@ -205,9 +204,6 @@ function isComposeFont(v: unknown): v is ComposeFont {
 function isComposeSize(v: unknown): v is ComposeSize {
   return typeof v === "number" && (COMPOSE_SIZES as readonly number[]).includes(v);
 }
-function isSignatureMode(v: unknown): v is SignatureMode {
-  return v === "off" || v === "newChat" || v === "always";
-}
 function sanitizeSignatures(raw: unknown[]): SignatureItem[] {
   const out: SignatureItem[] = [];
   for (const item of raw.slice(0, 12)) {
@@ -215,7 +211,9 @@ function sanitizeSignatures(raw: unknown[]): SignatureItem[] {
       const r = item as Record<string, unknown>;
       const id = typeof r.id === "string" ? r.id.slice(0, 64) : "";
       const name = typeof r.name === "string" ? r.name.slice(0, 80) : "";
-      const body = typeof r.body === "string" ? r.body.slice(0, 2000) : "";
+      // 4000, not 2000: a signature is rich now, and its markup counts against
+      // the same limit as its words.
+      const body = typeof r.body === "string" ? r.body.slice(0, 4000) : "";
       if (id) out.push({ id, name, body });
     }
   }
@@ -232,28 +230,25 @@ export function activeSignatureBody(p: Prefs): string {
 }
 
 /** The signature text to append given the mode, or "" if none applies. */
-export function signatureToAppend(p: Prefs, isNewConversation: boolean): string {
-  if (p.signatureMode === "off") return "";
-  if (p.signatureMode === "newChat" && !isNewConversation) return "";
-  return activeSignatureBody(p);
-}
-
-/** Wrap a plain-text body in the user's default font/size/color so a new
- *  conversation looks like their chosen style. Returns null when no style is set
- *  (the caller then sends plain text only). */
-export function styledBodyHtml(p: Prefs, text: string): string | null {
-  const parts: string[] = [];
-  const ff = fontFamilyFor(p.composeFont);
-  if (ff) parts.push(`font-family:${ff}`);
-  if (p.composeSize) parts.push(`font-size:${p.composeSize}px`);
-  if (p.composeColor) parts.push(`color:${p.composeColor}`);
-  if (!parts.length) return null;
-  const esc = text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/\n/g, "<br>");
-  return `<div style="${parts.join(";")}">${esc}</div>`;
+/**
+ * The active signature as HTML, ready to be inserted.
+ *
+ * Signatures used to be plain text appended by the app at send time, in one of
+ * three modes. They are now rich, and nothing appends them: the only way one
+ * reaches a message is the "sign" button in the expanded composer, where the
+ * person can see what they are adding and where it goes. A signature on every
+ * chat message is an email habit, not a chat one, and the mode that decided it
+ * for you was a setting standing in for a decision you are better placed to
+ * make per message.
+ *
+ * Bodies saved before that are plain text, so anything with no tag in it is
+ * read as text and escaped. A signature that is literally "<3" survives: the
+ * test asks for a tag name after the "<".
+ */
+export function activeSignatureHtml(p: Prefs): string {
+  const body = activeSignatureBody(p);
+  if (!body) return "";
+  return /<[a-z][\s\S]*>/i.test(body) ? body : textToHtml(body);
 }
 
 export function isLocale(v: unknown): v is Locale {
@@ -323,7 +318,6 @@ export function sanitizePrefs(raw: unknown): Partial<Prefs> {
     if (r.activeSignatureId === null || typeof r.activeSignatureId === "string")
       out.activeSignatureId =
         typeof r.activeSignatureId === "string" ? r.activeSignatureId.slice(0, 64) : null;
-    if (isSignatureMode(r.signatureMode)) out.signatureMode = r.signatureMode;
   }
   return out;
 }

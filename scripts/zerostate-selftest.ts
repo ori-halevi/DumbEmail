@@ -16,7 +16,7 @@ import { messageDTO } from "../src/lib/api/serialize";
 import { formatBytes } from "../src/lib/utils";
 import type { MessageRow } from "../src/lib/db/types";
 import { sanitizeEmailHtml } from "../src/lib/mail/html";
-import { stripThemeColors } from "../src/lib/mail/outgoing";
+import { htmlToText, stripThemeColors } from "../src/lib/mail/outgoing";
 import { findLinks, firstUrl, linkifyHtml } from "../src/lib/mail/linkify";
 import { formatHebrewDateTime } from "../src/lib/mail/hebrew-date";
 import { LOCATOR_PARAMS, parseLocator, threadKeyCandidates } from "../src/lib/native/mail-locator";
@@ -815,6 +815,38 @@ function checkWatermark() {
 // and the worker is a COPY in public/ rather than something the bundler
 // resolves. A dependency bump would therefore break every file preview, at
 // runtime, on the phone — with nothing in the build to say so.
+// The text part of a mail is a real reader's view, not a leftover.
+//
+// A notification preview, a watch, a screen reader and a plain-text client all
+// read it. A list that lost its bullets and a link that lost its address are
+// worse than no formatting at all, so the conversion keeps both.
+function checkPlainTextPart() {
+  console.log("");
+  console.log("the plain-text part of a composed mail:");
+
+  check("lines and bullets survive", () => {
+    const out = htmlToText("<div>\u05e9\u05dc\u05d5\u05dd<br>\u05e8\u05d1</div><ul><li>\u05d0\u05d7\u05ea</li><li>\u05e9\u05ea\u05d9\u05d9\u05dd</li></ul>");
+    if (!out.includes("\u2022 \u05d0\u05d7\u05ea")) throw new Error(JSON.stringify(out));
+    if (!out.includes("\u05e9\u05dc\u05d5\u05dd\n\u05e8\u05d1")) throw new Error(JSON.stringify(out));
+  });
+  check("a link keeps its address", () => {
+    const out = htmlToText('<a href="https://example.com/x">the page</a>');
+    if (out !== "the page (https://example.com/x)") throw new Error(JSON.stringify(out));
+  });
+  check("a link that IS its address is not doubled", () => {
+    const out = htmlToText('<a href="https://example.com">https://example.com</a>');
+    if (out !== "https://example.com") throw new Error(JSON.stringify(out));
+  });
+  check("entities come back as characters", () => {
+    const out = htmlToText("a &amp; b &nbsp;&lt;c&gt;");
+    if (out !== "a & b  <c>") throw new Error(JSON.stringify(out));
+  });
+  check("formatting leaves no residue", () => {
+    const out = htmlToText('<b style="color:red">x</b><span>y</span>');
+    if (out !== "xy") throw new Error(JSON.stringify(out));
+  });
+}
+
 // A theme colour is not a design decision, and must not reach a mailbox.
 //
 // The canvas rule reads `color:` in a body as "the writer chose a design". The
@@ -1301,6 +1333,7 @@ async function main() {
   checkPdfWorker();
   checkLegacyFontTag();
   checkOutgoingThemeColors();
+  checkPlainTextPart();
   checkCalendarAttachment();
   checkByteDirection();
 

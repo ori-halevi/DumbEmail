@@ -116,9 +116,9 @@ import { formatTime, formatDaySeparator, formatListStamp, intlLocale, sameDay } 
 import type { ShelfDraftDTO } from "@/lib/client/local-first";
 import { dropThread, getMessages, getThreads, pruneMessages, saveMessages } from "@/lib/client/snapshot";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
-import { fontFamilyFor, signatureToAppend, dirFor } from "@/lib/prefs/prefs";
+import { fontFamilyFor, dirFor } from "@/lib/prefs/prefs";
 import { SelectionFormatBar } from "@/components/ui/SelectionFormatBar";
-import { stripThemeColors } from "@/lib/mail/outgoing";
+import { composedBodyHtml } from "@/lib/mail/outgoing";
 import { ExpandedComposer } from "@/components/screens/ExpandedComposer";
 import { HtmlBody } from "@/components/email/HtmlBody";
 import { LinkedText } from "@/components/email/LinkedText";
@@ -1662,19 +1662,16 @@ export function ChatScreen({
     return root.innerHTML;
   }
 
-  // Carry the default styling + signature into the HTML the recipient receives.
-  function buildSendHtml(innerHtml: string, sig: string): string {
-    // The editor's own leftovers first: a `color: var(--fg)` it copied out of
-    // the theme while making a list means nothing in a mailbox, and would put
-    // the message on the paper canvas for no reason (see stripThemeColors).
-    let h = stripThemeColors(innerHtml);
-    if (sig) h = `${h}<br><br>${escapeHtml(sig).replace(/\n/g, "<br>")}`;
-    const parts: string[] = [];
-    const ff = fontFamilyFor(prefs.composeFont);
-    if (ff) parts.push(`font-family:${ff}`);
-    if (prefs.composeSize) parts.push(`font-size:${prefs.composeSize}px`);
-    if (prefs.composeColor) parts.push(`color:${prefs.composeColor}`);
-    return parts.length ? `<div style="${parts.join(";")}">${h}</div>` : h;
+  // Carry the default styling into the HTML the recipient receives. The
+  // cleaning and the wrapper are shared with every other composer in the app
+  // (see composedBodyHtml) — they used to be written twice and had already
+  // drifted apart.
+  function buildSendHtml(innerHtml: string): string {
+    return composedBodyHtml(innerHtml, {
+      fontFamily: fontFamilyFor(prefs.composeFont),
+      fontSizePx: prefs.composeSize,
+      color: prefs.composeColor,
+    });
   }
 
   // Actually send a held message. `silent` (on unmount) sends without touching
@@ -1768,9 +1765,8 @@ export function ChatScreen({
       setError(null);
       // Preserve order: flush any held reply send before the forward.
       flushPendingNow();
-      const sig = signatureToAppend(prefs, false);
-      const text = noteText ? (sig ? `${noteText}\n\n${sig}` : noteText) : "";
-      const html = noteText ? buildSendHtml(noteHtml, sig) : null;
+      const text = noteText;
+      const html = noteText ? buildSendHtml(noteHtml) : null;
       const note = text ? { text, html } : undefined;
 
       // Draft chat ("create & enter"): the conversation doesn't exist yet, so forward
@@ -1866,15 +1862,13 @@ export function ChatScreen({
         return;
       }
       try {
-        const dsig = signatureToAppend(prefs, false);
-        const dtext = dsig ? (text ? `${text}\n\n${dsig}` : dsig) : text;
         const res = await api.compose({
           to,
           subject: sharedSubjectRef.current ?? "",
           // The text part must be non-empty; fall back to the filenames, exactly
           // as the normal send below does.
-          body: dtext || files.map((f) => f.name).join(", "),
-          bodyHtml: text || dsig ? buildSendHtml(text ? html : "", dsig) : null,
+          body: text || files.map((f) => f.name).join(", "),
+          bodyHtml: text ? buildSendHtml(html) : null,
           files: files.length ? files : undefined,
         });
         if (el) el.innerHTML = "";
@@ -1894,12 +1888,11 @@ export function ChatScreen({
     // Hold the send briefly so it can be undone (Gmail-style). If a previous
     // send is still in its undo window, flush it first so nothing is lost.
     flushPendingNow();
-    // Append the signature (when the mode says to) and carry the default text
-    // styling into the HTML so the recipient sees the same.
-    const sig = signatureToAppend(prefs, false);
-    const bodyText = sig ? (text ? `${text}\n\n${sig}` : sig) : text;
-    const sendBody = bodyText || files.map((f) => f.name).join(", ");
-    const sendHtml = text || sig ? buildSendHtml(text ? html : "", sig) : null;
+    // Carry the default text styling into the HTML so the recipient sees the
+    // same. Nothing is appended: a signature is added by hand, in the expanded
+    // composer, where it can be seen before it goes.
+    const sendBody = text || files.map((f) => f.name).join(", ");
+    const sendHtml = text ? buildSendHtml(html) : null;
     pendingPayloadRef.current = {
       // The text part must be non-empty; fall back to the filenames.
       body: sendBody,
@@ -3621,7 +3614,7 @@ export function ChatScreen({
             setComposerEmpty((el.innerText ?? "").trim().length === 0);
             scheduleDraftSave();
           }}
-          buildPreview={(html) => buildSendHtml(html, signatureToAppend(prefs, false))}
+          buildPreview={(html) => buildSendHtml(html)}
           onAttach={() =>
             finePointer ? fileInputRef.current?.click() : setAttachMenuOpen(true)
           }

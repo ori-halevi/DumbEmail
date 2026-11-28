@@ -30,6 +30,17 @@ import { AppLink } from "@/components/AppLink";
 import { LogoutDialog } from "@/components/LogoutDialog";
 import { WipeDialog } from "@/components/WipeDialog";
 import { Flag } from "@/components/ui/Flag";
+import { ExpandedComposer } from "@/components/screens/ExpandedComposer";
+import { sanitizeEmailHtml } from "@/lib/mail/html";
+import { textToHtml } from "@/lib/mail/outgoing";
+
+/** A signature body as HTML. Bodies saved before signatures were rich are
+ *  plain text, so anything with no tag in it is read as text and escaped —
+ *  the same rule as activeSignatureHtml, and the only migration there is. */
+function signatureBodyHtml(body: string): string {
+  if (!body) return "";
+  return /<[a-z][\s\S]*>/i.test(body) ? body : textToHtml(body);
+}
 import { usePrefs } from "@/components/prefs/PrefsProvider";
 import { api } from "@/lib/client/api";
 import { useSyncHealth } from "@/lib/client/sync-health";
@@ -46,7 +57,6 @@ import {
   type UndoSeconds,
   type ComposeSize,
   type SignatureItem,
-  type SignatureMode,
 } from "@/lib/prefs/prefs";
 import { avatarColor, displayNameFor } from "@/lib/utils";
 import { STATUS_COLOR, STATUS_KEY } from "@/lib/client/account-status";
@@ -164,6 +174,11 @@ export function SettingsScreen({
       activeSignatureId: prefs.activeSignatureId ?? id,
     });
   }
+  // Which signature is open for editing — one at a time, because the editor
+  // is a page-sized surface and two of them side by side is a form, not a
+  // choice.
+  const [editingSig, setEditingSig] = useState<string | null>(null);
+
   function updateSignature(id: string, patch: Partial<SignatureItem>) {
     update({ signatures: prefs.signatures.map((s) => (s.id === id ? { ...s, ...patch } : s)) });
   }
@@ -563,31 +578,6 @@ export function SettingsScreen({
             </p>
           </div>
 
-          {/* Signature mode */}
-          <div className="px-4 py-3" style={{ borderBottom: "1px solid var(--border)" }}>
-            <div className="mb-2 text-[0.8125rem] font-medium">{t("settings.sig.mode")}</div>
-            <div className="flex flex-wrap gap-2">
-              {(["off", "newChat", "always"] as SignatureMode[]).map((m) => {
-                const selected = prefs.signatureMode === m;
-                return (
-                  <button
-                    key={m}
-                    onClick={() => update({ signatureMode: m })}
-                    aria-pressed={selected}
-                    className="rounded-full px-3 py-1.5 text-[0.8125rem]"
-                    style={{
-                      border: `1px solid ${selected ? "var(--accent)" : "var(--border)"}`,
-                      background: selected ? "var(--accent)" : "transparent",
-                      color: selected ? "#fff" : "var(--fg)",
-                    }}
-                  >
-                    {t(`settings.sig.mode.${m}`)}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
           {/* Signatures list */}
           <div className="px-4 py-3">
             <div className="mb-2 flex items-center justify-between">
@@ -649,15 +639,48 @@ export function SettingsScreen({
                           <Trash2 className="h-4 w-4" style={{ color: "#ef4444" }} />
                         </button>
                       </div>
-                      <textarea
-                        value={sig.body}
-                        onChange={(e) => updateSignature(sig.id, { body: e.target.value.slice(0, 2000) })}
-                        placeholder={t("settings.sig.bodyPlaceholder")}
-                        dir="auto"
-                        rows={3}
-                        className="w-full resize-none rounded px-2 py-1.5 text-sm outline-none"
-                        style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
-                      />
+                      {/* A signature is rich now, and it is edited in the same
+                          surface a message is — one editor in the app, so what
+                          you see here is what the recipient gets. Shown as it
+                          will look until you open it; the raw markup is never
+                          put in front of anyone. */}
+                      {editingSig === sig.id ? (
+                        <ExpandedComposer
+                          initialHtml={signatureBodyHtml(sig.body)}
+                          onSync={(html) => updateSignature(sig.id, { body: html.slice(0, 4000) })}
+                          onClose={() => setEditingSig(null)}
+                        />
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setEditingSig(sig.id)}
+                          className="w-full rounded px-2 py-1.5 text-start text-sm"
+                          style={{
+                            background: "var(--chat-panel)",
+                            border: "1px solid var(--border)",
+                            minHeight: "3.5rem",
+                          }}
+                        >
+                          {sig.body.trim() ? (
+                            <span
+                              className="email-html block"
+                              dir="auto"
+                              // The signature's own markup, through the same
+                              // sanitizer every incoming mail passes — it is
+                              // the person's own text, but the rule that
+                              // nothing unsanitized is ever rendered has no
+                              // exceptions.
+                              dangerouslySetInnerHTML={{
+                                __html: sanitizeEmailHtml(signatureBodyHtml(sig.body)),
+                              }}
+                            />
+                          ) : (
+                            <span style={{ color: "var(--muted)" }}>
+                              {t("settings.sig.bodyPlaceholder")}
+                            </span>
+                          )}
+                        </button>
+                      )}
                     </li>
                   );
                 })}

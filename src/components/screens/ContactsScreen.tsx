@@ -4,7 +4,7 @@ import { useCallbackRef } from "@/components/util/useCallbackRef";
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { RefreshCw, Search, Loader2, Mail, MailOpen, History, AlertCircle, MessageSquare, MessagesSquare, MessageSquarePlus, Megaphone, Bot, MoreVertical, Pin, Bell, BellOff, Archive, ArchiveRestore, Clock, X, Check, MailX, Bookmark, Star, Users, Pencil, UserPlus, Send, ChevronRight, ArrowUp, Trash2, FolderClosed } from "lucide-react";
+import { RefreshCw, Search, Loader2, Mail, MailOpen, History, AlertCircle, MessageSquare, MessagesSquare, MessageSquarePlus, Megaphone, Bot, MoreVertical, Pin, Bell, BellOff, Archive, ArchiveRestore, Clock, X, Check, MailX, Bookmark, Star, Users, Pencil, UserPlus, Send, ChevronRight, ArrowUp, Trash2, FolderClosed, Type } from "lucide-react";
 import { api } from "@/lib/client/api";
 import { openExternal } from "@/lib/client/external-links";
 import type { ContactDTO, FolderMessageBodyDTO, FolderMessageDTO, GroupThreadDTO, SearchResultDTO } from "@/lib/api/dto";
@@ -34,7 +34,9 @@ import { SelectionAction } from "@/components/ui/SelectionBar";
 import { SwapSlot } from "@/components/ui/SwapSlot";
 import { useMultiSelect } from "@/components/util/useMultiSelect";
 import { usePrefs, useT } from "@/components/prefs/PrefsProvider";
-import { signatureToAppend, styledBodyHtml, dirFor } from "@/lib/prefs/prefs";
+import { fontFamilyFor, dirFor } from "@/lib/prefs/prefs";
+import { composedBodyHtml, htmlToText, textToHtml } from "@/lib/mail/outgoing";
+import { ExpandedComposer } from "@/components/screens/ExpandedComposer";
 import type { TFunction } from "@/lib/i18n";
 import { formatListStamp } from "@/lib/client/format";
 import { dropContact, dropThread, getInbox, saveInbox } from "@/lib/client/snapshot";
@@ -3740,6 +3742,11 @@ function ComposeOverlay({
   const [input, setInput] = useState("");
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
+  // The same message, formatted. Null until the expanded composer has been
+  // used: a plain first line stays a plain-text mail, and only what the person
+  // actually styled brings an HTML part with it.
+  const [bodyHtml, setBodyHtml] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(false);
   const [showSubject, setShowSubject] = useState(false);
   const [sending, setSending] = useState(false);
   // Synchronous double-submit guard: the `sending` STATE updates async, so a fast
@@ -3859,16 +3866,22 @@ function ComposeOverlay({
     sendingRef.current = true;
     setSending(true);
     setError(null);
-    // Append the active signature to the first message of a new conversation
-    // (honouring the off / new-chat / always mode chosen in Settings).
-    const sig = signatureToAppend(prefs, true);
-    const finalBody = sig ? `${body.trim()}\n\n${sig}` : body.trim();
+    // No signature is appended here any more: it is added by hand, from the
+    // expanded composer's own button, and only where the person asked for it.
+    const finalBody = body.trim();
+    const composedStyle = {
+      fontFamily: fontFamilyFor(prefs.composeFont),
+      fontSizePx: prefs.composeSize,
+      color: prefs.composeColor,
+    };
     try {
       const res = await api.compose({
         to: recips.map((r) => ({ address: r.address, name: r.name })),
         subject: subject.trim(),
         body: finalBody,
-        bodyHtml: styledBodyHtml(prefs, finalBody),
+        bodyHtml: bodyHtml
+          ? composedBodyHtml(bodyHtml, composedStyle)
+          : composedBodyHtml(textToHtml(finalBody), composedStyle),
       });
       router.push(`/chats/${res.contactId}/${res.threadId}`);
     } catch (e) {
@@ -3961,10 +3974,51 @@ function ComposeOverlay({
           </button>
         )}
 
+        {/* The expanded surface takes the row's place here exactly as it does
+            in a conversation — same component, same rules — so the first
+            message of a chat can be written with the same tools as the
+            hundredth. */}
+        {expanded ? (
+          <ExpandedComposer
+            initialHtml={bodyHtml ?? textToHtml(body)}
+            onSync={(html) => {
+              setBodyHtml(html);
+              setBody(htmlToText(html));
+            }}
+            buildPreview={(html) =>
+              composedBodyHtml(html, {
+                fontFamily: fontFamilyFor(prefs.composeFont),
+                fontSizePx: prefs.composeSize,
+                color: prefs.composeColor,
+              })
+            }
+            onClose={() => setExpanded(false)}
+            onSend={() => {
+              setExpanded(false);
+              void submit();
+            }}
+          />
+        ) : (
         <div className="flex items-end gap-2 px-2 py-2" style={{ background: "var(--chat-header)" }}>
+          <button
+            type="button"
+            onPointerDown={(e) => e.preventDefault()}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setExpanded(true)}
+            className="mb-2 shrink-0"
+            aria-label={t("chat.expanded.open")}
+            title={t("chat.expanded.open")}
+          >
+            <Type className="h-5 w-5" style={{ color: "var(--muted)" }} />
+          </button>
           <textarea
             value={body}
-            onChange={(e) => setBody(e.target.value)}
+            onChange={(e) => {
+              setBody(e.target.value);
+              // Typed plain text replaces whatever was styled before: the
+              // field the person is looking at is the message.
+              setBodyHtml(null);
+            }}
             onKeyDown={(e) => {
               // The shared send-key policy — identical to the chat composer's
               // (Ctrl+Enter hatch, desktop-only Enter-to-send, IME-safe), so
@@ -3993,6 +4047,7 @@ function ComposeOverlay({
             {sending ? <Loader2 className="h-5 w-5 animate-spin" /> : <Send className="h-5 w-5" />}
           </button>
         </div>
+        )}
       </div>
     );
   }
@@ -4150,14 +4205,47 @@ function ComposeOverlay({
               style={{ borderBottom: "1px solid var(--border)" }}
             />
 
-            {/* Body */}
-            <textarea
-              value={body}
-              onChange={(e) => setBody(e.target.value)}
-              placeholder={t("chats.bodyPlaceholder")}
-              dir="auto"
-              className="min-h-[180px] w-full resize-none bg-transparent px-3 py-3 text-sm outline-none"
-            />
+            {/* Body — plain, with the expanded surface one tap away. */}
+            {expanded ? (
+              <ExpandedComposer
+                initialHtml={bodyHtml ?? textToHtml(body)}
+                onSync={(html) => {
+                  setBodyHtml(html);
+                  setBody(htmlToText(html));
+                }}
+                buildPreview={(html) =>
+                  composedBodyHtml(html, {
+                    fontFamily: fontFamilyFor(prefs.composeFont),
+                    fontSizePx: prefs.composeSize,
+                    color: prefs.composeColor,
+                  })
+                }
+                onClose={() => setExpanded(false)}
+              />
+            ) : (
+              <div className="relative">
+                <textarea
+                  value={body}
+                  onChange={(e) => {
+                    setBody(e.target.value);
+                    setBodyHtml(null);
+                  }}
+                  placeholder={t("chats.bodyPlaceholder")}
+                  dir="auto"
+                  className="min-h-[180px] w-full resize-none bg-transparent px-3 py-3 pb-10 text-sm outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setExpanded(true)}
+                  aria-label={t("chat.expanded.open")}
+                  title={t("chat.expanded.open")}
+                  className="absolute bottom-2 end-3 flex h-8 w-8 items-center justify-center rounded-lg"
+                  style={{ color: "var(--muted)" }}
+                >
+                  <Type className="h-4 w-4" />
+                </button>
+              </div>
+            )}
           </>
         )}
 
