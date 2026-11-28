@@ -1305,18 +1305,32 @@ export function ChatScreen({
     sharedSubjectRef.current = sh.target?.subject ?? sh.subject;
     sharedToRef.current = sh.recipient;
     setFiles(sh.files);
-    if (sh.body) {
-      el.innerText = sh.body;
-      setComposerEmpty(false);
-    }
-    // Leaving without sending drops the DESTINATION but keeps the payload, so
-    // the share screen can offer it somewhere else. Without this the aim would
-    // outlive the visit and re-attach these files the next time this same
-    // conversation was opened, long after the share was forgotten.
+    // The share owns the composer on arrival, so a share with no text of its own
+    // CLEARS it rather than leaving a stale note from an abandoned "create &
+    // enter" forward sitting above the files (a draft chat restores that note on
+    // mount, just above).
+    el.innerText = sh.body;
+    setComposerEmpty(!sh.body);
+    // `channelWriting` is a dependency because a channel has no composer until the
+    // person asks to write anyway: without it the share was dropped on the floor
+    // the moment the destination happened to be a channel, with no way back to it.
+  }, [threadId, loading, channelWriting]);
+
+  // Leaving the conversation without sending drops the DESTINATION but keeps the
+  // payload, so the share screen can offer it somewhere else — and so the aim does
+  // not outlive the visit and re-attach these files the next time this same
+  // conversation is opened, long after the share was forgotten.
+  //
+  // Its OWN effect, keyed on the thread alone. As the pickup's cleanup it also ran
+  // on every `loading` flip, which happens DURING the visit (the chat sets it false
+  // as it mounts) — so the aim was gone before the send could see it, the send's
+  // `clearPendingShare` never fired, and the share was offered all over again as
+  // soon as the person stepped back.
+  useEffect(() => {
     return () => {
       if (shareFor(threadId)) clearShareTarget();
     };
-  }, [threadId, loading]);
+  }, [threadId]);
 
   // In-chat search: ids of messages matching the query (in order).
   const matches = useMemo(() => {
@@ -1826,8 +1840,18 @@ export function ChatScreen({
     // but the person is already looking at the chat rather than at the screen they
     // pressed send on, which was the whole complaint.
     if (isDraft) {
-      const to = sharedToRef.current;
-      if (!to) {
+      // The recipient bar is the source of truth here too. A draft chat still
+      // offers "add someone", and whoever it ends up showing is who the mail must
+      // go to — reading only the share's recipient turned an added person into a
+      // chip that was silently dropped on send.
+      const bar = recipientsDirty
+        ? recipients
+            .map((r) => ({ address: r.address ?? "", name: r.name ?? null }))
+            .filter((r) => r.address)
+        : [];
+      const shared = sharedToRef.current;
+      const to = bar.length ? bar : shared ? [{ address: shared.address, name: shared.name }] : [];
+      if (!to.length) {
         setError(t("chat.pickRecipient"));
         sendStagingRef.current = false;
         return;
@@ -1836,7 +1860,7 @@ export function ChatScreen({
         const dsig = signatureToAppend(prefs, false);
         const dtext = dsig ? (text ? `${text}\n\n${dsig}` : dsig) : text;
         const res = await api.compose({
-          to: [to],
+          to,
           subject: sharedSubjectRef.current ?? "",
           // The text part must be non-empty; fall back to the filenames, exactly
           // as the normal send below does.
@@ -1848,6 +1872,7 @@ export function ChatScreen({
         setComposerEmpty(true);
         setFiles([]);
         clearPendingShare();
+        clearDraftNote(); // conversation created — the staged note is consumed
         router.replace(`/chats/${res.contactId}/${res.threadId}`);
       } catch (e) {
         setError(e instanceof Error ? e.message : t("chat.sendFailedRetry"));
@@ -1890,8 +1915,10 @@ export function ChatScreen({
     const tempId = `pending:${crypto.randomUUID()}`;
     pendingTempIdRef.current = tempId;
     // The share that put these files here has been acted on — it must not be
-    // offered again, nor re-attach itself on a later visit.
-    if (shareFor(threadId)) clearPendingShare();
+    // offered again, nor re-attach itself on a later visit. Asked of our OWN ref,
+    // not of the store: the aim is cleared when this conversation is left, and
+    // nothing says the store still points here by the time send runs.
+    if (consumedShareRef.current === threadId) clearPendingShare();
     mergeIn([buildOptimistic(tempId, sendBody, sendHtml, replyTo, files.length)]);
     el.innerHTML = "";
     // Stay neutral toward the on-screen keyboard: only put the caret back in the

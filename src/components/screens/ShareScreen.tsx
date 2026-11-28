@@ -22,6 +22,7 @@ import {
   setPendingShare,
   setShareRecipient,
   setShareTarget,
+  type PendingShare,
   type ShareRecipient,
 } from "@/lib/client/pending-share";
 import { Avatar } from "@/components/Avatar";
@@ -60,56 +61,68 @@ export function ShareScreen({ accountEmail }: { accountEmail: string }) {
   const [topics, setTopics] = useState<ThreadDTO[] | null>(null);
   const [name, setName] = useState("");
 
-  // Read the share once, and keep it in the store for the whole flow.
-  //
-  // Coming BACK from a conversation the person decided against re-mounts this
-  // screen, and the bridge has nothing left to give — the staged copies were
-  // deleted as they were read. So the store is asked first, and answers with the
-  // same files and the same recipient, which is what makes Back land on the topic
-  // list rather than on an empty screen.
+  // Read the share once, and keep it in the store for the whole flow — the staged
+  // copies are deleted as they are read, so the store is the only lasting copy.
   useEffect(() => {
     let alive = true;
     (async () => {
       const held = getPendingShare();
-      const [share, list] = await Promise.all([
-        held ? null : takePendingShare().catch(() => null),
+      // The bridge is ALWAYS asked, even while a share is parked: a payload waiting
+      // there is one the OS has just handed over, and it wins. Asking the store
+      // first instead meant that leaving this screen with the hardware button —
+      // which parks the share and clears nothing — made the NEXT share show the
+      // PREVIOUS one's files, the new payload never read, because a second share is
+      // a client-side push with no reload to re-run anything.
+      const [taken, list] = await Promise.all([
+        takePendingShare().catch(() => null),
         api.contacts().catch(() => ({ contacts: [] as ContactDTO[] })),
       ]);
-      if (!alive) return;
-      setContacts(list.contacts ?? []);
-
-      if (held) {
-        setFiles(held.files);
-        setPicked(held.recipient);
-        setName(held.subject);
-        setStage(held.recipient ? "topic" : "who");
-        setLoading(false);
-        return;
-      }
       // The title counts too: an app that shares a page often sends a subject
       // and nothing else, and treating that as "nothing was shared" sent the
       // person back to the chat list from a share they had just made.
-      if (!share || (!share.files.length && !share.text && !share.url && !share.title)) {
+      const fresh =
+        taken && (taken.files.length || taken.text || taken.url || taken.title) ? taken : null;
+
+      // Into the store BEFORE the alive guard, deliberately: the staged copies are
+      // deleted as they are read, so a Strict-Mode double run that dropped the
+      // payload here had nothing left to read on its second pass and bounced the
+      // person to the chat list — in dev only, and for nothing.
+      let use: PendingShare | null = held;
+      if (fresh) {
+        const accepted: File[] = [];
+        let running = 0;
+        for (const f of fresh.files) {
+          if (running + f.size > MAX_ATTACH_BYTES) break; // mirror the ~18MB send cap
+          running += f.size;
+          accepted.push(f);
+        }
+        use = {
+          recipient: null,
+          subject: fresh.title ?? "",
+          body: [fresh.text, fresh.url].filter(Boolean).join("\n").trim(),
+          files: accepted,
+          target: null,
+        };
+        setPendingShare(use);
+      }
+
+      if (!alive) return;
+      setContacts(list.contacts ?? []);
+      if (!use) {
         router.replace("/chats");
         return;
       }
-      const accepted: File[] = [];
-      let running = 0;
-      for (const f of share.files) {
-        if (running + f.size > MAX_ATTACH_BYTES) break; // mirror the ~18MB send cap
-        running += f.size;
-        accepted.push(f);
-      }
-      const body = [share.text, share.url].filter(Boolean).join("\n").trim();
-      setFiles(accepted);
-      setName(share.title ?? "");
-      setPendingShare({
-        recipient: null,
-        subject: share.title ?? "",
-        body,
-        files: accepted,
-        target: null,
-      });
+      // Coming BACK from a conversation the person decided against re-mounts this
+      // screen, and the bridge has nothing left to give — so the parked share
+      // answers with the same files and the same recipient, which is what makes
+      // Back land on the topic list rather than on an empty screen. The stage
+      // mirrors `pick`: a hand-typed address has no contact row and therefore no
+      // topics to choose between, and sending it to the topic question left it
+      // spinning on a list that could never arrive.
+      setFiles(use.files);
+      setPicked(use.recipient);
+      setName(use.subject);
+      setStage(use.recipient ? (use.recipient.contactId ? "topic" : "name") : "who");
       setLoading(false);
     })();
     return () => {
