@@ -36,9 +36,8 @@ import { useMultiSelect } from "@/components/util/useMultiSelect";
 import { usePrefs, useT } from "@/components/prefs/PrefsProvider";
 import { fontFamilyFor, dirFor } from "@/lib/prefs/prefs";
 import { composedBodyHtml, htmlToText, textToHtml } from "@/lib/mail/outgoing";
-import { ExpandedComposer } from "@/components/screens/ExpandedComposer";
-import { AttachInput, AttachStrip, useAttachments } from "@/components/ui/AttachFiles";
 import { DRAFT_THREAD, stageNewConversation } from "@/lib/client/pending-new";
+import { NameConversation } from "@/components/ui/NameConversation";
 import type { TFunction } from "@/lib/i18n";
 import { formatListStamp } from "@/lib/client/format";
 import { dropContact, dropThread, getInbox, saveInbox } from "@/lib/client/snapshot";
@@ -3742,16 +3741,15 @@ function ComposeOverlay({
     initialEmail ? [{ address: initialEmail.toLowerCase(), name: null }] : [],
   );
   const [input, setInput] = useState("");
-  const [subject, setSubject] = useState("");
-  const [body, setBody] = useState("");
-  // The same message, formatted. Null until the expanded composer has been
-  // used: a plain first line stays a plain-text mail, and only what the person
-  // actually styled brings an HTML part with it.
-  const [bodyHtml, setBodyHtml] = useState<string | null>(null);
-  const [expanded, setExpanded] = useState(false);
-  const attach = useAttachments();
+  // The conversation being named, once the people are chosen. Held here so
+  // Back out of the naming step comes back to the picker, with everything
+  // still where it was.
+  const [naming, setNaming] = useState<{
+    to: { address: string; name: string | null }[];
+    contactId: string;
+    subject: string;
+  } | null>(null);
   const [showSubject, setShowSubject] = useState(false);
-  const [sending, setSending] = useState(false);
   // Synchronous double-submit guard: the `sending` STATE updates async, so a fast
   // double-Enter can pass the disabled check twice and open two conversations.
   const sendingRef = useRef(false);
@@ -3830,14 +3828,10 @@ function ComposeOverlay({
     // message creates it — so the recipient travels in pending-new and the
     // chat builds its header from that.
     if (isDirect && recipients.length === 0) {
-      const target = contactId ?? DRAFT_THREAD;
-      stageNewConversation(target, {
-        to: [{ address: a, name }],
-        subject: "",
-        title: name || a,
-      });
-      router.push(`/chats/${target}/${DRAFT_THREAD}`);
-      onClose();
+      // Naming comes next, as its own step: the subject of the first message
+      // is what the other side will see for this conversation for ever, and
+      // it is the only moment it can honestly be asked (see NameConversation).
+      setNaming({ to: [{ address: a, name }], contactId: contactId ?? DRAFT_THREAD, subject: "" });
       return;
     }
     setRecipients((prev) => (prev.some((r) => r.address === a) ? prev : [...prev, { address: a, name }]));
@@ -3856,63 +3850,31 @@ function ComposeOverlay({
     else setError(t("chats.errInvalidEmail"));
   }
 
-  async function submit() {
-    if (sendingRef.current) return; // a send is already in flight
-    // Fold any half-typed recipient into the list before sending.
-    let recips = recipients;
-    const typed = input.trim().toLowerCase();
-    if (typed) {
-      if (EMAIL_RE.test(typed)) {
-        // Self is allowed: a self-only send is filed as Saved Messages by the server.
-        if (!recips.some((r) => r.address === typed)) recips = [...recips, { address: typed, name: null }];
-      } else if (suggestions.length) {
-        const s = suggestions[0];
-        const a = s.email.toLowerCase();
-        if (!recips.some((r) => r.address === a)) recips = [...recips, { address: a, name: s.name }];
-      } else {
-        setError(t("chats.errInvalidEmail"));
-        return;
-      }
-    }
-    if (recips.length === 0) {
-      setError(t("chats.errNoRecipient"));
-      return;
-    }
-    if (!body.trim() && !attach.files.length) {
-      setError(t("chats.errEmptyBody"));
-      return;
-    }
-    sendingRef.current = true;
-    setSending(true);
-    setError(null);
-    // No signature is appended here any more: it is added by hand, from the
-    // expanded composer's own button, and only where the person asked for it.
-    const finalBody = body.trim();
-    const composedStyle = {
-      fontFamily: fontFamilyFor(prefs.composeFont),
-      fontSizePx: prefs.composeSize,
-      color: prefs.composeColor,
-    };
-    try {
-      const res = await api.compose({
-        to: recips.map((r) => ({ address: r.address, name: r.name })),
-        subject: subject.trim(),
-        body: finalBody,
-        bodyHtml: bodyHtml
-          ? composedBodyHtml(bodyHtml, composedStyle)
-          : composedBodyHtml(textToHtml(finalBody), composedStyle),
-        files: attach.files.length ? attach.files : undefined,
-      });
-      router.push(`/chats/${res.contactId}/${res.threadId}`);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : t("chats.errSendFailed"));
-      setSending(false);
-      sendingRef.current = false; // allow a retry after a failure
-    }
-  }
-
   const isDirect = mode === "direct";
   const groupish = mode === "group" || recipients.length >= 2;
+
+  if (naming) {
+    const who = naming.to.map((r) => r.name || r.address).join(", ");
+    return (
+      <NameConversation
+        value={naming.subject}
+        onChange={(next) => setNaming((cur) => (cur ? { ...cur, subject: next } : cur))}
+        who={who}
+        isGroup={naming.to.length > 1}
+        onBack={() => setNaming(null)}
+        onDone={() => {
+          const subject = naming.subject.trim();
+          stageNewConversation(naming.contactId, {
+            to: naming.to,
+            subject,
+            title: who,
+          });
+          router.push(`/chats/${naming.contactId}/${DRAFT_THREAD}`);
+          onClose();
+        }}
+      />
+    );
+  }
 
   return (
     <div className="m-screen fixed inset-0 z-50 flex flex-col" style={{ background: "var(--chat-panel)" }}>
@@ -3924,15 +3886,18 @@ function ComposeOverlay({
           <X className="h-5 w-5" />
         </button>
         <span className="flex-1 font-semibold">{groupish ? t("chats.newGroup") : t("chats.newChat")}</span>
-        {!isDirect && (
+        {/* Not "send": the people are chosen here, the name is the next step,
+            and the message itself is written in the conversation like any
+            other. */}
+        {!isDirect && recipients.length > 0 && (
           <button
-            onClick={submit}
-            disabled={sending}
-            className="flex items-center gap-1.5 rounded-full px-4 py-1.5 text-sm font-semibold text-white disabled:opacity-50"
+            onClick={() =>
+              setNaming({ to: recipients.map((r) => ({ ...r })), contactId: DRAFT_THREAD, subject: "" })
+            }
+            className="flex items-center gap-1.5 rounded-full px-4 py-1.5 text-sm font-semibold text-white"
             style={{ background: "var(--accent)" }}
           >
-            {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-            {t("chats.send")}
+            {t("common.continue")}
           </button>
         )}
       </div>
@@ -4057,76 +4022,10 @@ function ComposeOverlay({
               </ul>
             )}
 
-            {/* Subject — the group name / topic */}
-            <input
-              value={subject}
-              onChange={(e) => setSubject(e.target.value)}
-              placeholder={t("chats.subjectGroupPlaceholder")}
-              dir="auto"
-              className="w-full bg-transparent px-3 py-2.5 text-sm outline-none"
-              style={{ borderBottom: "1px solid var(--border)" }}
-            />
-
-            {/* Body — plain, with the expanded surface one tap away. */}
-            {expanded ? (
-              <ExpandedComposer
-                initialHtml={bodyHtml ?? textToHtml(body)}
-                onSync={(html) => {
-                  setBodyHtml(html);
-                  setBody(htmlToText(html));
-                }}
-                buildPreview={(html) =>
-                  composedBodyHtml(html, {
-                    fontFamily: fontFamilyFor(prefs.composeFont),
-                    fontSizePx: prefs.composeSize,
-                    color: prefs.composeColor,
-                  })
-                }
-                onClose={() => setExpanded(false)}
-                onAttach={attach.open}
-              />
-            ) : (
-              <div className="relative">
-                <textarea
-                  value={body}
-                  onChange={(e) => {
-                    setBody(e.target.value);
-                    setBodyHtml(null);
-                  }}
-                  placeholder={t("chats.bodyPlaceholder")}
-                  dir="auto"
-                  className="min-h-[180px] w-full resize-none bg-transparent px-3 py-3 pb-10 text-sm outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={attach.open}
-                  aria-label={t("chat.attachFile")}
-                  title={t("chat.attachFile")}
-                  className="absolute bottom-2 end-12 flex h-8 w-8 items-center justify-center rounded-lg"
-                  style={{ color: "var(--muted)" }}
-                >
-                  <Paperclip className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setExpanded(true)}
-                  aria-label={t("chat.expanded.open")}
-                  title={t("chat.expanded.open")}
-                  className="absolute bottom-2 end-3 flex h-8 w-8 items-center justify-center rounded-lg"
-                  style={{ color: "var(--muted)" }}
-                >
-                  <Type className="h-4 w-4" />
-                </button>
-              </div>
-            )}
-            <div className="px-3">
-              <AttachInput inputRef={attach.inputRef} onPick={attach.pick} />
-              <AttachStrip files={attach.files} onRemove={attach.remove} />
-            </div>
           </>
         )}
 
-        {(error || attach.error) && (
+        {error && (
           <div
             className="mx-3 my-2 rounded-lg px-3 py-2 text-center text-xs"
             style={{ background: "#fee2e2", color: "#b91c1c" }}

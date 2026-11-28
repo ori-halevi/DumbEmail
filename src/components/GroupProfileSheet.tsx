@@ -20,6 +20,7 @@ import type { AddressDTO, MediaItemDTO, SharedLinkDTO } from "@/lib/api/dto";
 import { Avatar } from "@/components/Avatar";
 import { useRouter } from "next/navigation";
 import { DRAFT_THREAD, stageNewConversation } from "@/lib/client/pending-new";
+import { NameConversation } from "@/components/ui/NameConversation";
 import { RenameSheet } from "@/components/RenameSheet";
 import { MediaGrid, Section, LoadMore, hostOf } from "@/components/ContactProfileSheet";
 import { useOnEscape } from "@/components/util/useOnEscape";
@@ -76,6 +77,11 @@ export function GroupProfileSheet({
 }) {
   const t = useT();
   const router = useRouter();
+  // The member a new conversation is being named for, with what has been
+  // typed so far — Back out of the step keeps it.
+  const [naming, setNaming] = useState<
+    { address: string; name: string | null; shown: string; subject?: string } | null
+  >(null);
   useOnEscape(onClose);
   useBackClose(onClose);
   const [renaming, setRenaming] = useState(false);
@@ -347,18 +353,7 @@ export function GroupProfileSheet({
                 return (
                   <li key={email || i}>
                     <button
-                      onClick={() => {
-                        // Straight into the conversation with them, empty —
-                        // not a form about it. It has no contact row of its
-                        // own until the first message is sent, which is what
-                        // the "new" placeholder in the route stands for.
-                        stageNewConversation(DRAFT_THREAD, {
-                          to: [{ address: email, name: p.name }],
-                          subject: "",
-                          title: shownName,
-                        });
-                        router.push(`/chats/${DRAFT_THREAD}/${DRAFT_THREAD}`);
-                      }}
+                      onClick={() => setNaming({ address: email, name: p.name, shown: shownName })}
                       className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-start active:bg-black/5"
                       aria-label={t("group.messageMember", { name: shownName })}
                     >
@@ -510,6 +505,26 @@ export function GroupProfileSheet({
         )}
       </div>
 
+      {naming && (
+        <NameConversation
+          value={naming.subject ?? ""}
+          onChange={(next) => setNaming((cur) => (cur ? { ...cur, subject: next } : cur))}
+          who={naming.shown}
+          isGroup={false}
+          onBack={() => setNaming(null)}
+          onDone={() => {
+            const subject = (naming.subject ?? "").trim();
+            // No contact row of its own until the first message is sent, which
+            // is what the "new" placeholder in the route stands for.
+            stageNewConversation(DRAFT_THREAD, {
+              to: [{ address: naming.address, name: naming.name }],
+              subject,
+              title: naming.shown,
+            });
+            router.push(`/chats/${DRAFT_THREAD}/${DRAFT_THREAD}`);
+          }}
+        />
+      )}
       {renaming && onRename && (
         <RenameSheet
           title={t("rename.groupTitle")}

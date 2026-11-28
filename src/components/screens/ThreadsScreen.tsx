@@ -29,6 +29,7 @@ import { Avatar } from "@/components/Avatar";
 import { Header } from "@/components/Header";
 import { ContactProfileSheet } from "@/components/ContactProfileSheet";
 import { DRAFT_THREAD, stageNewConversation } from "@/lib/client/pending-new";
+import { NameConversation } from "@/components/ui/NameConversation";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { RenameSheet } from "@/components/RenameSheet";
 import { BottomSheet, SheetRow } from "@/components/ui/BottomSheet";
@@ -76,6 +77,9 @@ export function ThreadsScreen({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showProfile, setShowProfile] = useState(false);
+  // The name for a topic about to be started — null while not naming one.
+  // Held here so Back out of the step keeps what was typed.
+  const [naming, setNaming] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   // "Load older history": a user-initiated remote IMAP search for THIS contact's
   // address, importing conversations the initial/incremental sync hasn't reached yet
@@ -573,20 +577,31 @@ export function ThreadsScreen({
         />
       )}
 
+      {naming !== null && contact && (
+        <NameConversation
+          value={naming}
+          onChange={setNaming}
+          who={contact.customName || contact.name}
+          isGroup={false}
+          onBack={() => setNaming(null)}
+          onDone={() => {
+            stageNewConversation(contact.id, {
+              to: [{ address: contact.email, name: contact.name }],
+              subject: naming.trim(),
+              title: contact.customName || contact.name,
+            });
+            router.push(`/chats/${contact.id}/${DRAFT_THREAD}`);
+          }}
+        />
+      )}
+
       {/* Prominent "open a new topic with this contact" affordance. It does
           not open a form: it opens the CONVERSATION, empty, with the composer
           every other message is written in. The topic only exists in the
           mailbox once the first message is sent (see pending-new). */}
       {contact && !showProfile && !selectionMode && (
         <button
-          onClick={() => {
-            stageNewConversation(contact.id, {
-              to: [{ address: contact.email, name: contact.name }],
-              subject: "",
-              title: contact.customName || contact.name,
-            });
-            router.push(`/chats/${contact.id}/${DRAFT_THREAD}`);
-          }}
+          onClick={() => setNaming("")}
           className="absolute z-20 flex items-center gap-2 rounded-full px-4 py-3 font-semibold text-white shadow-lg active:scale-95"
           style={{ background: "var(--accent)", bottom: "1.25rem", insetInlineEnd: "1.25rem" }}
           aria-label={tr("threads.newTopic")}

@@ -359,10 +359,12 @@ export function ChatScreen({
   // itself is painted as paper.
   const [expandedOpen, setExpandedOpen] = useState(false);
   const [previewHtml, setPreviewHtml] = useState<string | null>(null);
-  // The subject of a conversation that does not exist yet. Email really has
-  // one and the recipient really sees it, so it is a visible field rather
-  // than something guessed from the first line — but it sits quietly above
-  // the composer instead of being a form to fill in before you may type.
+  // The subject this conversation will be sent under. It is CHOSEN BEFORE
+  // entering (see NameConversation) and only read here, because email cannot
+  // honestly offer to change it later: the subject belongs to each message,
+  // a delivered one cannot be edited, and sending the next one under a
+  // different subject makes Gmail show the other side a second conversation.
+  // A field here would have promised otherwise.
   const [draftSubject, setDraftSubject] = useState("");
   // What the person has written in a conversation that does not exist yet,
   // held outside the editor.
@@ -1407,15 +1409,6 @@ export function ChatScreen({
     // person asks to write anyway: without it the share was dropped on the floor
     // the moment the destination happened to be a channel, with no way back to it.
   }, [threadId, loading, channelWriting]);
-
-  // The header follows the subject while it is being typed — the conversation
-  // is being named in front of the person, and a title reading "(no subject)"
-  // over a chat they are in the middle of starting is just the form showing
-  // through again.
-  useEffect(() => {
-    if (!isDraft) return;
-    setThread((prev) => (prev ? { ...prev, subject: draftSubject.trim() || null } : prev));
-  }, [isDraft, draftSubject]);
 
   // A conversation started the ordinary way: the staged recipients become the
   // bar (so "add someone" works on them like anywhere else) and the subject
@@ -3763,26 +3756,6 @@ export function ChatScreen({
               </div>
             </>
           )}
-        </div>
-      )}
-
-      {/* The subject, for a conversation that does not have one yet. Email
-          carries it and the recipient sees it, so it is shown rather than
-          invented — but it is one quiet line above the composer, not a form
-          standing between the person and typing. */}
-      {isDraft && (
-        <div className="px-3 pt-1">
-          <input
-            value={draftSubject}
-            onChange={(e) => {
-              setDraftSubject(e.target.value);
-              updateNewConversation({ subject: e.target.value });
-            }}
-            placeholder={t("threads.subject")}
-            dir="auto"
-            className="w-full bg-transparent py-1 text-[0.8125rem] outline-none"
-            style={{ color: "var(--fg)" }}
-          />
         </div>
       )}
 
