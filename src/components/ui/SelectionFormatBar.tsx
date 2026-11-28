@@ -12,7 +12,6 @@ import {
   Underline,
 } from "lucide-react";
 import { useT } from "@/components/prefs/PrefsProvider";
-import { useBackClose } from "@/components/util/useBackClose";
 import { hasNativeChannel } from "@/lib/client/native-channel";
 
 // The chat-grade formatting bar: it appears when text inside the composer is
@@ -80,12 +79,41 @@ const NO_MARKS: Marks = {
 
 /** The nearest ancestor of the selection with this tag, within the editor. */
 function closestTag(node: Node | null, tag: string, within: HTMLElement): HTMLElement | null {
+  // The bound is a CONTAINMENT test, not "walk up until we meet it". A node
+  // that is not inside the editor at all — a selection in some other field, or
+  // an element that was just detached from the document — never meets `within`
+  // on the way up, so the walk would climb to the document and answer about
+  // something that is not ours. That is not theoretical: clearFormatting
+  // unwraps whatever this returns, and an unwrap of a detached <code> makes no
+  // progress, so the same element came back for ever and the loop hung the
+  // main thread.
+  if (!node || !within.contains(node)) return null;
   let n: Node | null = node;
   while (n && n !== within) {
     if (n instanceof HTMLElement && n.tagName === tag) return n;
     n = n.parentNode;
   }
   return null;
+}
+
+/**
+ * The live selection — but only when it really is inside this editor.
+ *
+ * Every command goes through this first. On the web the bar is only on screen
+ * when a selection inside the composer put it there, so the question looks
+ * settled; in the APK it is not, because the marks live in the SYSTEM's
+ * selection menu, which comes up for any selectable text in the app — a
+ * received message, a search field, a contact's name. Two of the commands
+ * (mono and "regular") edit the DOM directly rather than through
+ * execCommand's own editability check, so without this a mark tapped over a
+ * received bubble would really wrap text React owns, and React would later
+ * throw trying to remove a node that had moved.
+ */
+function rangeInside(editor: HTMLElement | null): Range | null {
+  const sel = typeof window === "undefined" ? null : window.getSelection();
+  if (!editor || !sel || sel.rangeCount === 0 || sel.isCollapsed) return null;
+  const range = sel.getRangeAt(0);
+  return editor.contains(range.commonAncestorContainer) ? range : null;
 }
 
 /** Replace an element with its own children, keeping them selected. */
@@ -125,24 +153,19 @@ export function SelectionFormatBar({
   const [marks, setMarks] = useState<Marks>(NO_MARKS);
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
-  // In the APK this bar does NOT come up by itself: Android already draws its
-  // own toolbar around a selection, and a second one beside it is the thing
-  // this design is getting rid of. There, the system toolbar carries one item
-  // of ours ("עיצוב"), and THAT is what arms this bar. On the web, where no
-  // system toolbar exists, a selection arms it directly.
+  // In the APK this bar does not come up at all: Android already draws its own
+  // toolbar around a selection, the seven marks are items inside THAT menu
+  // (FormatWebView.java), and a second bar beside the system's is the thing
+  // this design set out to remove. On the web, where no system toolbar exists,
+  // a selection brings this one up directly.
   const [native, setNative] = useState(false);
   useEffect(() => setNative(hasNativeChannel()), []);
 
   /** Read the live selection: where it is, and what it already carries. */
   const read = useCallback(() => {
     const editor = editorRef.current;
-    const sel = typeof window === "undefined" ? null : window.getSelection();
-    if (!editor || !sel || sel.rangeCount === 0 || sel.isCollapsed) {
-      setAnchor(null);
-      return;
-    }
-    const range = sel.getRangeAt(0);
-    if (!editor.contains(range.commonAncestorContainer)) {
+    const range = rangeInside(editor);
+    if (!editor || !range) {
       setAnchor(null);
       return;
     }
@@ -165,7 +188,7 @@ export function SelectionFormatBar({
         return false;
       }
     };
-    const node = sel.focusNode;
+    const node = window.getSelection()?.focusNode ?? null;
     setMarks({
       bold: state("bold"),
       italic: state("italic"),
@@ -233,13 +256,22 @@ export function SelectionFormatBar({
     setCoords({ top, left });
   }, [anchor]);
 
-  // Back/Escape drop the selection, which dismisses the bar through the same
-  // path as tapping elsewhere — nothing else needs to know about it.
+  // Escape drops the selection, which dismisses the bar through the same path
+  // as tapping elsewhere — nothing else needs to know about it.
+  //
+  // NOT useBackClose, although every other floating thing in the app uses it.
+  // That hook parks a dedicated history entry per registration and its cleanup
+  // only drops the handler, so the entry stays behind. An overlay opens a few
+  // times a session and the extra Back press is the accepted price; a text
+  // selection appears and disappears dozens of times while writing one
+  // message, which turns the same price into a handful of dead Back presses
+  // before Back leaves the chat. A selection is not a screen, and Back should
+  // mean here what it means everywhere else — in the APK it never armed
+  // anyway, because there this bar does not come up at all.
   const clear = useCallback(() => {
     window.getSelection()?.removeAllRanges();
     setAnchor(null);
   }, []);
-  useBackClose(clear, !!anchor);
   useEffect(() => {
     if (!anchor) return;
     const onKey = (e: KeyboardEvent) => {
@@ -277,7 +309,7 @@ export function SelectionFormatBar({
     (tag: "CODE") => {
       const editor = editorRef.current;
       const sel = window.getSelection();
-      if (!editor || !sel || sel.rangeCount === 0) return;
+      if (!editor || !sel || !rangeInside(editor)) return;
       const existing = closestTag(sel.focusNode, tag, editor);
       if (existing) {
         unwrap(existing);
@@ -319,18 +351,20 @@ export function SelectionFormatBar({
   // exactly where they were.
   const clearFormatting = useCallback(() => {
     const editor = editorRef.current;
-    const sel = window.getSelection();
+    if (!editor || !rangeInside(editor)) return;
     document.execCommand("removeFormat");
     document.execCommand("unlink");
-    if (editor && sel) {
-      let code = closestTag(sel.focusNode, "CODE", editor);
-      while (code) {
-        unwrap(code);
-        code = closestTag(window.getSelection()?.focusNode ?? null, "CODE", editor);
-      }
-      if (closestTag(window.getSelection()?.focusNode ?? null, "BLOCKQUOTE", editor)) {
-        document.execCommand("outdent");
-      }
+    // Bounded, and the bound is the point: each turn is supposed to remove one
+    // <code> from around the selection, but "removed" only holds if the element
+    // had a parent to be removed from. A counted loop cannot hang however the
+    // DOM answers, and nothing a person can type nests code eight deep.
+    for (let i = 0; i < 8; i++) {
+      const code = closestTag(window.getSelection()?.focusNode ?? null, "CODE", editor);
+      if (!code) break;
+      unwrap(code);
+    }
+    if (closestTag(window.getSelection()?.focusNode ?? null, "BLOCKQUOTE", editor)) {
+      document.execCommand("outdent");
     }
     settle();
   }, [editorRef, settle]);
@@ -349,6 +383,11 @@ export function SelectionFormatBar({
     if (!native) return;
     const w = window as unknown as { __deFormat?: (command: string) => void };
     w.__deFormat = (command: string) => {
+      // The gate for the whole native path. Android offers our items for ANY
+      // selection in the app, so this is where a mark tapped over a received
+      // message, or in a search field, stops — silently, because the person
+      // asked the system's menu, not us, and an error about it would be noise.
+      if (!rangeInside(editorRef.current)) return;
       if (command === "mono") toggleWrap("CODE");
       else if (command === "link") addLink();
       else if (command === "clear") clearFormatting();
@@ -357,7 +396,7 @@ export function SelectionFormatBar({
     return () => {
       delete w.__deFormat;
     };
-  }, [native, exec, toggleWrap, addLink, clearFormatting]);
+  }, [native, editorRef, exec, toggleWrap, addLink, clearFormatting]);
 
   if (!mounted || !anchor || native) return null;
 
