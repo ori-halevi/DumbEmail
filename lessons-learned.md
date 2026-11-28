@@ -106,3 +106,25 @@ cat mobile/android/app/src/main/assets/nodeapp/.next/BUILD_ID
 כלומר כתו שורה חדשה אמיתי — וההתאמה לטקסט שמכיל `\n` נכשלת בשקט,
 בלי שום סימן שזו הסיבה. לבנות את שני התווים בקוד (`chr(92) + "n"`), ולשים
 `assert` על כל החלפה כדי שכשל יהיה רועש.
+
+מאותה משפחה: MSYS מתרגם ארגומנט שמתחיל ב-`/` לנתיב Windows, ולכן
+`de go /chats/<id>` הופך ל-`C:/Program Files/chats/...`. להרכיב את הנתיב בתוך
+ה-JS (`['','chats',id].join(...)`) במקום להעביר אותו כארגומנט.
+
+## 10. eval ששולח חייב לנעול את היעד באותה קריאה
+
+בדיקת שליחה בטלפון עובדת מול **מה שעל המסך כרגע**, והמסך זז בין קריאה
+לקריאה — התראה, סנכרון, ניווט שנשאר מהקריאה הקודמת. בבדיקה אחת מצאתי את עצמי
+מזריק קובץ ולוחץ "שליחה" בתוך שיחה של **PayPal**; במקרה לא נשלח כלום, אבל
+לחיצה אחת מוצלחת הייתה שולחת קובץ לזר. כל eval שלוחץ שליחה פותח בשורה
+`if (!location.pathname.endsWith(THREAD)) return 'ABORT'` — באותו eval, לא
+בבדיקה נפרדת לפניו, כי בין שתי קריאות המסך יכול להתחלף.
+
+גם כך: `de eval` רץ בסקופ הגלובלי המשותף, ולכן `const x` בקריאה אחת מפיל את
+הבאה עם "already declared". לעטוף כל קטע ב-IIFE.
+
+ולהזרקת קבצים ל-`input[type=file]` — השמה `inp.files = dt.files` נכשלת בשקט
+ב-WebView (ומרוקנת את ה-DataTransfer). מה שעובד:
+`Object.defineProperty(inp,'files',{value:dt.files,configurable:true})` ואז
+`dispatchEvent(new Event('change',{bubbles:true}))` — bubbles חובה, כי React
+מאזין בשורש.

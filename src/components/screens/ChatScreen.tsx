@@ -67,7 +67,11 @@ import { api } from "@/lib/client/api";
 import { openExternal } from "@/lib/client/external-links";
 import { formatBytes } from "@/lib/utils";
 import { fetchAttachmentBlob } from "@/lib/client/attachments";
-import { getSentAttachment, getSentAttachmentBlob } from "@/lib/client/sent-attachments";
+import {
+  getSentAttachment,
+  getSentAttachmentBlob,
+  putSentAttachment,
+} from "@/lib/client/sent-attachments";
 import { haptic } from "@/lib/client/haptics";
 import { toastSuccess, pushToast, toastPending, resolveToast } from "@/lib/client/toast";
 import { saveFile } from "@/lib/client/save-file";
@@ -684,8 +688,25 @@ export function ChatScreen({
     bodyText: string,
     bodyHtml: string | null,
     replyParent: MessageDTO | null,
-    attachedCount: number,
+    attached: File[],
   ): MessageDTO {
+    // The files are described from the File objects themselves, and their bytes are
+    // stashed under this bubble's temp id — the same cache a just-sent message uses
+    // while its Sent UID is still unreconciled. So the chips and the image previews
+    // are there the instant the bubble is, instead of a lone paperclip and a body
+    // that was the filenames joined with commas (the text part of a mail cannot be
+    // empty, so a files-only send falls back to them — for the WIRE, never for the
+    // screen).
+    const attachments: AttachmentDTO[] = attached.map((f, i) => ({
+      index: i,
+      filename: f.name,
+      contentType: f.type || "application/octet-stream",
+      size: f.size,
+      // No download endpoint yet: this message is not in the mailbox. The chip
+      // reads the stashed bytes instead, and tolerates an empty url.
+      url: "",
+    }));
+    attached.forEach((f, i) => putSentAttachment(tempId, i, f));
     return {
       id: tempId,
       threadId,
@@ -702,7 +723,7 @@ export function ChatScreen({
       date: Date.now(),
       orderAt: Date.now(), // sent now → orders at the bottom (newest) like a real arrival
       snippet: bodyText.slice(0, 100),
-      attachments: [],
+      attachments,
       bodyText,
       bodyHtml,
       quoted: null,
@@ -712,7 +733,7 @@ export function ChatScreen({
       hasBody: true,
       seen: true,
       flagged: false,
-      hasAttachments: attachedCount > 0,
+      hasAttachments: attached.length > 0,
       inReplyTo: replyParent?.messageId ?? null,
       messageId: null,
       verified: false,
@@ -1912,9 +1933,9 @@ export function ChatScreen({
       // message can be taken back, and there is no conversation to take it out of
       // until this call creates one.
       const tempId = `pending:${crypto.randomUUID()}`;
-      mergeIn([
-        buildOptimistic(tempId, input.body, input.bodyHtml ?? null, null, files.length),
-      ]);
+      // `text`, not `input.body`: the filename fallback belongs to the mail, not
+      // to the bubble, which shows the files as files.
+      mergeIn([buildOptimistic(tempId, text, input.bodyHtml ?? null, null, files)]);
       el.innerHTML = "";
       setComposerEmpty(true);
       setFiles([]);
@@ -1962,7 +1983,9 @@ export function ChatScreen({
     // not of the store: the aim is cleared when this conversation is left, and
     // nothing says the store still points here by the time send runs.
     if (consumedShareRef.current === threadId) clearPendingShare();
-    mergeIn([buildOptimistic(tempId, sendBody, sendHtml, replyTo, files.length)]);
+    // `text`, not `sendBody`: the filename fallback belongs to the mail, not to the
+    // bubble, which shows the files as files.
+    mergeIn([buildOptimistic(tempId, text, sendHtml, replyTo, files)]);
     el.innerHTML = "";
     // Stay neutral toward the on-screen keyboard: only put the caret back in the
     // (now-empty) box if the keyboard was already up, so a tap-to-send never POPS
