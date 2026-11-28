@@ -108,7 +108,7 @@ export function ComposerTools({
   /** The chat's quote toggle, where there is something to quote. */
   quote?: { on: boolean; onToggle: () => void };
   /** The host renders the preview; this is the switch for it. */
-  preview?: { open: boolean; onToggle: () => void };
+  preview?: { open: boolean; onToggle: () => void; disabled?: boolean };
 }) {
   const { prefs, t, locale } = usePrefs();
   const [palette, setPalette] = useState<"text" | "hilite" | null>(null);
@@ -126,7 +126,10 @@ export function ComposerTools({
       const sel = window.getSelection();
       if (!ed || !sel || sel.rangeCount === 0) return;
       const r = sel.getRangeAt(0);
-      if (ed.contains(r.commonAncestorContainer)) savedRange.current = r.cloneRange();
+      if (ed.contains(r.commonAncestorContainer)) {
+        savedRange.current = r.cloneRange();
+        setHasSelection(!r.collapsed);
+      }
     };
     document.addEventListener("selectionchange", onSel);
     return () => document.removeEventListener("selectionchange", onSel);
@@ -139,10 +142,20 @@ export function ComposerTools({
       if (!ed) return;
       ed.focus();
       const r = savedRange.current;
+      const sel = window.getSelection();
       if (r && ed.contains(r.commonAncestorContainer)) {
-        const sel = window.getSelection();
         sel?.removeAllRanges();
         sel?.addRange(r);
+      } else if (sel && !ed.contains(sel.focusNode)) {
+        // Never touched the field: focus() alone puts the caret at the START
+        // of what is there, and insertHTML obeys it — so signing a restored
+        // draft put the signature ABOVE the letter. The end is where a person
+        // who has not chosen a place means.
+        const end = document.createRange();
+        end.selectNodeContents(ed);
+        end.collapse(false);
+        sel.removeAllRanges();
+        sel.addRange(end);
       }
       try {
         document.execCommand("styleWithCSS", false, css ? "true" : "false");
@@ -155,6 +168,13 @@ export function ComposerTools({
     [editorRef, onChange],
   );
 
+  // A link needs words to attach to: with a collapsed caret
+  // `execCommand("createLink")` does nothing at all, so the person was handed
+  // a dialog, typed a URL, confirmed — and nothing happened, twice, before
+  // they gave up. Microsoft's own test applies: the message would read "select
+  // the text you want to link", which is deduced instantly from the field, so
+  // the control is disabled instead.
+  const [hasSelection, setHasSelection] = useState(false);
   const addLink = useCallback(() => {
     const url = window.prompt(t("chat.linkPrompt"), "https://");
     if (url && url.trim()) run("createLink", url.trim());
@@ -187,9 +207,17 @@ export function ComposerTools({
     [editorRef, run, locale],
   );
 
-  const rtlUi = locale === "he";
-  const AlignStartIcon = rtlUi ? AlignRight : AlignLeft;
-  const AlignEndIcon = rtlUi ? AlignLeft : AlignRight;
+  // Keyed to the EDITOR's direction, exactly like `align` above — not to the
+  // interface's. A Hebrew interface with an English message has an LTR editor,
+  // and the icon drawn from the UI showed the opposite of what the button
+  // does, on the one control whose whole job is to say which side.
+  const [editorRtl, setEditorRtl] = useState(locale === "he");
+  useEffect(() => {
+    const ed = editorRef.current;
+    if (ed) setEditorRtl(getComputedStyle(ed).direction === "rtl");
+  });
+  const AlignStartIcon = editorRtl ? AlignRight : AlignLeft;
+  const AlignEndIcon = editorRtl ? AlignLeft : AlignRight;
 
   const tool = (
     key: string,
@@ -197,10 +225,12 @@ export function ComposerTools({
     onClick: () => void,
     icon: React.ReactNode,
     active = false,
+    disabled = false,
   ) => (
     <button
       key={key}
       type="button"
+      disabled={disabled}
       aria-label={label}
       title={label}
       // The selection is the subject of every command here, so a tap must not
@@ -208,7 +238,7 @@ export function ComposerTools({
       onPointerDown={(e) => e.preventDefault()}
       onMouseDown={(e) => e.preventDefault()}
       onClick={onClick}
-      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors active:bg-black/10"
+      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors active:bg-black/10 disabled:opacity-40"
       style={{
         color: active ? "var(--accent)" : "var(--fg)",
         background: active ? "color-mix(in srgb, var(--accent) 14%, transparent)" : undefined,
@@ -288,6 +318,9 @@ export function ComposerTools({
               preview.onToggle,
               previewOpen ? <Pencil className="h-5 w-5" /> : <Eye className="h-5 w-5" />,
               previewOpen,
+              // Nothing written yet: the preview would be a blank sheet of
+              // paper under a heading that says this is how it will look.
+              !previewOpen && (preview.disabled ?? false),
             )
           : null}
         {onSend ? (
@@ -419,7 +452,7 @@ export function ComposerTools({
               <AlignEndIcon className="h-4 w-4" />,
             )}
             {divider("d5")}
-            {tool("a", t("chat.fmt.link"), addLink, <Link2 className="h-4 w-4" />)}
+            {tool("a", t("chat.fmt.link"), addLink, <Link2 className="h-4 w-4" />, false, !hasSelection)}
             {tool(
               "x",
               t("chat.fmt.clear"),

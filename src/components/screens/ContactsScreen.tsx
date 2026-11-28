@@ -3988,7 +3988,11 @@ function ComposeOverlay({
                 key={r.address}
                 className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[0.8125rem]"
                 style={{ background: "var(--chat-header)" }}
-                dir="ltr"
+                // auto, not ltr: a forced direction pins the ✕ to the physical
+                // right for a Hebrew name, while the same chip in the chat's
+                // own recipient bar uses auto — one flow drawing the same
+                // thing two ways.
+                dir="auto"
               >
                 <span dir="auto">{r.name || r.address}</span>
                 <button onClick={() => removeRecipient(r.address)} aria-label={t("chats.removeRecipient")}>
@@ -4000,7 +4004,10 @@ function ComposeOverlay({
               ref={recipientInputRef}
               autoFocus
               value={input}
-              onChange={(e) => setInput(e.target.value)}
+              onChange={(e) => {
+                if (error) setError(null);
+                setInput(e.target.value);
+              }}
               onKeyDown={(e) => {
                 if (e.key === "Enter" || e.key === ",") {
                   if (input.trim()) {
@@ -4016,6 +4023,15 @@ function ComposeOverlay({
               className="h-7 min-w-[150px] flex-1 bg-transparent text-sm outline-none"
             />
           </div>
+          {/* Under the field it is about. It used to render at the foot of a
+              list of up to sixty contacts — off screen every time, with the
+              keyboard over the rest — so an address that could not be read
+              produced, from where the person was looking, nothing at all. */}
+          {error && (
+            <p className="mt-1.5 text-[0.75rem]" style={{ color: "#ef4444" }}>
+              {error}
+            </p>
+          )}
           {recipients.length >= 2 && (
             <div className="mt-1.5 flex items-center gap-1 text-[0.6875rem]" style={{ color: "var(--muted)" }}>
               <Users className="h-3.5 w-3.5 shrink-0" />
@@ -4106,14 +4122,7 @@ function ComposeOverlay({
           </>
         )}
 
-        {error && (
-          <div
-            className="mx-3 my-2 rounded-lg px-3 py-2 text-center text-xs"
-            style={{ background: "#fee2e2", color: "#b91c1c" }}
-          >
-            {error}
-          </div>
-        )}
+
       </div>
     </div>
   );

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { ArrowLeft, ArrowRight, Check } from "lucide-react";
 import { useT, useLocale } from "@/components/prefs/PrefsProvider";
 import { useAnimatedClose } from "@/components/util/useAnimatedClose";
@@ -49,7 +49,6 @@ export function NameConversation({
   useOnEscape(requestClose);
   useBackClose(requestClose);
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const [touched, setTouched] = useState(false);
   useEffect(() => {
     inputRef.current?.focus();
   }, []);
@@ -94,10 +93,7 @@ export function NameConversation({
         <input
           ref={inputRef}
           value={value}
-          onChange={(e) => {
-            setTouched(true);
-            onChange(e.target.value);
-          }}
+          onChange={(e) => onChange(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && ready) onDone();
           }}
@@ -111,7 +107,12 @@ export function NameConversation({
         <p className="mt-3 text-[0.8125rem] leading-relaxed" style={{ color: "var(--muted)" }}>
           {isGroup ? t("name.groupHint") : t("name.topicHint")}
         </p>
-        {touched && !ready && (
+        {/* Always, not after a first keystroke. The ✓ is disabled until
+            there is a name, and the one line that explains why used to be
+            gated on having typed — so the person who arrives, reads, and taps
+            ✓ to get on with it got nothing at all: no movement, no message,
+            no way to know the tap registered. */}
+        {!ready && (
           <p className="mt-2 text-[0.75rem]" style={{ color: "var(--muted)" }}>
             {t("name.required")}
           </p>

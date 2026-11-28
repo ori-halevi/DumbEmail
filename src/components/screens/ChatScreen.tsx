@@ -383,6 +383,11 @@ export function ChatScreen({
   // which is exactly what happened the first time this was measured (no
   // request at all, and nothing in the Drafts folder).
   const draftSnapshotRef = useRef<{ text: string; html: string } | null>(null);
+  // The same thing for an ordinary conversation, including the reply target
+  // the draft belongs to — see flushDraftSave.
+  const composerSnapshotRef = useRef<{ text: string; html: string; replyTo: string | null } | null>(
+    null,
+  );
   // The pill itself animates between the two sizes (see useHeightMorph). The
   // preview is in the trigger as well: switching to it changes the height too,
   // and without it the box would jump.
@@ -887,6 +892,14 @@ export function ChatScreen({
       // The header reads like any other chat: the conversation on top, who it is
       // with underneath. The share carries the name just typed for it; a forward
       // brings its own label.
+      // Nothing staged, nothing forwarded, nothing shared: there is no
+      // conversation here and no way to make one — a reload, or Android
+      // restoring the WebView, lands exactly here. Go back up the spine
+      // instead of rendering a nameless chat that refuses every send.
+      if (!to) {
+        router.replace(parentHref);
+        return;
+      }
       const label = p?.draftTitle || fresh?.title || to?.name || to?.address || "";
       setContact({
         id: contactId,
@@ -918,8 +931,17 @@ export function ChatScreen({
         lastMessageAt: null,
         messageCount: 0,
         unreadCount: 0,
-        participants: to ? [{ name: to.name, address: to.address }] : [],
-        isGroup: false,
+        // Everyone, not just the first: the bar below shows all of them and
+        // the naming step already called it a group. With one participant the
+        // header offered a 1:1 profile sheet listing one person while the bar
+        // listed three, and the subtitle's tooltip revealed only the first
+        // address.
+        participants: fresh?.to.length
+          ? fresh.to.map((r) => ({ name: r.name, address: r.address }))
+          : to
+            ? [{ name: to.name, address: to.address }]
+            : [],
+        isGroup: (fresh?.to.length ?? 0) > 1,
         muted: false,
         archived: false,
         inInbox: true,
@@ -1218,6 +1240,11 @@ export function ChatScreen({
       .getDraft(threadId)
       .then((r) => {
         if (!alive) return;
+        // A share landed here while this was in flight: it put its text (and
+        // its files) in the composer, and this answer is older than that. It
+        // used to win, so a share into a conversation that had an old draft
+        // silently became that draft — sent with the shared files attached.
+        if (consumedShareRef.current === threadId) return;
         if (r.html && editorRef.current) {
           editorRef.current.innerHTML = r.html;
           setComposerEmpty((editorRef.current.innerText ?? "").trim().length === 0);
@@ -1826,9 +1853,13 @@ export function ChatScreen({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isDraft, contactId]);
 
-  // Don't lose a held send when leaving/switching the chat — flush it silently.
+  // Don't lose a held send when leaving/switching the chat — flush it
+  // silently — and write the draft that was still waiting on its timer.
   useEffect(() => {
-    return () => flushPendingNow(true);
+    return () => {
+      flushDraftSave();
+      flushPendingNow(true);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [threadId]);
 
@@ -2248,6 +2279,28 @@ export function ChatScreen({
   // Autosave the composer to a per-thread draft (debounced). A draft chat ("create &
   // enter") has no real thread, so its note autosaves to sessionStorage instead of the
   // OPFS drafts table — surviving navigate-away / reload until the conversation exists.
+  /**
+   * Write the composer's draft NOW, from a snapshot taken while it was still
+   * mounted.
+   *
+   * The debounced save reads `editorRef.current`, and React detaches refs
+   * before it runs effect cleanups — so the 800ms timer that was still
+   * pending when the person left found null and quietly did nothing. Typing a
+   * line and pressing Back inside that window, which is the rhythm of a short
+   * message, lost it with no trace.
+   */
+  function flushDraftSave() {
+    if (!draftTimerRef.current) return;
+    clearTimeout(draftTimerRef.current);
+    draftTimerRef.current = null;
+    if (isDraft) return; // the draft chat parks itself, from its own snapshot
+    const snap = composerSnapshotRef.current;
+    const tid = threadIdRef.current;
+    if (!tid) return;
+    if (snap && snap.text) api.saveDraft(tid, snap.html, snap.replyTo).catch(() => {});
+    else api.deleteDraft(tid).catch(() => {});
+  }
+
   function scheduleDraftSave() {
     if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
     draftTimerRef.current = setTimeout(() => {
@@ -3935,7 +3988,15 @@ export function ChatScreen({
               }
               onClose={() => leaveExpanded()}
               onSend={() => {
-                leaveExpanded();
+                // flushSync, because send() reads `el.innerText` in this same
+                // tick: while the preview is up the editor is `display:none`,
+                // and innerText on a box that is not rendered returns the text
+                // WITHOUT its line breaks. A four-paragraph letter went out
+                // with its text/plain part run together into one line — which
+                // is what a notification preview, a watch, a screen reader and
+                // any plain-text client show — and a message that was only an
+                // image read as empty, so the send refused in silence.
+                flushSync(() => leaveExpanded());
                 void send();
               }}
               sendDisabled={composerEmpty && files.length === 0}
@@ -3948,6 +4009,7 @@ export function ChatScreen({
                   : undefined
               }
               preview={{
+                disabled: composerEmpty,
                 open: previewHtml !== null,
                 onToggle: () => {
                   const el = editorRef.current;
@@ -3993,21 +4055,36 @@ export function ChatScreen({
               data-placeholder={t("chat.message")}
               onInput={(e) => {
                 const el = e.currentTarget;
-                setComposerEmpty((el.innerText ?? "").trim().length === 0);
-                // Kept up to date on every keystroke, not by the debounced
-                // save: leaving within 800ms of typing the first line — which
-                // is exactly how a quick message is written — used to find an
-                // empty snapshot and park nothing at all.
+                const typed = (el.innerText ?? "").replace(/ /g, " ").trim();
+                // An image is a message too — see the cleanup below.
+                const hasImage = !!el.querySelector("img");
+                setComposerEmpty(typed.length === 0 && !hasImage);
+                // The snapshot is kept up to date on every keystroke, not by
+                // the debounced save: leaving within 800ms of typing the first
+                // line — which is exactly how a quick message is written —
+                // used to find an empty snapshot and park nothing at all.
                 if (isDraft) {
-                  const text = (el.innerText ?? "").replace(/ /g, " ").trim();
-                  draftSnapshotRef.current = text ? { text, html: el.innerHTML } : null;
+                  draftSnapshotRef.current = typed ? { text: typed, html: el.innerHTML } : null;
                 }
+                composerSnapshotRef.current = {
+                  text: typed,
+                  html: el.innerHTML,
+                  replyTo: replyTo?.messageId ?? null,
+                };
                 // contentEditable leaves a stray <br> / empty node behind after you
                 // type-then-delete (or after a formatting command), so the div is no
                 // longer CSS-`:empty` and the placeholder won't come back. Once there's
                 // no text left at all, strip that leftover markup so it's truly empty
                 // again — and the caret stays put (programmatic innerHTML fires no input).
-                if ((el.textContent ?? "").length === 0 && el.childNodes.length > 0) {
+                // ...but an <img> is content with no text, and wiping it
+                // deleted a pasted screenshot in the same frame it appeared —
+                // while stripEdgeEmptyBlocks goes out of its way to keep
+                // exactly that.
+                if (
+                  (el.textContent ?? "").length === 0 &&
+                  el.childNodes.length > 0 &&
+                  !el.querySelector("img")
+                ) {
                   el.innerHTML = "";
                 }
                 scheduleDraftSave();
@@ -4061,7 +4138,11 @@ export function ChatScreen({
                 one. See SelectionFormatBar for why the sticky toolbar it
                 replaced was the wrong shape, and why its set stops where
                 Telegram's does. */}
+            {/* commandsOnly while the page is open: its toolbar already
+                offers these, and a popover on top of it — over the very words
+                being formatted — is the duplication this design removed. */}
             <SelectionFormatBar
+              commandsOnly={expandedOpen}
               editorRef={editorRef}
               onChange={() => {
                 const el = editorRef.current;
