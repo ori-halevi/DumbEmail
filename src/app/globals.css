@@ -402,6 +402,23 @@ body.dragging-x * {
 .scroll-area::-webkit-scrollbar {
   width: 6px;
 }
+
+/* A row of controls that scrolls SIDEWAYS (the expanded composer's toolbar).
+   Its own class, and a stronger thumb than .scroll-area's, because nothing
+   else here says there is more past the edge: a long list shows half a row
+   and explains itself, a row of icons ends flush with the panel and does
+   not. */
+.scroll-row {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--fg) 30%, transparent) transparent;
+}
+.scroll-row::-webkit-scrollbar {
+  height: 6px;
+}
+.scroll-row::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--fg) 30%, transparent);
+  border-radius: 3px;
+}
 .scroll-area::-webkit-scrollbar-thumb {
   background: var(--border);
   border-radius: 3px;
@@ -744,6 +761,12 @@ body.dragging-x * {
      .m-fade      a plain fade (content swapping in place)
    An overlay that animates its EXIT sets data-closing on its root; the same
    classes then play in reverse (see BottomSheet / ConfirmDialog).
+
+   ONE exception, and only one: the expanded composer grows from the height of
+   the row it replaces into its own. Both of those are pixel values and one of
+   them is only known at runtime, which no keyframe can say — so that component
+   measures and animates its own height, and explains itself where it does it.
+   Everything else uses the classes above.
 
    Fill mode is `backwards`, never `both`: a transform left applied after the
    animation turns the element into the containing block for every

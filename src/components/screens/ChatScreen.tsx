@@ -347,6 +347,11 @@ export function ChatScreen({
   // True for the length of the exit animation only: the composer row is back
   // in the layout (and focusable) while the page is still shrinking into it.
   const [expandedLeaving, setExpandedLeaving] = useState(false);
+  // The row's height at the moment it was replaced, so the page can grow from
+  // exactly it. Measured on the tap, because the row is out of the layout by
+  // the time the page mounts and would measure zero.
+  const composerRowRef = useRef<HTMLDivElement | null>(null);
+  const [expandedFrom, setExpandedFrom] = useState(56);
   const [savingDraft, setSavingDraft] = useState(false);
   const sendHoldRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sendHeldRef = useRef(false);
@@ -3682,6 +3687,12 @@ export function ChatScreen({
             scheduleDraftSave();
           }}
           buildPreview={(html) => buildSendHtml(html)}
+          fromHeight={expandedFrom}
+          quote={
+            !isSelf && !fwd && messages.length > 0
+              ? { on: quoteOn, onToggle: () => setQuoteOn((q) => !q) }
+              : undefined
+          }
           onAttach={() =>
             finePointer ? fileInputRef.current?.click() : setAttachMenuOpen(true)
           }
@@ -3716,6 +3727,7 @@ export function ChatScreen({
 
       {/* Composer */}
       <div
+        ref={composerRowRef}
         className={
           expandedOpen && !expandedLeaving
             ? "hidden"
@@ -3859,7 +3871,10 @@ export function ChatScreen({
                 type="button"
                 onPointerDown={(e) => e.preventDefault()}
                 onMouseDown={(e) => e.preventDefault()}
-                onClick={() => setExpandedOpen(true)}
+                onClick={() => {
+                  setExpandedFrom(composerRowRef.current?.offsetHeight ?? 56);
+                  setExpandedOpen(true);
+                }}
                 className="mb-2 shrink-0"
                 aria-label={t("chat.expanded.open")}
                 title={t("chat.expanded.open")}

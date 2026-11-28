@@ -19,6 +19,7 @@ import {
   RemoveFormatting,
   Send,
   Strikethrough,
+  TextQuote,
   Underline,
   X,
 } from "lucide-react";
@@ -116,6 +117,8 @@ export function ExpandedComposer({
   onAttach,
   onLeaveStart,
   buildPreview,
+  fromHeight,
+  quote,
 }: {
   /** The composer's HTML at the moment the letter opened. */
   initialHtml: string;
@@ -151,6 +154,19 @@ export function ExpandedComposer({
   onAttach?: () => void;
   /** The exact HTML this would be SENT as, for the preview. Optional. */
   buildPreview?: (html: string) => string;
+  /**
+   * The height of the row this is replacing, measured by the host at the
+   * moment it opened. The page grows FROM it, so the first frame is the same
+   * size and in the same place as the field the person was typing in.
+   */
+  fromHeight?: number;
+  /**
+   * The chat's quote toggle, when there is something to quote. A reply
+   * carries a quote of the message it answers; the switch for that belongs
+   * wherever the message is being written, and the row it used to live in is
+   * not on screen here.
+   */
+  quote?: { on: boolean; onToggle: () => void };
 }) {
   const { prefs, t, locale } = usePrefs();
   const editorRef = useRef<HTMLDivElement | null>(null);
@@ -166,6 +182,68 @@ export function ExpandedComposer({
   // A transient mode of the chat, like multi-select: Back leaves it and puts
   // the composer row back, rather than leaving the conversation.
   useBackClose(requestClose);
+
+  // GROWING, in pixels, because the vocabulary cannot say this one.
+  //
+  // .m-sheet and .m-expand are canned keyframes: "rise from off-screen",
+  // "scale up from a point". Both were tried here and both read as a new
+  // panel arriving — and scaling a page of text up from 32% distorts every
+  // letter on the way. What actually happens is narrower than either: a box
+  // of a known height becomes a box of another known height, in the same
+  // place. Only one of those numbers is knowable at runtime, which is why
+  // this is measured here instead of written in CSS, and it is the whole
+  // reason this component is allowed its own motion (see the note in the
+  // Motion section of globals.css).
+  //
+  // The content fades in over the same interval, so the toolbar does not
+  // appear squashed into a row that has not finished opening.
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const [grown, setGrown] = useState(false);
+  const GROW_MS = 320;
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    if (reduced || !fromHeight) {
+      setGrown(true);
+      return;
+    }
+    const target = root.scrollHeight;
+    root.style.overflow = "hidden";
+    root.style.height = `${fromHeight}px`;
+    const frame = requestAnimationFrame(() => {
+      root.style.transition = `height ${GROW_MS}ms var(--ease-out)`;
+      root.style.height = `${target}px`;
+      setGrown(true);
+    });
+    // Let go of the fixed height once it is open: the page's own height
+    // changes afterwards (the palette row, a preview), and a pinned height
+    // would clip whatever came next.
+    const done = window.setTimeout(() => {
+      root.style.height = "";
+      root.style.overflow = "";
+      root.style.transition = "";
+    }, GROW_MS + 30);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(done);
+    };
+  }, [fromHeight]);
+
+  // ...and shrinking back into the row on the way out, within the exit window
+  // the close hook allows (EXIT_MS), so the collapse is finished rather than
+  // cut off mid-way.
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!closing || !root || !fromHeight) return;
+    root.style.overflow = "hidden";
+    root.style.height = `${root.offsetHeight}px`;
+    const frame = requestAnimationFrame(() => {
+      root.style.transition = "height 150ms var(--ease-in)";
+      root.style.height = `${fromHeight}px`;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [closing, fromHeight]);
 
   // Fill the editor once, from the composer. Not a controlled value: React
   // re-rendering a contentEditable from state fights the caret.
@@ -335,29 +413,15 @@ export function ExpandedComposer({
   );
 
   return (
-    // It GROWS out of the row it replaces, and shrinks back into it — the
-    // vocabulary's .m-expand, whose origin is "the control that opened this".
-    // Here that control is the composer, which sits along the bottom edge, so
-    // the origin is the bottom of this same box. A sheet rising would have
-    // been a different claim: that something new arrived from off-screen,
-    // rather than that the field you were already typing in got bigger.
-    //
-    // Slower than the vocabulary's default, and deliberately: the standard
-    // 240ms is tuned for a panel appearing, and this one has to be legible AS
-    // a transformation — too quick and the eye only registers that the screen
-    // changed. The exit keeps the default, because leaving should not keep
-    // you waiting.
-    <div
-      className="m-expand px-2 pb-2 pt-1"
-      style={{ transformOrigin: "bottom center", "--dur": "320ms" } as React.CSSProperties}
-      data-closing={closing || undefined}
-    >
+    <div ref={rootRef} className="px-2 pb-2 pt-1" data-closing={closing || undefined}>
       <div
         className="flex flex-col overflow-hidden rounded-2xl"
         style={{
           background: "var(--chat-panel)",
           border: "1px solid var(--border)",
           boxShadow: "0 2px 10px rgba(0,0,0,0.18)",
+          opacity: grown && !closing ? 1 : 0.25,
+          transition: `opacity ${GROW_MS}ms var(--ease-out)`,
         }}
       >
         {/* The way out at the START, the actions at the END — the app's own bar
@@ -380,6 +444,23 @@ export function ExpandedComposer({
           </div>
           {onAttach
             ? tool("attach", t("chat.attachFile"), onAttach, <Paperclip className="h-5 w-5" />)
+            : null}
+          {quote
+            ? tool(
+                "quote",
+                quote.on ? t("chat.quoteOn") : t("chat.quoteOff"),
+                quote.onToggle,
+                quote.on ? (
+                  <TextQuote className="h-5 w-5" />
+                ) : (
+                  <span className="flex items-center gap-0.5 text-[0.625rem] font-medium">
+                    <TextQuote className="h-4 w-4" />
+                  </span>
+                ),
+                // Lit when the quote is OFF, which is the state worth noticing:
+                // on is the default and the quiet one, exactly as in the row.
+                !quote.on,
+              )
             : null}
           {buildPreview
             ? tool(
@@ -410,7 +491,7 @@ export function ExpandedComposer({
             preview, where there is nothing to format. */}
         {preview === null && (
           <div style={{ borderTop: "1px solid var(--border)" }}>
-            <div className="flex items-center gap-0.5 overflow-x-auto px-1.5 py-1">
+            <div className="scroll-row flex items-center gap-0.5 overflow-x-auto px-1.5 py-1">
               {tool("b", t("chat.fmt.bold"), () => run("bold"), <Bold className="h-4 w-4" />)}
               {tool("i", t("chat.fmt.italic"), () => run("italic"), <Italic className="h-4 w-4" />)}
               {tool(
