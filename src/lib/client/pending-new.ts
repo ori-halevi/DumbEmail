@@ -12,6 +12,8 @@
 // which is honest: by then the person is looking at a conversation with no
 // recipient, and the chat sends them back rather than pretending.
 
+import { clearDraftNote } from "@/lib/client/pending-forward";
+
 export interface NewConversation {
   /** Who it is going to. More than one makes it a group on the first send. */
   to: { address: string; name: string | null }[];
@@ -34,6 +36,13 @@ export const DRAFT_THREAD = "new";
 let pending: { contactId: string; entry: NewConversation } | null = null;
 
 export function stageNewConversation(contactId: string, entry: NewConversation): void {
+  // A conversation that has not been written yet cannot inherit words written
+  // for a different one. The composer note of a draft chat lives under ONE
+  // sessionStorage key for the whole app (it has no thread to belong to), and
+  // only the forward path used to clear it — so a sentence typed to one person
+  // and abandoned came back in the next new conversation's composer, with
+  // somebody else's name in the recipient bar and a Send button next to it.
+  clearDraftNote();
   pending = { contactId, entry };
 }
 
@@ -57,7 +66,16 @@ export function updateNewConversation(contactId: string, patch: Partial<NewConve
   }
 }
 
-/** Sent, or abandoned. */
-export function clearNewConversation(): void {
-  pending = null;
+/**
+ * Sent, or abandoned.
+ *
+ * Keyed, like the patch above and for the same reason: this runs from an
+ * effect cleanup, and React runs every cleanup in a commit before any setup —
+ * so an unkeyed clear during a pane swap threw away the staging of the
+ * conversation the person was ON THEIR WAY INTO, leaving a chat with no
+ * recipient that refuses every send. Passing no key clears whatever is there,
+ * which is right only when the conversation itself has just been sent.
+ */
+export function clearNewConversation(contactId?: string): void {
+  if (contactId === undefined || (pending && pending.contactId === contactId)) pending = null;
 }

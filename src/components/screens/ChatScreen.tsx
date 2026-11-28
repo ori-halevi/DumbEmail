@@ -287,6 +287,14 @@ export function ChatScreen({
   const [replyMenu, setReplyMenu] = useState(false);
   const [recipients, setRecipients] = useState<AddressDTO[]>([]);
   const [recipientsDirty, setRecipientsDirty] = useState(false);
+  // The bar, readable from an effect cleanup (which sees the state of the
+  // render it was created in, not the last one). The parked draft is addressed
+  // from here: the bar is what the person can SEE, and the send already treats
+  // it as the only truth in a conversation that does not exist yet.
+  const recipientsRef = useRef<AddressDTO[]>([]);
+  useEffect(() => {
+    recipientsRef.current = recipients;
+  }, [recipients]);
   // Bumped to flash the recipient bar red when a send is blocked for having no
   // recipients — the static "add at least one" hint is easy to miss mid-type.
   const [recipientFlash, setRecipientFlash] = useState(0);
@@ -1787,16 +1795,26 @@ export function ChatScreen({
     return () => {
       const snap = draftSnapshotRef.current;
       const fresh = newConversationFor(key);
+      // Whoever the bar shows — not whoever was staged on the way in. The bar
+      // is the app's own "whisper / loop someone in" affordance and it works
+      // in a draft chat too, so a draft parked from the staging alone could be
+      // addressed to a person the writer had explicitly REMOVED, carrying what
+      // they wrote for somebody else, visible in their mailbox on every
+      // device.
+      const bar = recipientsRef.current
+        .map((r) => ({ address: (r.address ?? "").trim(), name: r.name ?? null }))
+        .filter((r) => r.address);
+      const to = bar.length ? bar : fresh?.to ?? [];
       // The staging ends with the visit. It is keyed on a placeholder that
       // every anonymous new conversation shares, so leaving it parked meant
       // the NEXT one — a share, a forward, somebody else entirely — inheriting
       // these recipients and sending their mail to the wrong people. What was
       // written is not lost by this: it is in the mailbox, as a draft.
-      clearNewConversation();
-      if (!snap || !fresh || !fresh.to.length) return;
+      clearNewConversation(key);
+      if (!snap || !fresh || !to.length) return;
       void api
         .saveNewDraft({
-          to: fresh.to,
+          to,
           subject: fresh.subject,
           body: snap.text,
           bodyHtml: buildSendHtml(stripEdgeEmptyBlocks(snap.html)),
@@ -2000,17 +2018,21 @@ export function ChatScreen({
   // returns. The optimistic bubble is already on screen by the time this runs — see
   // the draft branch of `send` for why — so there is nothing to show here, only a
   // route to change or a bubble to fail in place.
-  async function sendDraft(input: ComposeInput, tempId: string) {
+  /** True when the conversation was really created; false leaves everything
+   *  the message could be recovered from exactly where it is. */
+  async function sendDraft(input: ComposeInput, tempId: string): Promise<boolean> {
     try {
       const res = await api.compose(input);
       draftPayloadsRef.current.delete(tempId);
       // Replace, not push: the draft chat is not a place to come back to.
       router.replace(`/chats/${res.contactId}/${res.threadId}`);
+      return true;
     } catch {
       // On the bubble itself, with a retry — the same as every other failed send,
       // and not a banner over an empty conversation.
       draftPayloadsRef.current.set(tempId, input);
       failOptimistic(tempId);
+      return false;
     } finally {
       sendStagingRef.current = false;
     }
@@ -2084,6 +2106,9 @@ export function ChatScreen({
       // no undo hold on this one, unlike an ordinary send — the hold exists so a
       // message can be taken back, and there is no conversation to take it out of
       // until this call creates one.
+      // Snapshotted BEFORE the editor is emptied: if the send fails, leaving
+      // the screen must still park what was written.
+      if (text) draftSnapshotRef.current = { text, html };
       const tempId = `pending:${crypto.randomUUID()}`;
       // `text`, not `input.body`: the filename fallback belongs to the mail, not
       // to the bubble, which shows the files as files.
@@ -2093,17 +2118,27 @@ export function ChatScreen({
       setFiles([]);
       // Acted on: neither the share nor the staged note may be offered again.
       clearPendingShare();
-      // The conversation is being created, so the copy parked in Drafts while
-      // it was only half-written is no longer a draft of anything — left
-      // behind it sits in the mailbox as an unsent twin of the message that
-      // just went. (ComposeSheet does the same for the draft it edits.)
+      if (keyboardWasOpen || finePointer) el.focus();
+      // NOTHING durable is thrown away until the message is actually away.
+      //
+      // The staging, the snapshot, the session note and the draft parked in
+      // the real mailbox used to be cleared here, before the await — so a send
+      // that failed (offline, a refused relay, the tunnel's timeout) left the
+      // text in exactly one place: React state. Back, or Android reclaiming
+      // the app, and it was gone from the composer, the session, the staging
+      // AND the mailbox. The ordinary send path has always done the opposite;
+      // so does ComposeSheet, which discards its draft only after compose
+      // resolves.
+      const sent = await sendDraft(input, tempId);
+      if (!sent) return; // the bubble carries a retry; everything else stays put
+      // Away. The copy parked in Drafts while it was half-written is no longer
+      // a draft of anything — left behind it is an unsent twin of the message
+      // that just went.
       const parked = newConversationFor(contactId)?.draft ?? null;
       if (parked) api.discardShelfDraft(parked.mailbox, parked.uid).catch(() => {});
       clearNewConversation();
       draftSnapshotRef.current = null;
       clearDraftNote();
-      if (keyboardWasOpen || finePointer) el.focus();
-      await sendDraft(input, tempId);
       return;
     }
 

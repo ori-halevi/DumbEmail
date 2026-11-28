@@ -203,10 +203,18 @@ export async function saveImapDraft(
     const drafts =
       list.find((m) => m.specialUse === "\\Drafts")?.path ??
       list.find((m) => /drafts?/i.test(m.path))?.path;
-    if (!drafts) return { uid: null, mailbox: null }; // no Drafts mailbox — nothing to do
-    if (prev?.uid && prev.mailbox) await removeImapMessage(client, prev.mailbox, prev.uid);
+    // No Drafts mailbox is a FAILURE, not a no-op. It used to return as if it
+    // had saved, and the client — which checks only `ok` — then deleted the
+    // local copy: the person was told their message was kept and it existed
+    // nowhere. Providers that do not advertise SPECIAL-USE and name the folder
+    // in their own language (Brouillons, Entwürfe, טיוטות) land here.
+    if (!drafts) throw new Error("no Drafts mailbox on this account");
+    // APPEND first, remove the previous copy second. The other order — which
+    // this did — loses BOTH if the append fails: the old draft is already gone
+    // from the real mailbox and the new one was never written.
     const res = await client.append(drafts, raw, ["\\Draft"], date);
     const uid = res && typeof res === "object" ? (res.uid ?? null) : null;
+    if (prev?.uid && prev.mailbox) await removeImapMessage(client, prev.mailbox, prev.uid);
     return { uid, mailbox: drafts };
   } finally {
     await client.logout().catch(() => {});

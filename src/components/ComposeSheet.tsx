@@ -31,6 +31,7 @@ const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 // has been lost is not to ask.
 export function ComposeSheet({
   to,
+  alsoTo,
   onClose,
   initialSubject,
   initialBody,
@@ -39,6 +40,15 @@ export function ComposeSheet({
   recipientEditable = false,
 }: {
   to: { address: string; name: string | null };
+  /**
+   * The rest of the draft's recipients, kept whole.
+   *
+   * A draft is opened here to be finished, and it carries whoever it was
+   * written for. Passing only the first address — which this screen used to
+   * do — sent a group's half-written message to one person and deleted the
+   * draft that recorded the other two, with nothing on screen to say so.
+   */
+  alsoTo?: { address: string; name: string | null }[];
   onClose: () => void;
   // Prefill — used when this composer is opened to edit an existing NEW-conversation
   // draft (from the Drafts space), so the saved subject/body come back for editing.
@@ -72,9 +82,21 @@ export function ComposeSheet({
   };
   const [sending, setSending] = useState(false);
   const [savingDraft, setSavingDraft] = useState(false);
-  // The recipient actually used: the editable field when shown, else the fixed prop.
+  // The recipient actually used: the editable field when shown, else the fixed
+  // prop. The name goes with the ADDRESS — keeping the original name against a
+  // typed-over address produced mail headed "Alice <bob@…>".
   const recipient = (): { address: string; name: string | null } =>
-    recipientEditable ? { address: toAddr.trim(), name: to.name } : to;
+    recipientEditable
+      ? { address: toAddr.trim(), name: toAddr.trim() === to.address ? to.name : null }
+      : to;
+  /** Everyone this goes to: the one in the field, plus the draft's others. */
+  const allRecipients = (): { address: string; name: string | null }[] => {
+    const first = recipient();
+    const rest = (alsoTo ?? []).filter(
+      (r) => r.address && r.address.toLowerCase() !== first.address.toLowerCase(),
+    );
+    return [first, ...rest];
+  };
   // Synchronous guard against a double-tap/double-Enter opening two conversations
   // (the `sending` state updates async, so it can be passed twice before re-render).
   const sendingRef = useRef(false);
@@ -122,7 +144,7 @@ export function ComposeSheet({
     const finalBody = body.trim();
     try {
       const res = await api.compose({
-        to: [{ address: rcpt.address, name: rcpt.name }],
+        to: allRecipients(),
         subject: subject.trim(),
         body: finalBody,
         bodyHtml: bodyHtml
@@ -161,7 +183,7 @@ export function ComposeSheet({
     setError(null);
     try {
       await api.saveNewDraft({
-        to: [{ address: rcpt.address, name: rcpt.name }],
+        to: allRecipients(),
         subject: subject.trim(),
         body: body.trim(),
         // The draft keeps the formatting too — a draft that came back plain

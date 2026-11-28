@@ -2270,6 +2270,7 @@ export function ContactsScreen({
       {draftCompose && (
         <ComposeSheet
           to={draftCompose.to[0] ?? { address: "", name: null }}
+          alsoTo={draftCompose.to.slice(1)}
           initialSubject={draftCompose.subject ?? undefined}
           initialBody={draftCompose.bodyText}
           draftToDelete={{ mailbox: draftCompose.mailbox, uid: draftCompose.uid }}
@@ -3748,6 +3749,10 @@ function ComposeOverlay({
   // more names in it, and a keyboard that drops after each one turns adding
   // three people into three taps back into the field.
   const recipientInputRef = useRef<HTMLInputElement | null>(null);
+  // What was typed on the naming step, kept beyond it: Back there is a step
+  // BACK to the people, not a cancel, and NameConversation's own contract says
+  // the caller holds the value.
+  const namedSubjectRef = useRef("");
   const [naming, setNaming] = useState<{
     to: { address: string; name: string | null }[];
     contactId: string;
@@ -3839,7 +3844,17 @@ function ComposeOverlay({
   function goToNaming(extra?: { address: string; name: string | null } | null) {
     const list = [...recipients];
     const typed = extra ?? null;
-    if (typed && !list.some((r) => r.address === typed.address)) list.push(typed);
+    if (typed) {
+      // Somebody was TAPPED. Whatever is still in the field is the query that
+      // found them, not a second person — reading it as one is how tapping the
+      // second row of the suggestions quietly addressed the message to the
+      // first row as well, and turned a 1:1 into a group with a stranger in
+      // it.
+      if (!list.some((r) => r.address === typed.address)) list.push(typed);
+      setInput("");
+      enterNaming(list);
+      return;
+    }
     if (!list.length) {
       const a = input.trim().toLowerCase();
       if (a && EMAIL_RE.test(a)) list.push({ address: a, name: null });
@@ -3855,12 +3870,30 @@ function ComposeOverlay({
       return;
     }
     setInput("");
+    enterNaming(list);
+  }
+
+  /** The naming step, for a settled list of people. */
+  function enterNaming(list: { address: string; name: string | null }[]) {
+    // Your own address is Saved Messages, not a recipient — the same rule
+    // addRecipient applies, which the "continue" button used to walk around.
+    const others = list.filter((r) => r.address !== selfLc);
+    if (!others.length) {
+      void api
+        .savedMessages()
+        .then(({ contactId }) => router.push(`/chats/${contactId}`))
+        .catch(() => setError(t("chats.errSendFailed")));
+      return;
+    }
     setNaming({
-      to: list,
+      to: others,
       // One person who is already a contact keeps their own place in the app;
       // anyone else gets the placeholder the draft route stands for.
-      contactId: list.length === 1 ? (contactIdFor(list[0].address) ?? DRAFT_THREAD) : DRAFT_THREAD,
-      subject: "",
+      contactId:
+        others.length === 1 ? (contactIdFor(others[0].address) ?? DRAFT_THREAD) : DRAFT_THREAD,
+      // Kept across a step back, so changing your mind about WHO does not cost
+      // you what you had already written about WHAT.
+      subject: namedSubjectRef.current,
     });
   }
 
@@ -3889,7 +3922,10 @@ function ComposeOverlay({
     return (
       <NameConversation
         value={naming.subject}
-        onChange={(next) => setNaming((cur) => (cur ? { ...cur, subject: next } : cur))}
+        onChange={(next) => {
+          namedSubjectRef.current = next;
+          setNaming((cur) => (cur ? { ...cur, subject: next } : cur));
+        }}
         who={who}
         isGroup={naming.to.length > 1}
         onBack={() => setNaming(null)}
@@ -3900,6 +3936,7 @@ function ComposeOverlay({
             subject,
             title: who,
           });
+          namedSubjectRef.current = "";
           router.push(`/chats/${naming.contactId}/${DRAFT_THREAD}`);
           onClose();
         }}
@@ -3929,16 +3966,14 @@ function ComposeOverlay({
             waiting for you: the screen looks finished, and the way forward
             looks missing. Disabled is honest here because the reason is
             plain — there is nobody in the list yet. */}
-        {(!isDirect || recipients.length > 0) && (
-          <button
-            onClick={() => goToNaming()}
-            disabled={recipients.length === 0 && !input.trim()}
-            className="flex items-center gap-1.5 rounded-full px-4 py-1.5 text-sm font-semibold text-white disabled:opacity-40"
-            style={{ background: "var(--accent)" }}
-          >
-            {t("common.continue")}
-          </button>
-        )}
+        <button
+          onClick={() => goToNaming()}
+          disabled={recipients.length === 0 && !input.trim()}
+          className="flex items-center gap-1.5 rounded-full px-4 py-1.5 text-sm font-semibold text-white disabled:opacity-40"
+          style={{ background: "var(--accent)" }}
+        >
+          {t("common.continue")}
+        </button>
       </div>
 
       <div className="scroll-area flex-1 overflow-y-auto">

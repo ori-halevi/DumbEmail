@@ -1255,7 +1255,13 @@ public class MainActivity extends BridgeActivity {
                                 Log.i(TAG, "no page handler for back; backgrounding");
                                 moveTaskToBack(true);
                             } else if (value.startsWith("\"error")) {
-                                Log.e(TAG, "page back handler threw: " + value);
+                                // The page could not answer. Swallowing the press
+                                // here made Back do NOTHING — a dead hardware
+                                // button is worse than backgrounding the app,
+                                // which is also what an unhandled press means
+                                // everywhere else in this method.
+                                Log.e(TAG, "page back handler threw; backgrounding: " + value);
+                                moveTaskToBack(true);
                             }
                         });
             }

@@ -101,7 +101,21 @@ function onBack(): void {
     // A higher-priority Back is being handled, so the root's exit countdown
     // restarts: this press was never the first of a deliberate two-press exit.
     bottomGuardInterrupted?.();
-    if (top() !== "keep") {
+    // A handler that THROWS is dropped, exactly like one that closed.
+    //
+    // Without this, the press was consumed, the overlay stayed open and the
+    // broken handler stayed on top of the stack — so every further press
+    // re-entered it and Back was dead for the rest of the session, for the
+    // whole spine underneath it, with no way back short of force-stopping the
+    // app. A handler that cannot answer has forfeited its turn; the press
+    // belongs to whatever is under it.
+    let keep = false;
+    try {
+      keep = top() === "keep";
+    } catch {
+      keep = false;
+    }
+    if (!keep) {
       // Closed. Drop it now; its unmount will try to splice again, harmlessly.
       const i = stack.lastIndexOf(top);
       if (i !== -1) stack.splice(i, 1);
