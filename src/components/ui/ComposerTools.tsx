@@ -250,6 +250,13 @@ export function ComposerTools({
       <div className="flex items-center gap-1 px-1.5 py-1.5">
         <button
           type="button"
+          // Like every other control in this bar: the editor must keep focus.
+          // Without this the ✕ took it, the keyboard went down with it, and
+          // the person landed back in the chat having to tap the field again
+          // — the same complaint as before the editor was unified, from a
+          // different cause.
+          onPointerDown={(e) => e.preventDefault()}
+          onMouseDown={(e) => e.preventDefault()}
           onClick={onClose}
           aria-label={t("common.close")}
           className="flex h-9 w-9 items-center justify-center rounded-full"

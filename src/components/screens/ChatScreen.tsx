@@ -1720,8 +1720,21 @@ export function ChatScreen({
   // reset on thread switch, and re-sync whenever the cast loads/changes while the
   // user hasn't made manual edits (also resets it after a send).
   useEffect(() => {
+    // A staged new conversation brings its OWN audience, and it is the only
+    // one there is: nothing has been sent, so there is no cast to fall back
+    // on. This runs after the effect that seeds it (effects fire in source
+    // order) and used to wipe it — which is why a group message reached only
+    // the first person picked, and was filed here as a private chat with
+    // them.
+    const fresh = isDraft ? newConversationFor(contactId) : null;
+    if (fresh?.to.length) {
+      setRecipients(fresh.to.map((r) => ({ address: r.address, name: r.name })));
+      setRecipientsDirty(true);
+      return;
+    }
     setRecipients(safeDefault);
     setRecipientsDirty(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [threadId]);
   useEffect(() => {
     if (!recipientsDirty) setRecipients(safeDefault);
@@ -3941,7 +3954,16 @@ export function ChatScreen({
               }
               style={
                 expandedOpen
-                  ? { ...composerStyle(), background: PAPER, color: prefs.composeColor || PAPER_INK }
+                  ? {
+                      ...composerStyle(),
+                      background: PAPER,
+                      color: prefs.composeColor || PAPER_INK,
+                      // Inline, not a utility class: `.composer-input` in
+                      // globals.css sets its own min-height and is emitted
+                      // AFTER Tailwind's utilities, so it won the cascade and
+                      // the page opened at the height of a one-line row.
+                      minHeight: "9rem",
+                    }
                   : composerStyle()
               }
             />
