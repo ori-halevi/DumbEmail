@@ -134,12 +134,53 @@ function unwrap(el: HTMLElement): void {
   }
 }
 
+/** One editor's commands, as the bridge sees them. */
+interface Registration {
+  editor: () => HTMLElement | null;
+  run: (command: string) => void;
+}
+
+// Every mounted bar, in no particular order — the selection picks the winner.
+const registrations = new Set<Registration>();
+
+/**
+ * Install `window.__deFormat` once, for Android's selection menu to call.
+ *
+ * The gate lives here: Android offers our items for ANY selection in the app,
+ * so a mark tapped over a received message, in a search field, or in a chat
+ * with no composer at all finds no editor and stops — silently, because the
+ * person asked the system's menu, not us, and an error about it would be
+ * noise.
+ */
+function installFormatBridge(): void {
+  const w = window as unknown as { __deFormat?: (command: string) => void };
+  if (w.__deFormat) return;
+  w.__deFormat = (command: string) => {
+    for (const entry of registrations) {
+      if (rangeInside(entry.editor())) {
+        entry.run(command);
+        return;
+      }
+    }
+  };
+}
+
 export function SelectionFormatBar({
   editorRef,
   onChange,
+  commandsOnly = false,
 }: {
   /** The contentEditable this bar formats. */
   editorRef: React.RefObject<HTMLElement | null>;
+  /**
+   * Install the commands, draw nothing — for a surface that already has a
+   * toolbar of its own (the letter). Android still offers the seven marks for
+   * any selection in the app, and without a registration pointing at the
+   * editor the person is actually writing in, tapping one would do nothing at
+   * all. A popover on top of a visible toolbar is the duplication this whole
+   * design removed, so the web side stays silent here.
+   */
+  commandsOnly?: boolean;
   /** Called after any command — the host recomputes "is the composer empty" and
    *  schedules a draft save, exactly as it does for a keystroke. */
   onChange?: () => void;
@@ -376,29 +417,35 @@ export function SelectionFormatBar({
   // (see FormatWebView.java). What stays is the commands, reached by name —
   // native code cannot import a React callback, so it calls one global.
   //
-  // Registered here because this is where the editor and the commands already
-  // live, and only on the native shell, so the web keeps no global it never
-  // calls.
+  // The editor is chosen by the SELECTION, not by who registered last. There
+  // can be more than one editor mounted (the letter opens over the chat and
+  // both register), and the first attempt at this stacked the global and
+  // restored it on unmount — which looked right and was not: the chat's own
+  // registration is rebuilt on every render of the chat screen, so it kept
+  // reclaiming the global from the letter sitting on top of it, and a mark
+  // tapped in the letter did nothing. Asking which editor the selection is
+  // actually in cannot go stale, needs no ordering, and is also the honest
+  // question: the system menu came up around some words, and those words
+  // belong to exactly one editor.
   useEffect(() => {
     if (!native) return;
-    const w = window as unknown as { __deFormat?: (command: string) => void };
-    w.__deFormat = (command: string) => {
-      // The gate for the whole native path. Android offers our items for ANY
-      // selection in the app, so this is where a mark tapped over a received
-      // message, or in a search field, stops — silently, because the person
-      // asked the system's menu, not us, and an error about it would be noise.
-      if (!rangeInside(editorRef.current)) return;
-      if (command === "mono") toggleWrap("CODE");
-      else if (command === "link") addLink();
-      else if (command === "clear") clearFormatting();
-      else exec(command);
+    const entry: Registration = {
+      editor: () => editorRef.current,
+      run: (command: string) => {
+        if (command === "mono") toggleWrap("CODE");
+        else if (command === "link") addLink();
+        else if (command === "clear") clearFormatting();
+        else exec(command);
+      },
     };
+    registrations.add(entry);
+    installFormatBridge();
     return () => {
-      delete w.__deFormat;
+      registrations.delete(entry);
     };
   }, [native, editorRef, exec, toggleWrap, addLink, clearFormatting]);
 
-  if (!mounted || !anchor || native) return null;
+  if (commandsOnly || !mounted || !anchor || native) return null;
 
   const item = (
     key: string,

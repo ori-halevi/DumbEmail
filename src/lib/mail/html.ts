@@ -183,6 +183,17 @@ function legacyFontSize(raw: string | null | undefined): string | null {
   return LEGACY_FONT_PX[n - 1];
 }
 
+// Alignment is presentation, but in a letter it is also meaning: a centred
+// heading, a date pushed to the far side, a right-aligned signature. Showing a
+// reader plain start-aligned text is showing them something the author did not
+// write — and our OWN letters are sent as text-align, so without this they
+// came back from the mailbox flattened. Only the six keywords pass, so no value
+// can ride in on it.
+function safeAlign(raw: string | null | undefined): string | null {
+  const v = (raw ?? "").trim().toLowerCase();
+  return /^(?:left|right|center|start|end|justify)$/.test(v) ? v : null;
+}
+
 // `size` and `face` are only ever font attributes here: `size` also exists on
 // <hr>, where it means a thickness in pixels, and reading it as a font size
 // there would be nonsense.
@@ -199,17 +210,21 @@ function colorStyle(attrs: string, tag = ""): string {
   const bg = /(?:^|;)\s*background(?:-color)?\s*:\s*([^;]+)/i.exec(style)?.[1];
   const fam = /(?:^|;)\s*font-family\s*:\s*([^;]+)/i.exec(style)?.[1];
   const size = /(?:^|;)\s*font-size\s*:\s*([^;]+)/i.exec(style)?.[1];
+  const ta = /(?:^|;)\s*text-align\s*:\s*([^;]+)/i.exec(style)?.[1];
   const legacy = isFontTag(tag);
   const color = safeColor(fg ?? getAttr(attrs, "color"));
   const background = safeColor(bg ?? getAttr(attrs, "bgcolor"));
   const family = safeFontFamily(fam ?? (legacy ? getAttr(attrs, "face") : null));
   const fontSize =
     safeFontSize(size) ?? (legacy ? legacyFontSize(getAttr(attrs, "size")) : null);
+  // `align=""` is the 1995 spelling of the same thing, and mail still uses it.
+  const textAlign = safeAlign(ta ?? getAttr(attrs, "align"));
   const parts: string[] = [];
   if (color) parts.push(`color:${color}`);
   if (background) parts.push(`background-color:${background}`);
   if (family) parts.push(`font-family:${family}`);
   if (fontSize) parts.push(`font-size:${fontSize}`);
+  if (textAlign) parts.push(`text-align:${textAlign}`);
   // escapeAttr the assembled value (as we do for href/src/alt) so a stray quote in
   // a value can never terminate the style="" attribute early and inject markup.
   return parts.length ? ` style="${escapeAttr(parts.join(";"))}"` : "";

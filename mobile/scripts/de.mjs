@@ -29,6 +29,7 @@
 //   node mobile/scripts/de.mjs buttons            (what is tappable on screen)
 //   node mobile/scripts/de.mjs tap "תצוגה מקדימה"
 //   node mobile/scripts/de.mjs hold ".composer-input"   (a real long-press)
+//   node mobile/scripts/de.mjs back               (the hardware Back press)
 //   node mobile/scripts/de.mjs wait ".m-pop" [ms]
 //   node mobile/scripts/de.mjs css ".m-pop" [prop ...]
 //   node mobile/scripts/de.mjs sql "SELECT id FROM threads LIMIT 3"
@@ -395,6 +396,22 @@ const COMMANDS = {
     // A swipe that does not move is a press; `input` has no "hold" of its own.
     adb("shell", "input", "swipe", String(at.x), String(at.y), String(at.x), String(at.y), String(ms));
     console.log(`held ${selector} at ${at.x},${at.y} for ${ms}ms`);
+  },
+
+  /**
+   * Press Back, the way the hardware button does.
+   *
+   * NOT `input keyevent 4`: that is delivered to whatever window the system
+   * thinks is focused, and after a CDP eval it reliably does nothing at all —
+   * which reads exactly like "Back is broken in the letter" and sent me
+   * looking for a bug in working code. The real button is handed to the page
+   * by MainActivity as `window.__deBack()`, so calling that IS the press,
+   * through the same code path and the same handler stack.
+   */
+  async back() {
+    const handled = await run("(()=>{if(!window.__deBack)return false;window.__deBack();return true})()");
+    if (!handled) die("the page has no __deBack — not a native build, or the bridge is not installed");
+    console.log("back");
   },
 
   async restart() {

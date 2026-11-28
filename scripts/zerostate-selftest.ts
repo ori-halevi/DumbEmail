@@ -16,6 +16,7 @@ import { messageDTO } from "../src/lib/api/serialize";
 import { formatBytes } from "../src/lib/utils";
 import type { MessageRow } from "../src/lib/db/types";
 import { sanitizeEmailHtml } from "../src/lib/mail/html";
+import { stripThemeColors } from "../src/lib/mail/outgoing";
 import { findLinks, firstUrl, linkifyHtml } from "../src/lib/mail/linkify";
 import { formatHebrewDateTime } from "../src/lib/mail/hebrew-date";
 import { LOCATOR_PARAMS, parseLocator, threadKeyCandidates } from "../src/lib/native/mail-locator";
@@ -814,6 +815,37 @@ function checkWatermark() {
 // and the worker is a COPY in public/ rather than something the bundler
 // resolves. A dependency bump would therefore break every file preview, at
 // runtime, on the phone — with nothing in the build to say so.
+// A theme colour is not a design decision, and must not reach a mailbox.
+//
+// The canvas rule reads `color:` in a body as "the writer chose a design". The
+// editor inserts one by itself — `color: var(--fg)`, copied out of the cascade
+// — the moment a list or an alignment moves text into a new block. Left in, an
+// ordinary chat message arrives on the white paper canvas because somebody
+// made a list.
+function checkOutgoingThemeColors() {
+  console.log("");
+  console.log("outgoing HTML keeps real colours only:");
+
+  check("a theme variable is dropped", () => {
+    const out = stripThemeColors('<span style="color: var(--fg);">x</span>');
+    if (out.includes("color")) throw new Error(out);
+    if (!out.includes(">x<")) throw new Error(out);
+  });
+  check("a real colour travels", () => {
+    const out = stripThemeColors('<b style="color: rgb(220, 38, 38)">x</b>');
+    if (!out.includes("color: rgb(220, 38, 38)")) throw new Error(out);
+  });
+  check("the rest of a mixed style survives", () => {
+    const out = stripThemeColors('<span style="color:var(--fg);font-size:24px">x</span>');
+    if (!out.includes("font-size:24px")) throw new Error(out);
+    if (out.includes("var(")) throw new Error(out);
+  });
+  check("a body with no variable is returned untouched", () => {
+    const src = '<div style="text-align:center"><b>x</b></div>';
+    if (stripThemeColors(src) !== src) throw new Error(stripThemeColors(src));
+  });
+}
+
 // A sender who writes <font size="1"> means a footnote. The tag survives the
 // sanitizer, so losing only its SIZE is the worst of both worlds: the text is
 // still there, shouting, in a place the sender meant to whisper.
@@ -835,6 +867,19 @@ function checkLegacyFontTag() {
     check(`${where}: a relative size counts from 3`, () => {
       const out = run('<font size="+2">x</font>', fidelity);
       if (!out.includes("font-size:24px")) throw new Error(out);
+    });
+    check(`${where}: the author's alignment survives`, () => {
+      // Our own letters are sent as text-align; incoming mail often says
+      // align="". Both have to come back, or a centred line is read as a
+      // plain one — and the sent copy of our own letter would not match what
+      // the recipient was shown.
+      const styled = run('<div style="text-align:center">x</div>', fidelity);
+      if (!styled.includes("text-align:center")) throw new Error(styled);
+      const legacyAttr = run('<div align="right">x</div>', fidelity);
+      if (!legacyAttr.includes("text-align:right")) throw new Error(legacyAttr);
+      // And nothing but a keyword gets through.
+      const junk = run('<div style="text-align:url(x)">x</div>', fidelity);
+      if (junk.includes("text-align")) throw new Error(junk);
     });
     check(`${where}: <hr size> is a thickness, not a font size`, () => {
       // Reading it as one would be nonsense; `size` is only a font attribute.
@@ -1255,6 +1300,7 @@ async function main() {
   checkNativeAlignment();
   checkPdfWorker();
   checkLegacyFontTag();
+  checkOutgoingThemeColors();
   checkCalendarAttachment();
   checkByteDirection();
 

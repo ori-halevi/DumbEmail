@@ -117,6 +117,8 @@ import { dropThread, getMessages, getThreads, pruneMessages, saveMessages } from
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { fontFamilyFor, signatureToAppend, dirFor } from "@/lib/prefs/prefs";
 import { SelectionFormatBar } from "@/components/ui/SelectionFormatBar";
+import { stripThemeColors } from "@/lib/mail/outgoing";
+import { LetterComposer } from "@/components/screens/LetterComposer";
 import { HtmlBody } from "@/components/email/HtmlBody";
 import { LinkedText } from "@/components/email/LinkedText";
 import { firstUrl } from "@/lib/mail/linkify";
@@ -328,6 +330,9 @@ export function ChatScreen({
   // several drafts per conversation; "save as draft" parks the composer text as a
   // draft (mirrored to the real mailbox) and clears the box for the next one.
   const [sendMenuOpen, setSendMenuOpen] = useState(false);
+  // The letter surface. Transient by design: it carries no text of its own
+  // (the composer holds it), so closing and reopening loses nothing.
+  const [letterOpen, setLetterOpen] = useState(false);
   const [savingDraft, setSavingDraft] = useState(false);
   const sendHoldRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sendHeldRef = useRef(false);
@@ -1658,7 +1663,10 @@ export function ChatScreen({
 
   // Carry the default styling + signature into the HTML the recipient receives.
   function buildSendHtml(innerHtml: string, sig: string): string {
-    let h = innerHtml;
+    // The editor's own leftovers first: a `color: var(--fg)` it copied out of
+    // the theme while making a list means nothing in a mailbox, and would put
+    // the message on the paper canvas for no reason (see stripThemeColors).
+    let h = stripThemeColors(innerHtml);
     if (sig) h = `${h}<br><br>${escapeHtml(sig).replace(/\n/g, "<br>")}`;
     const parts: string[] = [];
     const ff = fontFamilyFor(prefs.composeFont);
@@ -3590,8 +3598,43 @@ export function ChatScreen({
         </div>
       )}
 
+      {/* The letter TAKES THE COMPOSER'S PLACE — the row below is hidden, not
+          covered, and the page rises where it stood. It edits the composer's
+          own text: it opens with whatever is written, mirrors every change
+          straight back (so the draft keeps being saved by the machinery that
+          already does it), and sends through the one send path. That is why
+          there is no second draft, no second recipient bar, and nothing to
+          reconcile when it closes.
+
+          The row is HIDDEN rather than unmounted on purpose: editorRef is the
+          composer's own element, and send(), the draft save and the forward
+          flow all read it. Taking it out of the tree would empty the ref under
+          them and the letter would have nowhere to put its words. */}
+      {letterOpen && (
+        <LetterComposer
+          initialHtml={editorRef.current?.innerHTML ?? ""}
+          onSync={(html) => {
+            const el = editorRef.current;
+            if (!el) return;
+            el.innerHTML = html;
+            setComposerEmpty((el.innerText ?? "").trim().length === 0);
+            scheduleDraftSave();
+          }}
+          buildPreview={(html) => buildSendHtml(html, signatureToAppend(prefs, false))}
+          onClose={() => setLetterOpen(false)}
+          onSend={() => {
+            setLetterOpen(false);
+            void send();
+          }}
+        />
+      )}
+
       {/* Composer */}
-      <div className="relative flex items-end gap-2 px-2 py-2">
+      <div
+        className={
+          letterOpen ? "hidden" : "relative flex items-end gap-2 px-2 py-2"
+        }
+      >
         {/* Graduated ("progressive") blur. CSS can't ramp blur radius across an
             element, so instead a full-cover backdrop-blur layer is faded in by a
             top→bottom mask: sharp & see-through at the top, fully frosted at the
@@ -3714,6 +3757,28 @@ export function ChatScreen({
                 scheduleDraftSave();
               }}
             />
+            {/* The letter. Everything email can carry and a chat message should
+                not — colour, highlight, font, size, lists, alignment — lives
+                behind this one button, on a surface that says so (see
+                LetterComposer). It is in the composer's own row because that is
+                where the writing is, and it rises from there.
+
+                Not offered while a forward is staged: that send goes through
+                api.forward with the original's body attached, and a letter
+                around it would be a second message pretending to be one. */}
+            {!fwd && (
+              <button
+                type="button"
+                onPointerDown={(e) => e.preventDefault()}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setLetterOpen(true)}
+                className="mb-2 shrink-0"
+                aria-label={t("chat.letter.open")}
+                title={t("chat.letter.open")}
+              >
+                <Mail className="h-5 w-5" style={{ color: "var(--muted)" }} />
+              </button>
+            )}
             <button
               // Desktop's OS dialog already lets you reach photos and any folder,
               // so a mouse skips the menu and opens it straight away. On touch we
