@@ -3744,6 +3744,11 @@ function ComposeOverlay({
   // The conversation being named, once the people are chosen. Held here so
   // Back out of the naming step comes back to the picker, with everything
   // still where it was.
+  // The recipient field. Adding someone must not take the caret out of it:
+  // picking a name is in the MIDDLE of a sentence that often has two or three
+  // more names in it, and a keyboard that drops after each one turns adding
+  // three people into three taps back into the field.
+  const recipientInputRef = useRef<HTMLInputElement | null>(null);
   const [naming, setNaming] = useState<{
     to: { address: string; name: string | null }[];
     contactId: string;
@@ -3823,6 +3828,8 @@ function ComposeOverlay({
     }
     setError(null);
     setInput("");
+    // Inside the tap that added them, so Android keeps the keyboard up.
+    recipientInputRef.current?.focus();
     // A one-to-one chat: there is nothing left to ask, so this IS the step into
     // the conversation. It does not exist in the mailbox yet — the first
     // message creates it — so the recipient travels in pending-new and the
@@ -3888,13 +3895,23 @@ function ComposeOverlay({
         <span className="flex-1 font-semibold">{groupish ? t("chats.newGroup") : t("chats.newChat")}</span>
         {/* Not "send": the people are chosen here, the name is the next step,
             and the message itself is written in the conversation like any
-            other. */}
-        {!isDirect && recipients.length > 0 && (
+            other.
+
+            Always THERE, disabled until someone is picked — not hidden. It is
+            Microsoft's rule for exactly this shape ("when command buttons are
+            subordinate to other controls, disable the subordinate command
+            button until the superior control is selected"), and the reason is
+            that a button which appears out of nowhere never tells you it was
+            waiting for you: the screen looks finished, and the way forward
+            looks missing. Disabled is honest here because the reason is
+            plain — there is nobody in the list yet. */}
+        {!isDirect && (
           <button
             onClick={() =>
               setNaming({ to: recipients.map((r) => ({ ...r })), contactId: DRAFT_THREAD, subject: "" })
             }
-            className="flex items-center gap-1.5 rounded-full px-4 py-1.5 text-sm font-semibold text-white"
+            disabled={recipients.length === 0}
+            className="flex items-center gap-1.5 rounded-full px-4 py-1.5 text-sm font-semibold text-white disabled:opacity-40"
             style={{ background: "var(--accent)" }}
           >
             {t("common.continue")}
@@ -3923,6 +3940,7 @@ function ComposeOverlay({
               </span>
             ))}
             <input
+              ref={recipientInputRef}
               autoFocus
               value={input}
               onChange={(e) => setInput(e.target.value)}
@@ -4004,6 +4022,12 @@ function ComposeOverlay({
                 {suggestions.map((c) => (
                   <li key={c.id}>
                     <button
+                      // The row does not take focus at all: the field keeps it,
+                      // and the one below re-focuses as a belt to this brace
+                      // (a tap that lands between rows, a name committed with
+                      // the keyboard's own return key).
+                      onPointerDown={(e) => e.preventDefault()}
+                      onMouseDown={(e) => e.preventDefault()}
                       onClick={() => addRecipient(c.email, c.name, c.id)}
                       className="flex w-full items-center gap-3 px-3 py-2 text-start active:bg-black/5"
                     >
