@@ -167,6 +167,17 @@ be updated again.
 
 ## Conventions
 
+- **Familiar beats clever, and it is not close.** The product is a mailbox that
+  behaves like WhatsApp or Telegram, so that someone who has never read a word
+  about it already knows how to use it. Every screen should be one they have
+  seen before. An idea that is tidier on paper but asks the person to learn a
+  shape they have not met is a worse idea, however much code it saves — and the
+  tidiness is usually ours, not theirs. REJECTED under this, 2026-11-28:
+  folding "new chat" and "new group" into one screen because one recipient and
+  five are "the same question". Both messengers keep them apart, so that is
+  what a person expects to find, and the merge would have bought us a little
+  symmetry at the cost of the one thing this app is selling.
+
 - **Errors** go through the registry in `docs/error-handling.md`. Add a failure
   mode there, not ad hoc.
 - **Both dictionaries** (`he`, `en`) stay in sync. A missing key is a visible bug.
