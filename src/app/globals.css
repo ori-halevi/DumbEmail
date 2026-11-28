@@ -407,6 +407,29 @@ body.dragging-x * {
   border-radius: 3px;
 }
 
+/* The letter's page. It is white in EVERY theme (it is paper — see
+   LetterComposer), so its scrollbar cannot borrow --border: in a dark theme
+   that is a pale line, which on white is no line at all. A fixed ink at low
+   opacity is the same decision the page itself makes. Width, not an overlay:
+   a long letter should show how long it is. */
+.letter-page {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(17, 24, 39, 0.35) transparent;
+}
+.letter-page::-webkit-scrollbar {
+  width: 9px;
+}
+.letter-page::-webkit-scrollbar-thumb {
+  background: rgba(17, 24, 39, 0.3);
+  border: 2px solid transparent;
+  background-clip: content-box;
+  border-radius: 5px;
+}
+.letter-page::-webkit-scrollbar-thumb:active {
+  background: rgba(17, 24, 39, 0.5);
+  background-clip: content-box;
+}
+
 /* Fully hidden scrollbar (keeps scrolling) — for short, self-evident strips like
    the chat-filter tab row, where a visible bar only adds clutter. */
 .no-scrollbar {

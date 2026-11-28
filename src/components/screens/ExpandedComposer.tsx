@@ -13,6 +13,7 @@ import {
   List,
   ListOrdered,
   Palette,
+  Paperclip,
   Pencil,
   PenLine,
   RemoveFormatting,
@@ -30,7 +31,16 @@ import { HtmlBody } from "@/components/email/HtmlBody";
 import { sanitizeEmailHtml } from "@/lib/mail/html";
 import { activeSignatureBody, fontFamilyFor, type ComposeFont } from "@/lib/prefs/prefs";
 
-// The letter: the composer, become a page.
+// Expanded editing: the composer, become a page.
+//
+// WHY IT IS NOT CALLED A LETTER, although that is how it was designed and how
+// it still reads in these comments. "A letter" tells the person that what
+// they send from here ARRIVES as something else — a different kind of object
+// at the other end — and nothing of the sort happens: it is the same email,
+// with the same headers, in the same conversation, written with more tools.
+// A name that promises a difference the recipient will never see is the same
+// lie as a feature email cannot carry, only quieter. So to the person this is
+// the composer, expanded.
 //
 // WHY IT EXISTS AT ALL. The chat composer's formatting stops where Telegram's
 // does — bold, italic, underline, strikethrough, mono, link, back-to-plain —
@@ -38,12 +48,14 @@ import { activeSignatureBody, fontFamilyFor, type ComposeFont } from "@/lib/pref
 // can carry colour, a highlight, a font, a size, lists and alignment, and
 // refusing them would be the opposite failure to inventing a feature:
 // pretending the medium is poorer than it is. So they are all here, behind one
-// button, on a surface that says what it is the moment it opens. Writing a
-// letter is a decision; you cannot make it by accident while chatting.
+// button, on a surface that gives them room. Reaching for them is a decision;
+// you cannot make it by accident while chatting.
 //
 // WHY IT REPLACES THE COMPOSER INSTEAD OF COVERING THE SCREEN. A full-screen
 // surface would be a different PLACE, and you would have had to leave the
-// conversation to get to it. This is the same place with a bigger desk: the
+// conversation to get to it — which would also say "this is another kind of
+// message", the very thing the name above refuses to say. This is the same
+// place with a bigger desk: the
 // composer row — the field, the paperclip, the send button — gives way to the
 // page, the chat stays above it, and Back puts the row back. The white page is
 // not decoration either: it is what rich mail actually lands on at the other
@@ -91,11 +103,12 @@ const HILITE_COLORS = ["#fef08a", "#bbf7d0", "#bfdbfe", "#fbcfe8", "#fed7aa"];
 const PAPER = "#ffffff";
 const PAPER_INK = "#111827";
 
-export function LetterComposer({
+export function ExpandedComposer({
   initialHtml,
   onSync,
   onClose,
   onSend,
+  onAttach,
   buildPreview,
 }: {
   /** The composer's HTML at the moment the letter opened. */
@@ -106,6 +119,13 @@ export function LetterComposer({
   onClose: () => void;
   /** Hand the send back to the chat, which owns it. */
   onSend: () => void;
+  /**
+   * Open the chat's own attachment picker. A letter with a document attached
+   * to it is the most ordinary letter there is, and the paperclip went away
+   * with the composer row — so it comes back here, wired to the same picker
+   * and the same staged-files strip, which stays visible above the page.
+   */
+  onAttach: () => void;
   /** The exact HTML this letter would be SENT as, for the preview. */
   buildPreview: (html: string) => string;
 }) {
@@ -313,11 +333,12 @@ export function LetterComposer({
             className="min-w-0 flex-1 truncate text-sm font-semibold"
             style={{ color: "var(--fg)" }}
           >
-            {preview !== null ? t("chat.letter.previewTitle") : t("chat.letter.title")}
+            {preview !== null ? t("chat.expanded.previewTitle") : t("chat.expanded.title")}
           </div>
+          {tool("attach", t("chat.attachFile"), onAttach, <Paperclip className="h-5 w-5" />)}
           {tool(
             "preview",
-            preview !== null ? t("chat.letter.backToEdit") : t("chat.letter.preview"),
+            preview !== null ? t("chat.expanded.backToEdit") : t("chat.expanded.preview"),
             () => (preview !== null ? setPreview(null) : openPreview()),
             preview !== null ? <Pencil className="h-5 w-5" /> : <Eye className="h-5 w-5" />,
             preview !== null,
@@ -470,6 +491,31 @@ export function LetterComposer({
                 for. */}
             {palette && (
               <div className="m-fade flex items-center gap-1.5 overflow-x-auto px-2 pb-2">
+                {/* The way back. A highlight is the one mark here with no
+                    "off" of its own — every swatch replaces the colour with
+                    another colour, and `removeFormat` would take the bold and
+                    the size with it. `transparent` is a real CSS colour and
+                    survives the sanitizer, so this says exactly what it means:
+                    no highlight, nothing else touched. */}
+                {palette === "hilite" && (
+                  <button
+                    type="button"
+                    aria-label={t("chat.palette.none")}
+                    title={t("chat.palette.none")}
+                    onPointerDown={(e) => e.preventDefault()}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      run("hiliteColor", "transparent", true);
+                      setPalette(null);
+                    }}
+                    className="h-7 w-7 shrink-0 rounded-full"
+                    style={{
+                      background:
+                        "linear-gradient(to bottom right, transparent 44%, #dc2626 44%, #dc2626 56%, transparent 56%)",
+                      border: "1px solid var(--border)",
+                    }}
+                  />
+                )}
                 {(palette === "text" ? TEXT_COLORS : HILITE_COLORS).map((c) =>
                   swatch(c, () => {
                     // CSS mode, which is the only way a highlight can be
@@ -488,7 +534,7 @@ export function LetterComposer({
             still there to refer to — including with the keyboard up, which is
             when the room is tightest. */}
         <div
-          className="max-h-[42vh] min-h-[9rem] overflow-y-auto px-3 py-3"
+          className="letter-page max-h-[42vh] min-h-[9rem] overflow-y-auto px-3 py-3"
           style={{ background: PAPER, color: PAPER_INK }}
         >
           {preview !== null && (
@@ -520,9 +566,9 @@ export function LetterComposer({
                 contentEditable
                 role="textbox"
                 aria-multiline
-                aria-label={t("chat.letter.title")}
+                aria-label={t("chat.expanded.title")}
                 dir="auto"
-                data-placeholder={t("chat.letter.placeholder")}
+                data-placeholder={t("chat.expanded.placeholder")}
                 onInput={sync}
                 onPaste={() => requestAnimationFrame(sync)}
                 // Enter is ALWAYS a newline here, whatever the "Enter sends"

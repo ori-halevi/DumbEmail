@@ -11,6 +11,7 @@ import {
   X,
   Paperclip,
   TextQuote,
+  Type,
   Image as ImageIcon,
   Camera,
   FolderOpen,
@@ -118,7 +119,7 @@ import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { fontFamilyFor, signatureToAppend, dirFor } from "@/lib/prefs/prefs";
 import { SelectionFormatBar } from "@/components/ui/SelectionFormatBar";
 import { stripThemeColors } from "@/lib/mail/outgoing";
-import { LetterComposer } from "@/components/screens/LetterComposer";
+import { ExpandedComposer } from "@/components/screens/ExpandedComposer";
 import { HtmlBody } from "@/components/email/HtmlBody";
 import { LinkedText } from "@/components/email/LinkedText";
 import { firstUrl } from "@/lib/mail/linkify";
@@ -330,9 +331,9 @@ export function ChatScreen({
   // several drafts per conversation; "save as draft" parks the composer text as a
   // draft (mirrored to the real mailbox) and clears the box for the next one.
   const [sendMenuOpen, setSendMenuOpen] = useState(false);
-  // The letter surface. Transient by design: it carries no text of its own
+  // The expanded composer. Transient by design: it carries no text of its own
   // (the composer holds it), so closing and reopening loses nothing.
-  const [letterOpen, setLetterOpen] = useState(false);
+  const [expandedOpen, setExpandedOpen] = useState(false);
   const [savingDraft, setSavingDraft] = useState(false);
   const sendHoldRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sendHeldRef = useRef(false);
@@ -3598,7 +3599,7 @@ export function ChatScreen({
         </div>
       )}
 
-      {/* The letter TAKES THE COMPOSER'S PLACE — the row below is hidden, not
+      {/* The expanded composer TAKES THE PLAIN ONE'S PLACE — the row below is hidden, not
           covered, and the page rises where it stood. It edits the composer's
           own text: it opens with whatever is written, mirrors every change
           straight back (so the draft keeps being saved by the machinery that
@@ -3609,9 +3610,9 @@ export function ChatScreen({
           The row is HIDDEN rather than unmounted on purpose: editorRef is the
           composer's own element, and send(), the draft save and the forward
           flow all read it. Taking it out of the tree would empty the ref under
-          them and the letter would have nowhere to put its words. */}
-      {letterOpen && (
-        <LetterComposer
+          them and the page would have nowhere to put its words. */}
+      {expandedOpen && (
+        <ExpandedComposer
           initialHtml={editorRef.current?.innerHTML ?? ""}
           onSync={(html) => {
             const el = editorRef.current;
@@ -3621,9 +3622,12 @@ export function ChatScreen({
             scheduleDraftSave();
           }}
           buildPreview={(html) => buildSendHtml(html, signatureToAppend(prefs, false))}
-          onClose={() => setLetterOpen(false)}
+          onAttach={() =>
+            finePointer ? fileInputRef.current?.click() : setAttachMenuOpen(true)
+          }
+          onClose={() => setExpandedOpen(false)}
           onSend={() => {
-            setLetterOpen(false);
+            setExpandedOpen(false);
             void send();
           }}
         />
@@ -3632,7 +3636,7 @@ export function ChatScreen({
       {/* Composer */}
       <div
         className={
-          letterOpen ? "hidden" : "relative flex items-end gap-2 px-2 py-2"
+          expandedOpen ? "hidden" : "relative flex items-end gap-2 px-2 py-2"
         }
       >
         {/* Graduated ("progressive") blur. CSS can't ramp blur radius across an
@@ -3757,26 +3761,27 @@ export function ChatScreen({
                 scheduleDraftSave();
               }}
             />
-            {/* The letter. Everything email can carry and a chat message should
-                not — colour, highlight, font, size, lists, alignment — lives
-                behind this one button, on a surface that says so (see
-                LetterComposer). It is in the composer's own row because that is
-                where the writing is, and it rises from there.
+            {/* The way to the rest of the tools: colour, highlight, font, size,
+                lists, alignment — everything email can carry and a chat message
+                should not reach for by accident (see ExpandedComposer). The
+                icon is a letterform, not an envelope: an envelope would say
+                "a different kind of message", and this is the same message
+                with more room.
 
                 Not offered while a forward is staged: that send goes through
-                api.forward with the original's body attached, and a letter
-                around it would be a second message pretending to be one. */}
+                api.forward with the original's body attached, and a second
+                surface around it would be a message pretending to be one. */}
             {!fwd && (
               <button
                 type="button"
                 onPointerDown={(e) => e.preventDefault()}
                 onMouseDown={(e) => e.preventDefault()}
-                onClick={() => setLetterOpen(true)}
+                onClick={() => setExpandedOpen(true)}
                 className="mb-2 shrink-0"
-                aria-label={t("chat.letter.open")}
-                title={t("chat.letter.open")}
+                aria-label={t("chat.expanded.open")}
+                title={t("chat.expanded.open")}
               >
-                <Mail className="h-5 w-5" style={{ color: "var(--muted)" }} />
+                <Type className="h-5 w-5" style={{ color: "var(--muted)" }} />
               </button>
             )}
             <button
