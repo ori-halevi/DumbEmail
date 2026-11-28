@@ -124,6 +124,11 @@ import { fontFamilyFor, dirFor } from "@/lib/prefs/prefs";
 import { SelectionFormatBar } from "@/components/ui/SelectionFormatBar";
 import { composedBodyHtml } from "@/lib/mail/outgoing";
 import { ComposerTools, PAPER, PAPER_INK } from "@/components/ui/ComposerTools";
+import {
+  clearNewConversation,
+  newConversationFor,
+  updateNewConversation,
+} from "@/lib/client/pending-new";
 import { useHeightMorph } from "@/components/util/useHeightMorph";
 import { sanitizeEmailHtml } from "@/lib/mail/html";
 import { HtmlBody } from "@/components/email/HtmlBody";
@@ -354,6 +359,20 @@ export function ChatScreen({
   // itself is painted as paper.
   const [expandedOpen, setExpandedOpen] = useState(false);
   const [previewHtml, setPreviewHtml] = useState<string | null>(null);
+  // The subject of a conversation that does not exist yet. Email really has
+  // one and the recipient really sees it, so it is a visible field rather
+  // than something guessed from the first line — but it sits quietly above
+  // the composer instead of being a form to fill in before you may type.
+  const [draftSubject, setDraftSubject] = useState("");
+  // What the person has written in a conversation that does not exist yet,
+  // held outside the editor.
+  //
+  // The draft is parked when they leave, and by then the editor is gone:
+  // React detaches refs before it runs an effect's cleanup, so reading
+  // editorRef there finds null and the message would be quietly dropped —
+  // which is exactly what happened the first time this was measured (no
+  // request at all, and nothing in the Drafts folder).
+  const draftSnapshotRef = useRef<{ text: string; html: string } | null>(null);
   // The pill itself animates between the two sizes (see useHeightMorph). The
   // preview is in the trigger as well: switching to it changes the height too,
   // and without it the box would jump.
@@ -837,11 +856,14 @@ export function ChatScreen({
       // the payload says it is going to — there is no thread to ask yet.
       const p = peekPendingForwardFor(threadId);
       const sh = shareFor(threadId);
-      const to = p?.draftTo?.[0] ?? sh?.recipient;
+      // ...and a conversation started from a contact or a topic list, which is
+      // the ordinary way in: pick who it is with, land in the empty chat.
+      const fresh = newConversationFor(contactId);
+      const to = p?.draftTo?.[0] ?? sh?.recipient ?? fresh?.to[0];
       // The header reads like any other chat: the conversation on top, who it is
       // with underneath. The share carries the name just typed for it; a forward
       // brings its own label.
-      const label = p?.draftTitle || to?.name || to?.address || "";
+      const label = p?.draftTitle || fresh?.title || to?.name || to?.address || "";
       setContact({
         id: contactId,
         email: to?.address ?? "",
@@ -866,7 +888,7 @@ export function ChatScreen({
       setThread({
         id: DRAFT_THREAD_ID,
         contactId,
-        subject: sh?.target?.subject || null,
+        subject: sh?.target?.subject || fresh?.subject || null,
         customName: null,
         snippet: null,
         lastMessageAt: null,
@@ -1386,6 +1408,34 @@ export function ChatScreen({
     // the moment the destination happened to be a channel, with no way back to it.
   }, [threadId, loading, channelWriting]);
 
+  // The header follows the subject while it is being typed — the conversation
+  // is being named in front of the person, and a title reading "(no subject)"
+  // over a chat they are in the middle of starting is just the form showing
+  // through again.
+  useEffect(() => {
+    if (!isDraft) return;
+    setThread((prev) => (prev ? { ...prev, subject: draftSubject.trim() || null } : prev));
+  }, [isDraft, draftSubject]);
+
+  // A conversation started the ordinary way: the staged recipients become the
+  // bar (so "add someone" works on them like anywhere else) and the subject
+  // becomes the field above the composer. Marked dirty on purpose — in a chat
+  // that does not exist yet there is no cast to fall back to, so the bar IS
+  // the audience.
+  useEffect(() => {
+    if (!isDraft) return;
+    const fresh = newConversationFor(contactId);
+    if (!fresh) return;
+    sharedToRef.current = fresh.to[0] ?? null;
+    setDraftSubject(fresh.subject);
+    if (fresh.to.length) {
+      setRecipients(fresh.to.map((r) => ({ address: r.address, name: r.name })));
+      setRecipientsDirty(true);
+    }
+    // Once, per conversation: the person edits both from here on.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isDraft, contactId]);
+
   // Leaving the conversation without sending drops the DESTINATION but keeps the
   // payload, so the share screen can offer it somewhere else — and so the aim does
   // not outlive the visit and re-attach these files the next time this same
@@ -1684,6 +1734,34 @@ export function ChatScreen({
     if (!recipientsDirty) setRecipients(safeDefault);
   }, [safeDefault, recipientsDirty]);
 
+  // A conversation that does not exist yet keeps itself, without being asked.
+  //
+  // There is no thread to autosave into — the mailbox has nothing yet — so
+  // what is written here is parked as a real draft the moment the person
+  // leaves, and the one before it is REPLACED rather than joined (see the
+  // `draft` coordinates in pending-new). That is why there is no "save as
+  // draft" button anywhere any more: a message you walked away from is kept,
+  // the way it is in a conversation that already exists.
+  useEffect(() => {
+    if (!isDraft) return;
+    return () => {
+      const snap = draftSnapshotRef.current;
+      const fresh = newConversationFor(contactId);
+      if (!snap || !fresh || !fresh.to.length) return;
+      void api
+        .saveNewDraft({
+          to: fresh.to,
+          subject: fresh.subject,
+          body: snap.text,
+          bodyHtml: buildSendHtml(stripEdgeEmptyBlocks(snap.html)),
+          prev: fresh.draft ?? null,
+        })
+        .then((r) => updateNewConversation({ draft: r.at }))
+        .catch(() => {});
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isDraft, contactId]);
+
   // Don't lose a held send when leaving/switching the chat — flush it silently.
   useEffect(() => {
     return () => flushPendingNow(true);
@@ -1943,7 +2021,8 @@ export function ChatScreen({
       }
       const input: ComposeInput = {
         to,
-        subject: sharedSubjectRef.current ?? "",
+        // What the person typed above the composer, or what the share brought.
+        subject: draftSubject.trim() || sharedSubjectRef.current || "",
         // The text part must be non-empty; fall back to the filenames, exactly
         // as the normal send below does.
         body: text || files.map((f) => f.name).join(", "),
@@ -1968,6 +2047,8 @@ export function ChatScreen({
       setFiles([]);
       // Acted on: neither the share nor the staged note may be offered again.
       clearPendingShare();
+      clearNewConversation();
+      draftSnapshotRef.current = null;
       clearDraftNote();
       if (keyboardWasOpen || finePointer) el.focus();
       await sendDraft(input, tempId);
@@ -2086,7 +2167,9 @@ export function ChatScreen({
       const el = editorRef.current;
       if (!el) return;
       if (isDraft) {
-        saveDraftNote((el.innerText ?? "").trim() ? el.innerHTML : "");
+        const text = (el.innerText ?? "").replace(/ /g, " ").trim();
+        saveDraftNote(text ? el.innerHTML : "");
+        draftSnapshotRef.current = text ? { text, html: el.innerHTML } : null;
         return;
       }
       // A failed save means typed-but-unsaved work could vanish on navigate/reload.
@@ -3680,6 +3763,26 @@ export function ChatScreen({
               </div>
             </>
           )}
+        </div>
+      )}
+
+      {/* The subject, for a conversation that does not have one yet. Email
+          carries it and the recipient sees it, so it is shown rather than
+          invented — but it is one quiet line above the composer, not a form
+          standing between the person and typing. */}
+      {isDraft && (
+        <div className="px-3 pt-1">
+          <input
+            value={draftSubject}
+            onChange={(e) => {
+              setDraftSubject(e.target.value);
+              updateNewConversation({ subject: e.target.value });
+            }}
+            placeholder={t("threads.subject")}
+            dir="auto"
+            className="w-full bg-transparent py-1 text-[0.8125rem] outline-none"
+            style={{ color: "var(--fg)" }}
+          />
         </div>
       )}
 

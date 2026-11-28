@@ -18,7 +18,8 @@ import {
 import { api } from "@/lib/client/api";
 import type { AddressDTO, MediaItemDTO, SharedLinkDTO } from "@/lib/api/dto";
 import { Avatar } from "@/components/Avatar";
-import { ComposeSheet } from "@/components/ComposeSheet";
+import { useRouter } from "next/navigation";
+import { DRAFT_THREAD, stageNewConversation } from "@/lib/client/pending-new";
 import { RenameSheet } from "@/components/RenameSheet";
 import { MediaGrid, Section, LoadMore, hostOf } from "@/components/ContactProfileSheet";
 import { useOnEscape } from "@/components/util/useOnEscape";
@@ -74,11 +75,9 @@ export function GroupProfileSheet({
   onDelete?: () => void;
 }) {
   const t = useT();
+  const router = useRouter();
   useOnEscape(onClose);
   useBackClose(onClose);
-  // The member we're about to open a 1:1 with (drives the compose sheet). null =
-  // closed. We never offer to "message" yourself.
-  const [messaging, setMessaging] = useState<{ address: string; name: string | null } | null>(null);
   const [renaming, setRenaming] = useState(false);
   const [tab, setTab] = useState<Tab>("members");
   const [query, setQuery] = useState("");
@@ -348,7 +347,18 @@ export function GroupProfileSheet({
                 return (
                   <li key={email || i}>
                     <button
-                      onClick={() => setMessaging({ address: email, name: p.name })}
+                      onClick={() => {
+                        // Straight into the conversation with them, empty —
+                        // not a form about it. It has no contact row of its
+                        // own until the first message is sent, which is what
+                        // the "new" placeholder in the route stands for.
+                        stageNewConversation(DRAFT_THREAD, {
+                          to: [{ address: email, name: p.name }],
+                          subject: "",
+                          title: shownName,
+                        });
+                        router.push(`/chats/${DRAFT_THREAD}/${DRAFT_THREAD}`);
+                      }}
                       className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-start active:bg-black/5"
                       aria-label={t("group.messageMember", { name: shownName })}
                     >
@@ -500,7 +510,6 @@ export function GroupProfileSheet({
         )}
       </div>
 
-      {messaging && <ComposeSheet to={messaging} onClose={() => setMessaging(null)} />}
       {renaming && onRename && (
         <RenameSheet
           title={t("rename.groupTitle")}

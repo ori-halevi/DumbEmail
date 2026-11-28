@@ -542,8 +542,9 @@ export const api = {
     prev?: { mailbox: string; uid: number } | null;
   }) => {
     const { saveNewDraftLocalFirst } = await import("./local-first");
-    await suppressErrorToasts(() => saveNewDraftLocalFirst(input));
-    return { ok: true as const };
+    const at = await suppressErrorToasts(() => saveNewDraftLocalFirst(input));
+    // Where it landed, for a caller that will save again over the same draft.
+    return { ok: true as const, at };
   },
   // Swap a shelf draft into the composer slot (the current draft is mirrored to
   // IMAP first, so it survives on the shelf). Errors propagate — the caller must

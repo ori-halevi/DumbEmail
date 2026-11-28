@@ -7,7 +7,6 @@ import { api } from "@/lib/client/api";
 import { useOnEscape } from "@/components/util/useOnEscape";
 import { useBackClose } from "@/components/util/useBackClose";
 import { useKeyboardViewport } from "@/components/util/useKeyboardViewport";
-import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { usePrefs, useT } from "@/components/prefs/PrefsProvider";
 import { fontFamilyFor } from "@/lib/prefs/prefs";
 import { composedBodyHtml, htmlToText, textToHtml } from "@/lib/mail/outgoing";
@@ -18,10 +17,18 @@ import { AttachInput, AttachStrip, useAttachments } from "@/components/ui/Attach
 // address ("", "bob", "bob@") from being sent and failing opaquely at SMTP.
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
-// Open a brand-new conversation with one recipient, the messenger way: a subject
-// and a first line, then straight into the freshly created chat. Reused both from
-// a contact's topic list ("new topic") and from a group profile (message one
-// member 1:1) — the address is all either caller needs to supply.
+// Editing a draft that is already in the mailbox.
+//
+// Starting a conversation does not come through here any more: picking who it
+// is with takes the person straight into the empty chat, with the composer
+// every other message is written in (see pending-new). What is left is the
+// one case that is genuinely about a saved object — a draft in the Drafts
+// space, opened to be changed and either sent or left again.
+//
+// It keeps itself. Leaving with text in it REPLACES the draft it came from
+// rather than asking whether to throw the edit away: a draft is already a
+// thing that exists, and the only honest answer to "discard?" when nothing
+// has been lost is not to ask.
 export function ComposeSheet({
   to,
   onClose,
@@ -72,24 +79,20 @@ export function ComposeSheet({
   // (the `sending` state updates async, so it can be passed twice before re-render).
   const sendingRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
-  // A typed-but-unsent message must not vanish on a stray backdrop tap / Back —
-  // ask first (this sheet has no draft autosave).
-  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const name = to.name?.trim() || to.address;
   // Keep the sheet (and its inputs) above the on-screen keyboard.
   const containerRef = useRef<HTMLDivElement>(null);
   useKeyboardViewport(containerRef);
 
   // A single guarded close used by every dismissal path (X, Cancel, backdrop,
-  // Esc, hardware Back). Closing mid-send is blocked; closing with unsent text
-  // confirms first.
+  // Esc, hardware Back). Closing mid-send is blocked; closing with text keeps
+  // it — the save replaces the draft this was opened from, so leaving is never
+  // a decision about losing work.
   function attemptClose() {
     if (sendingRef.current) return "keep"; // mid-send: ignore Back, stay open
-    // Editing an EXISTING draft (draftToDelete): it's already safe in the mailbox, so
-    // closing just abandons unsaved edits — never a "discard" prompt (which would imply
-    // deleting the whole draft; it isn't). Only a fresh, unsaved compose confirms.
-    if (!draftToDelete && (subject.trim() || body.trim())) {
-      setConfirmDiscard(true); // confirm discard first — that dialog stays over us
+    if (savingDraft) return "keep";
+    if (subject.trim() || body.trim() || attach.files.length) {
+      void saveAsDraft(); // closes itself when it lands
       return "keep";
     }
     onClose();
@@ -288,17 +291,6 @@ export function ComposeSheet({
         )}
 
         <div className="mt-3 flex items-center justify-end gap-2">
-          {/* Save as draft — park it unsent in the real mailbox (a new-conversation
-              draft). Available whenever there's something worth keeping. */}
-          <button
-            onClick={saveAsDraft}
-            disabled={(!subject.trim() && !body.trim()) || sending || savingDraft}
-            className="me-auto flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium disabled:opacity-50"
-            style={{ color: "var(--accent)" }}
-          >
-            {savingDraft ? <Loader2 className="h-4 w-4 animate-spin" /> : <Pencil className="h-4 w-4" />}
-            {t("chat.shelf.saveAsDraft")}
-          </button>
           <button
             onClick={attemptClose}
             className="rounded-lg px-4 py-2 text-sm font-medium"
@@ -318,15 +310,6 @@ export function ComposeSheet({
         </div>
       </div>
     </div>
-    {confirmDiscard && (
-      <ConfirmDialog
-        title={t("chats.discardTitle")}
-        body={t("chats.discardBody")}
-        confirmLabel={t("chats.discard")}
-        onConfirm={onClose}
-        onCancel={() => setConfirmDiscard(false)}
-      />
-    )}
     </>
   );
 }

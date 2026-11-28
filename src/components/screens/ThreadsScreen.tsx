@@ -28,7 +28,7 @@ import type { ContactDTO, GroupThreadDTO, ThreadDTO } from "@/lib/api/dto";
 import { Avatar } from "@/components/Avatar";
 import { Header } from "@/components/Header";
 import { ContactProfileSheet } from "@/components/ContactProfileSheet";
-import { ComposeSheet } from "@/components/ComposeSheet";
+import { DRAFT_THREAD, stageNewConversation } from "@/lib/client/pending-new";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { RenameSheet } from "@/components/RenameSheet";
 import { BottomSheet, SheetRow } from "@/components/ui/BottomSheet";
@@ -76,7 +76,6 @@ export function ThreadsScreen({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showProfile, setShowProfile] = useState(false);
-  const [showNewTopic, setShowNewTopic] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   // "Load older history": a user-initiated remote IMAP search for THIS contact's
   // address, importing conversations the initial/incremental sync hasn't reached yet
@@ -396,12 +395,7 @@ export function ThreadsScreen({
           }
         />
       )}
-      {showNewTopic && contact && (
-        <ComposeSheet
-          to={{ address: contact.email, name: contact.name }}
-          onClose={() => setShowNewTopic(false)}
-        />
-      )}
+
 
       {/* Contact-level actions (⋮): rename, multi-select, mute, archive, delete. */}
       {menuOpen && contact && (
@@ -579,10 +573,20 @@ export function ThreadsScreen({
         />
       )}
 
-      {/* Prominent "open a new topic with this contact" affordance. */}
-      {contact && !showProfile && !showNewTopic && !selectionMode && (
+      {/* Prominent "open a new topic with this contact" affordance. It does
+          not open a form: it opens the CONVERSATION, empty, with the composer
+          every other message is written in. The topic only exists in the
+          mailbox once the first message is sent (see pending-new). */}
+      {contact && !showProfile && !selectionMode && (
         <button
-          onClick={() => setShowNewTopic(true)}
+          onClick={() => {
+            stageNewConversation(contact.id, {
+              to: [{ address: contact.email, name: contact.name }],
+              subject: "",
+              title: contact.customName || contact.name,
+            });
+            router.push(`/chats/${contact.id}/${DRAFT_THREAD}`);
+          }}
           className="absolute z-20 flex items-center gap-2 rounded-full px-4 py-3 font-semibold text-white shadow-lg active:scale-95"
           style={{ background: "var(--accent)", bottom: "1.25rem", insetInlineEnd: "1.25rem" }}
           aria-label={tr("threads.newTopic")}

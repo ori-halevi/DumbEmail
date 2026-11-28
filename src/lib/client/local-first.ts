@@ -534,7 +534,10 @@ export async function saveNewDraftLocalFirst(input: {
   body: string;
   bodyHtml?: string | null;
   prev?: { mailbox: string; uid: number } | null;
-}): Promise<void> {
+  // Where the draft landed, so a later save can REPLACE it rather than leave a
+  // second copy. Without this an autosaving conversation would fill the
+  // mailbox with versions of itself.
+}): Promise<{ mailbox: string; uid: number } | null> {
   const accountId = await currentAccountId();
   if (!accountId) throw new Error("no active account");
   const resp = await relayPost<{ ok: true; uid: number | null; mailbox: string | null }>(
@@ -559,6 +562,7 @@ export async function saveNewDraftLocalFirst(input: {
       drafts: draftsSnapshot.drafts.filter((x) => !(x.mailbox === prev.mailbox && x.uid === prev.uid)),
     };
   }
+  return resp.mailbox && resp.uid != null ? { mailbox: resp.mailbox, uid: resp.uid } : null;
 }
 
 /** Discard a shelf draft — one of this thread's OTHER IMAP drafts (never the one

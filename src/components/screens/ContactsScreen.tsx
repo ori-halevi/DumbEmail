@@ -38,6 +38,7 @@ import { fontFamilyFor, dirFor } from "@/lib/prefs/prefs";
 import { composedBodyHtml, htmlToText, textToHtml } from "@/lib/mail/outgoing";
 import { ExpandedComposer } from "@/components/screens/ExpandedComposer";
 import { AttachInput, AttachStrip, useAttachments } from "@/components/ui/AttachFiles";
+import { DRAFT_THREAD, stageNewConversation } from "@/lib/client/pending-new";
 import type { TFunction } from "@/lib/i18n";
 import { formatListStamp } from "@/lib/client/format";
 import { dropContact, dropThread, getInbox, saveInbox } from "@/lib/client/snapshot";
@@ -3810,7 +3811,7 @@ function ComposeOverlay({
   }, [contacts, input, selfLc]);
   const typedEmail = EMAIL_RE.test(input.trim().toLowerCase()) ? input.trim().toLowerCase() : null;
 
-  function addRecipient(address: string, name: string | null) {
+  function addRecipient(address: string, name: string | null, contactId?: string | null) {
     const a = address.trim().toLowerCase();
     if (!a) return;
     if (a === selfLc) {
@@ -3824,6 +3825,21 @@ function ComposeOverlay({
     }
     setError(null);
     setInput("");
+    // A one-to-one chat: there is nothing left to ask, so this IS the step into
+    // the conversation. It does not exist in the mailbox yet — the first
+    // message creates it — so the recipient travels in pending-new and the
+    // chat builds its header from that.
+    if (isDirect && recipients.length === 0) {
+      const target = contactId ?? DRAFT_THREAD;
+      stageNewConversation(target, {
+        to: [{ address: a, name }],
+        subject: "",
+        title: name || a,
+      });
+      router.push(`/chats/${target}/${DRAFT_THREAD}`);
+      onClose();
+      return;
+    }
     setRecipients((prev) => (prev.some((r) => r.address === a) ? prev : [...prev, { address: a, name }]));
   }
   function removeRecipient(addr: string) {
@@ -3835,7 +3851,8 @@ function ComposeOverlay({
     const a = input.trim().toLowerCase();
     if (!a) return;
     if (EMAIL_RE.test(a)) addRecipient(a, null);
-    else if (suggestions.length) addRecipient(suggestions[0].email, suggestions[0].name);
+    else if (suggestions.length)
+      addRecipient(suggestions[0].email, suggestions[0].name, suggestions[0].id);
     else setError(t("chats.errInvalidEmail"));
   }
 
@@ -3896,180 +3913,6 @@ function ComposeOverlay({
 
   const isDirect = mode === "direct";
   const groupish = mode === "group" || recipients.length >= 2;
-
-  // Direct chat with the recipient chosen — a real, empty chat you just type in
-  // (no email form). The first message creates the conversation.
-  if (isDirect && recipients.length === 1) {
-    const r = recipients[0];
-    return (
-      <div
-        ref={directOverlayRef}
-        className="chat-wallpaper fixed inset-x-0 top-0 z-50 flex h-[100dvh] flex-col overflow-hidden"
-        style={{ backgroundColor: "var(--chat-bg)" }}
-      >
-        <div
-          className="flex items-center gap-3 px-2 py-2"
-          style={{ background: "var(--chat-header)", borderBottom: "1px solid var(--border)" }}
-        >
-          <button
-            onClick={() => {
-              setRecipients([]);
-              setError(null);
-              setShowSubject(false);
-            }}
-            className="flex h-9 w-9 items-center justify-center rounded-full active:bg-black/10"
-            aria-label={t("common.back")}
-          >
-            <ChevronRight className="h-6 w-6" />
-          </button>
-          <Avatar name={r.name || r.address} color={avatarColor(r.address)} email={r.address} size={38} />
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-[0.9375rem] font-semibold" dir="auto">
-              {r.name || r.address}
-            </div>
-            <div className="truncate text-[0.75rem]" style={{ color: "var(--muted)" }} dir="ltr">
-              {r.address}
-            </div>
-          </div>
-          <button
-            onClick={onClose}
-            aria-label={t("common.close")}
-            className="flex h-9 w-9 items-center justify-center rounded-full active:bg-black/10"
-          >
-            <X className="h-5 w-5" />
-          </button>
-        </div>
-
-        <div
-          className="flex flex-1 flex-col items-center justify-center gap-2 px-8 text-center"
-          style={{ color: "var(--muted)" }}
-        >
-          <MessageSquare className="h-12 w-12" />
-          <p className="text-sm">{t("chats.startHint")}</p>
-        </div>
-
-        {error && (
-          <div
-            className="mx-3 mb-2 rounded-lg px-3 py-2 text-center text-xs"
-            style={{ background: "#fee2e2", color: "#b91c1c" }}
-          >
-            {error}
-          </div>
-        )}
-
-        {showSubject ? (
-          <input
-            value={subject}
-            onChange={(e) => setSubject(e.target.value)}
-            placeholder={t("chats.subjectPlaceholder")}
-            dir="auto"
-            autoFocus
-            className="w-full bg-transparent px-3 py-2 text-sm outline-none"
-            style={{ background: "var(--chat-header)", borderTop: "1px solid var(--border)" }}
-          />
-        ) : (
-          <button
-            onClick={() => setShowSubject(true)}
-            className="px-3 py-1.5 text-start text-[0.75rem] font-medium"
-            style={{ color: "var(--accent)" }}
-          >
-            + {t("chats.addSubject")}
-          </button>
-        )}
-
-        <div className="px-2" style={{ background: "var(--chat-header)" }}>
-          <AttachInput inputRef={attach.inputRef} onPick={attach.pick} />
-          <AttachStrip files={attach.files} onRemove={attach.remove} />
-        </div>
-        {/* The expanded surface takes the row's place here exactly as it does
-            in a conversation — same component, same rules — so the first
-            message of a chat can be written with the same tools as the
-            hundredth. */}
-        {expanded ? (
-          <ExpandedComposer
-            initialHtml={bodyHtml ?? textToHtml(body)}
-            onSync={(html) => {
-              setBodyHtml(html);
-              setBody(htmlToText(html));
-            }}
-            buildPreview={(html) =>
-              composedBodyHtml(html, {
-                fontFamily: fontFamilyFor(prefs.composeFont),
-                fontSizePx: prefs.composeSize,
-                color: prefs.composeColor,
-              })
-            }
-            onClose={() => setExpanded(false)}
-            onAttach={attach.open}
-            onSend={() => {
-              setExpanded(false);
-              void submit();
-            }}
-          />
-        ) : (
-        <div className="flex items-end gap-2 px-2 py-2" style={{ background: "var(--chat-header)" }}>
-          <button
-            type="button"
-            onPointerDown={(e) => e.preventDefault()}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => setExpanded(true)}
-            className="mb-2 shrink-0"
-            aria-label={t("chat.expanded.open")}
-            title={t("chat.expanded.open")}
-          >
-            <Type className="h-5 w-5" style={{ color: "var(--muted)" }} />
-          </button>
-          <button
-            type="button"
-            onPointerDown={(e) => e.preventDefault()}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={attach.open}
-            className="mb-2 shrink-0"
-            aria-label={t("chat.attachFile")}
-            title={t("chat.attachFile")}
-          >
-            <Paperclip className="h-5 w-5" style={{ color: "var(--muted)" }} />
-          </button>
-          <textarea
-            value={body}
-            onChange={(e) => {
-              setBody(e.target.value);
-              // Typed plain text replaces whatever was styled before: the
-              // field the person is looking at is the message.
-              setBodyHtml(null);
-            }}
-            onKeyDown={(e) => {
-              // The shared send-key policy — identical to the chat composer's
-              // (Ctrl+Enter hatch, desktop-only Enter-to-send, IME-safe), so
-              // the two composers can't drift apart again.
-              handleComposerSendKey(e, {
-                finePointer,
-                enterToSend: prefs.enterToSend,
-                keyboardOpen: keyboardOpenRef.current,
-                send: () => void submit(),
-              });
-            }}
-            placeholder={t("chats.bodyPlaceholder")}
-            dir="auto"
-            rows={1}
-            autoFocus
-            className="composer-input max-h-32 flex-1 resize-none rounded-2xl px-3 py-2 text-sm outline-none"
-            style={{ background: "var(--chat-panel)", border: "1px solid var(--border)" }}
-          />
-          <button
-            onClick={submit}
-            disabled={sending || !body.trim()}
-            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white disabled:opacity-50"
-            style={{ background: "var(--accent)" }}
-            aria-label={t("chats.send")}
-          >
-            {sending ? <Loader2 className="h-5 w-5 animate-spin" /> : <Send className="h-5 w-5" />}
-          </button>
-        </div>
-        )}
-      </div>
-    );
-  }
 
   return (
     <div className="m-screen fixed inset-0 z-50 flex flex-col" style={{ background: "var(--chat-panel)" }}>
@@ -4196,7 +4039,7 @@ function ComposeOverlay({
                 {suggestions.map((c) => (
                   <li key={c.id}>
                     <button
-                      onClick={() => addRecipient(c.email, c.name)}
+                      onClick={() => addRecipient(c.email, c.name, c.id)}
                       className="flex w-full items-center gap-3 px-3 py-2 text-start active:bg-black/5"
                     >
                       <Avatar name={c.name} color={c.avatarColor} email={c.email} size={36} />
