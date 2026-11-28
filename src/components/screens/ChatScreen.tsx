@@ -3556,7 +3556,7 @@ export function ChatScreen({
           isWhisper={isWhisper}
           onRemove={removeRecipient}
           onAdd={addRecipient}
-          onReset={resetRecipients}
+          onReset={isDraft ? undefined : resetRecipients}
           hiddenFrom={hiddenAudience.amHidden ? hiddenAudience.hiddenFrom : undefined}
           onExpose={commitRecipient}
         />
@@ -4182,11 +4182,12 @@ export function ChatScreen({
                 onPointerDown={(e) => e.preventDefault()}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => setExpandedOpen(true)}
-                // A 24px icon with no padding was the whole target, three of
-                // them in a row, on the controls reached for most often. The
-                // toolbar's own buttons have been h-9 w-9 with a pressed state
-                // all along; these are the ones a thumb actually meets.
-                className="mb-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors active:bg-black/10"
+                // Bigger than the bare 24px icon it was, and no taller than
+                // the field beside it: the row's height is the editor's, and a
+                // button that outgrows it moves the whole composer up. Tight
+                // against its neighbours for the same reason — three controls,
+                // one cluster, not three separate things.
+                className="-mx-0.5 mb-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors active:bg-black/10"
                 aria-label={t("chat.expanded.open")}
                 title={t("chat.expanded.open")}
               >
@@ -4201,7 +4202,7 @@ export function ChatScreen({
               onClick={() =>
                 finePointer ? fileInputRef.current?.click() : setAttachMenuOpen(true)
               }
-              className="mb-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors active:bg-black/10"
+              className="-mx-0.5 mb-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors active:bg-black/10"
               aria-label={t("chat.attachFile")}
             >
               <Paperclip className="h-5 w-5" style={{ color: "var(--muted)" }} />
@@ -4219,7 +4220,7 @@ export function ChatScreen({
                 type="button"
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => setQuoteOn((q) => !q)}
-                className="mb-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors active:bg-black/10"
+                className="-mx-0.5 mb-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors active:bg-black/10"
                 aria-label={quoteOn ? t("chat.quoteOn") : t("chat.quoteOff")}
                 title={quoteOn ? t("chat.quoteOnHint") : t("chat.quoteOffHint")}
               >
@@ -4470,7 +4471,15 @@ function RecipientBar({
   isWhisper: boolean;
   onRemove: (addr: string) => void;
   onAdd: () => void;
-  onReset: () => void;
+  /**
+   * Back to the thread's own cast — omitted where there is no cast.
+   *
+   * In a conversation that has not been sent yet the bar IS the audience:
+   * there is nothing behind it to go back to, and the "reset" it offered
+   * would have emptied the recipients and left the person unable to send at
+   * all. A command that can only do harm does not belong on screen.
+   */
+  onReset?: () => void;
   // People who can't see you (you're a blind copy) and aren't yet in the audience —
   // rendered as orange opt-in chips. Tapping one reveals you to that person only.
   hiddenFrom?: AddressDTO[];
@@ -4587,7 +4596,7 @@ function RecipientBar({
           <Lock className="h-3 w-3" /> {t("chat.private")}
         </span>
       )}
-      {dirty && (
+      {dirty && onReset && (
         <button
           onClick={onReset}
           className="text-[0.6875rem] underline"
