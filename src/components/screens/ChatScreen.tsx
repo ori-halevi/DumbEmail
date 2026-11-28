@@ -552,13 +552,19 @@ export function ChatScreen({
   // conversation. The preview is a mode inside it, and goes first.
   useBackClose(() => {
     if (previewHtml !== null) {
-      setPreviewHtml(null);
+      closePreview();
       return "keep";
     }
     setExpandedOpen(false);
   }, expandedOpen);
 
   useHeightMorph(composerPillRef, `${expandedOpen}:${previewHtml !== null}`);
+
+  // The preview leaves the way it came — the app's one exit path, so it can
+  // never blink out of existence.
+  const { closing: previewClosing, requestClose: closePreview } = useAnimatedClose(() =>
+    setPreviewHtml(null),
+  );
 
   /**
    * Leave expanded editing.
@@ -570,6 +576,9 @@ export function ChatScreen({
    * rebuilt.
    */
   function leaveExpanded() {
+    // Straight out, no fade: the whole page is collapsing into the row behind
+    // it, and a preview fading inside a box that is already shrinking is two
+    // animations arguing.
     setPreviewHtml(null);
     setExpandedOpen(false);
   }
@@ -3719,6 +3728,9 @@ export function ChatScreen({
               <span style={{ color: "var(--muted)" }}>{formatBytes(f.size)}</span>
               <button
                 onClick={() => setFiles((prev) => prev.filter((_, j) => j !== i))}
+                // It destroys an attachment with no undo, so it gets a real
+                // target rather than a 17px glyph sitting next to the name.
+                className="-me-1 flex h-7 w-7 items-center justify-center rounded-full active:bg-black/10"
                 aria-label={t("chat.removeFile")}
               >
                 <X className="h-3.5 w-3.5" style={{ color: "var(--muted)" }} />
@@ -4012,12 +4024,15 @@ export function ChatScreen({
                 disabled: composerEmpty,
                 open: previewHtml !== null,
                 onToggle: () => {
+                  if (previewHtml !== null) {
+                    closePreview();
+                    return;
+                  }
                   const el = editorRef.current;
-                  setPreviewHtml((cur) =>
-                    cur !== null || !el
-                      ? null
-                      : sanitizeEmailHtml(buildSendHtml(stripEdgeEmptyBlocks(el.innerHTML))),
-                  );
+                  if (el)
+                    setPreviewHtml(
+                      sanitizeEmailHtml(buildSendHtml(stripEdgeEmptyBlocks(el.innerHTML))),
+                    );
                 },
               }}
             />
@@ -4029,6 +4044,7 @@ export function ChatScreen({
           {previewHtml !== null && (
             <div
               className="letter-page m-fade max-h-[42vh] overflow-y-auto px-3 py-3"
+              data-closing={previewClosing || undefined}
               style={{ background: PAPER, color: PAPER_INK }}
             >
               <HtmlBody html={previewHtml} className="email-html text-[1rem] leading-relaxed" />
@@ -4128,7 +4144,7 @@ export function ChatScreen({
                       // globals.css sets its own min-height and is emitted
                       // AFTER Tailwind's utilities, so it won the cascade and
                       // the page opened at the height of a one-line row.
-                      minHeight: "9rem",
+                      minHeight: "min(9rem, 42vh)",
                     }
                   : composerStyle()
               }
@@ -4166,7 +4182,11 @@ export function ChatScreen({
                 onPointerDown={(e) => e.preventDefault()}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => setExpandedOpen(true)}
-                className="mb-2 shrink-0"
+                // A 24px icon with no padding was the whole target, three of
+                // them in a row, on the controls reached for most often. The
+                // toolbar's own buttons have been h-9 w-9 with a pressed state
+                // all along; these are the ones a thumb actually meets.
+                className="mb-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors active:bg-black/10"
                 aria-label={t("chat.expanded.open")}
                 title={t("chat.expanded.open")}
               >
@@ -4181,7 +4201,7 @@ export function ChatScreen({
               onClick={() =>
                 finePointer ? fileInputRef.current?.click() : setAttachMenuOpen(true)
               }
-              className="mb-2 shrink-0"
+              className="mb-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors active:bg-black/10"
               aria-label={t("chat.attachFile")}
             >
               <Paperclip className="h-5 w-5" style={{ color: "var(--muted)" }} />
@@ -4199,7 +4219,7 @@ export function ChatScreen({
                 type="button"
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => setQuoteOn((q) => !q)}
-                className="mb-2 shrink-0"
+                className="mb-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors active:bg-black/10"
                 aria-label={quoteOn ? t("chat.quoteOn") : t("chat.quoteOff")}
                 title={quoteOn ? t("chat.quoteOnHint") : t("chat.quoteOffHint")}
               >

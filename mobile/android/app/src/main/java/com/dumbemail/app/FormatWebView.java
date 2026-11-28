@@ -130,6 +130,10 @@ public class FormatWebView extends CapacitorWebView {
     private final class Wrapper extends ActionMode.Callback2 {
 
         private final ActionMode.Callback inner;
+        /** Set the moment the platform tears this mode down. */
+        private boolean destroyed;
+        /** The pending re-show, so it can be withdrawn with the mode. */
+        private Runnable pendingInvalidate;
 
         Wrapper(ActionMode.Callback inner) {
             this.inner = inner;
@@ -178,7 +182,25 @@ public class FormatWebView extends CapacitorWebView {
                     // device). The delay lets the command's own DOM change
                     // settle first; invalidating into the middle of it brings
                     // the toolbar back and then loses it again.
-                    postDelayed(mode::invalidate, 150);
+                    //
+                    // Withdrawn if the mode dies inside those 150ms — the
+                    // selection being tapped away, or the link command raising
+                    // a dialog that takes window focus. A floating toolbar
+                    // checks that it is still initialized when invalidated and
+                    // throws if it is not, and an exception on the UI thread
+                    // is the app going down.
+                    if (pendingInvalidate != null) removeCallbacks(pendingInvalidate);
+                    pendingInvalidate = () -> {
+                        pendingInvalidate = null;
+                        if (destroyed) return;
+                        try {
+                            mode.invalidate();
+                        } catch (Exception e) {
+                            // The mode went away between the check and the call.
+                            Log.i(TAG, "selection toolbar gone before refresh");
+                        }
+                    };
+                    postDelayed(pendingInvalidate, 150);
                     return true;
                 }
             }
@@ -187,6 +209,11 @@ public class FormatWebView extends CapacitorWebView {
 
         @Override
         public void onDestroyActionMode(ActionMode mode) {
+            destroyed = true;
+            if (pendingInvalidate != null) {
+                removeCallbacks(pendingInvalidate);
+                pendingInvalidate = null;
+            }
             inner.onDestroyActionMode(mode);
         }
 

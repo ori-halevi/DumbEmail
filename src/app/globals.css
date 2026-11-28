@@ -895,6 +895,13 @@ body.dragging-x * {
 /* Both forms, like .m-backdrop and .m-screen: an overlay that IS the popping
    element carries data-closing on that same element, and the descendant
    selector alone would silently skip its exit. */
+/* .m-fade had an entrance and no exit — the keyframes were written and never
+   given a rule, so anything that faded in blinked out of existence, which
+   reads as a crash. */
+[data-closing] .m-fade,
+[data-closing].m-fade {
+  animation: m-fade-out var(--dur-fast) var(--ease-in) forwards;
+}
 [data-closing] .m-pop,
 [data-closing].m-pop {
   animation: m-pop-out var(--dur-fast) var(--ease-in) forwards;

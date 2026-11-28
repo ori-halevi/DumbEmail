@@ -30,18 +30,32 @@ export function useAttachments() {
     if (!list || !list.length) return;
     let running = files.reduce((n, f) => n + f.size, 0);
     const accepted: File[] = [];
+    const rejected: File[] = [];
     for (const f of Array.from(list)) {
+      // SKIP what does not fit; do not stop. Stopping at the first big file
+      // dropped every smaller one picked after it, without a word — and the
+      // message said "1 files" and named none of them. The chat composer was
+      // fixed for exactly this; the shared helper the other composers use was
+      // not.
       if (running + f.size > MAX_ATTACH_BYTES) {
-        setError(t("chats.attachTooLargeMany", { count: 1, max: MAX_ATTACH_LABEL }));
-        break;
+        rejected.push(f);
+        continue;
       }
       running += f.size;
       accepted.push(f);
     }
-    if (accepted.length) {
-      setError(null);
-      setFiles((prev) => [...prev, ...accepted]);
-    }
+    setError(
+      rejected.length === 0
+        ? null
+        : rejected.length === 1
+          ? t("chats.attachTooLargeOne", {
+              name: rejected[0].name,
+              size: formatBytes(rejected[0].size),
+              max: MAX_ATTACH_LABEL,
+            })
+          : t("chats.attachTooLargeMany", { count: rejected.length, max: MAX_ATTACH_LABEL }),
+    );
+    if (accepted.length) setFiles((prev) => [...prev, ...accepted]);
   }
 
   return {
@@ -101,7 +115,13 @@ export function AttachStrip({
             {f.name}
           </span>
           <span style={{ color: "var(--muted)" }}>{formatBytes(f.size)}</span>
-          <button type="button" onClick={() => onRemove(i)} aria-label={t("chat.removeFile")}>
+          <button
+            type="button"
+            onClick={() => onRemove(i)}
+            // A real target: this destroys a staged file and cannot be undone.
+            className="-me-1 flex h-7 w-7 items-center justify-center rounded-full active:bg-black/10"
+            aria-label={t("chat.removeFile")}
+          >
             <X className="h-3.5 w-3.5" style={{ color: "var(--muted)" }} />
           </button>
         </div>

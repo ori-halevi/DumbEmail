@@ -24,6 +24,7 @@ import {
   X,
 } from "lucide-react";
 import { usePrefs } from "@/components/prefs/PrefsProvider";
+import { useAnimatedClose } from "@/components/util/useAnimatedClose";
 import { activeSignatureBody, activeSignatureHtml, fontFamilyFor } from "@/lib/prefs/prefs";
 import type { ComposeFont } from "@/lib/prefs/prefs";
 
@@ -112,6 +113,12 @@ export function ComposerTools({
 }) {
   const { prefs, t, locale } = usePrefs();
   const [palette, setPalette] = useState<"text" | "hilite" | null>(null);
+  // The row fades in; it has to fade out too, through the same hook every
+  // other surface in the app leaves by. Switching between the two palettes is
+  // not a close, so it swaps straight over.
+  const { closing: paletteClosing, requestClose: closePalette } = useAnimatedClose(() =>
+    setPalette(null),
+  );
 
   // The last selection that was inside the editor.
   //
@@ -362,14 +369,14 @@ export function ComposerTools({
             {tool(
               "color",
               t("chat.fmt.color"),
-              () => setPalette((p) => (p === "text" ? null : "text")),
+              () => (palette === "text" ? closePalette() : setPalette("text")),
               <Palette className="h-4 w-4" />,
               palette === "text",
             )}
             {tool(
               "hilite",
               t("chat.palette.hilite"),
-              () => setPalette((p) => (p === "hilite" ? null : "hilite")),
+              () => (palette === "hilite" ? closePalette() : setPalette("hilite")),
               <Highlighter className="h-4 w-4" />,
               palette === "hilite",
             )}
@@ -466,7 +473,10 @@ export function ComposerTools({
           {/* The palette opens as a row of its own, under the button that asked
               for it: a popover would cover the words the colour is for. */}
           {palette && (
-            <div className="m-fade flex items-center gap-1.5 overflow-x-auto px-2 pb-2">
+            <div
+              className="m-fade flex items-center gap-1.5 overflow-x-auto px-2 pb-2"
+              data-closing={paletteClosing || undefined}
+            >
               {/* The way back. A highlight is the one mark here with no "off"
                   of its own — every swatch replaces the colour with another
                   colour, and `removeFormat` would take the bold and the size
@@ -482,7 +492,7 @@ export function ComposerTools({
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => {
                     run("hiliteColor", "transparent", true);
-                    setPalette(null);
+                    closePalette();
                   }}
                   className="h-7 w-7 shrink-0 rounded-full"
                   style={{
@@ -498,7 +508,7 @@ export function ComposerTools({
                   // expressed at all, and what the renderer keeps for both
                   // properties.
                   run(palette === "text" ? "foreColor" : "hiliteColor", c, true);
-                  setPalette(null);
+                  closePalette();
                 }),
               )}
             </div>

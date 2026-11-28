@@ -383,9 +383,27 @@ export function SelectionFormatBar({
       exec("unlink");
       return;
     }
+    // The selection is saved BEFORE the prompt and put back after it.
+    //
+    // In the APK this runs from Android's own selection menu, and the dialog
+    // the prompt raises takes window focus — which ends the action mode and,
+    // as FormatWebView's own comment records, collapses the selection and
+    // drops the editor's focus. The command then had nothing to link: either
+    // nothing happened at all, or the anchor landed on the caret instead of
+    // the words. A system dialog cannot be prevented from taking focus the
+    // way a button can, so the range is kept by hand.
+    const editor = editorRef.current;
+    const before = rangeInside(editor)?.cloneRange() ?? null;
     const url = window.prompt(t("chat.linkPrompt"), "https://");
-    if (url && url.trim()) exec("createLink", url.trim());
-  }, [marks.link, exec, t]);
+    if (!url || !url.trim()) return;
+    if (editor && before) {
+      editor.focus();
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(before);
+    }
+    exec("createLink", url.trim());
+  }, [marks.link, exec, editorRef, t]);
 
   // "Regular" means plain, so it has to undo the structure too — removeFormat
   // knows about bold/italic/colour but leaves a link, a <code> and a quote

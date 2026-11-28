@@ -208,8 +208,8 @@ export function ExpandedComposer({
             there to refer to — including with the keyboard up, which is when
             the room is tightest. */}
         <div
-          className="letter-page max-h-[42vh] min-h-[9rem] overflow-y-auto px-3 py-3"
-          style={{ background: PAPER, color: PAPER_INK }}
+          className="letter-page max-h-[42vh] overflow-y-auto px-3 py-3"
+          style={{ background: PAPER, color: PAPER_INK, minHeight: "min(9rem, 42vh)" }}
         >
           {preview !== null && (
             <div className="m-fade">
