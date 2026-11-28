@@ -3735,8 +3735,7 @@ function ComposeOverlay({
   onClose: () => void;
 }) {
   const router = useRouter();
-  const { prefs, t } = usePrefs();
-  const finePointer = useHasFinePointer();
+  const t = useT();
   const [recipients, setRecipients] = useState<{ address: string; name: string | null }[]>(
     initialEmail ? [{ address: initialEmail.toLowerCase(), name: null }] : [],
   );
@@ -3754,37 +3753,13 @@ function ComposeOverlay({
     contactId: string;
     subject: string;
   } | null>(null);
-  const [showSubject, setShowSubject] = useState(false);
-  // Synchronous double-submit guard: the `sending` STATE updates async, so a fast
-  // double-Enter can pass the disabled check twice and open two conversations.
-  const sendingRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   useOnEscape(onClose);
 
-  // The 1:1 "new chat" view is a full-screen fixed overlay with a composer at the
-  // bottom. Pin it to the visual viewport so opening the keyboard doesn't pan the
-  // whole thing (and its background) upward — only the composer rides the keyboard.
-  const directOverlayRef = useRef<HTMLDivElement>(null);
-  const directView = mode === "direct" && recipients.length === 1;
-  // Live "soft keyboard is up" flag for the send-key policy below — same signal
-  // the chat composer keeps (see keyboardOpenRef there for why the DOM can't
-  // be trusted for this).
-  const keyboardOpenRef = useRef(false);
-  useKeyboardViewport(directOverlayRef, directView, (open) => {
-    keyboardOpenRef.current = open;
-  });
-
-  // Back mirrors the header affordance: from the 1:1 chat view it steps back to
-  // the recipient picker (like the view's ‹ arrow); otherwise it closes compose.
-  useBackClose(() => {
-    if (directView) {
-      setRecipients([]);
-      setError(null);
-      setShowSubject(false);
-      return "keep"; // step back to the picker, stay open
-    }
-    onClose();
-  });
+  // Back closes the picker. There is nothing to step back THROUGH here any
+  // more: choosing people is the whole screen, and naming the conversation is
+  // a step of its own that holds its own Back.
+  useBackClose(onClose);
 
   const selfLc = accountEmail.toLowerCase();
 

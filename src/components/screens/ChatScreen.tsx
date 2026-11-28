@@ -1758,7 +1758,19 @@ export function ChatScreen({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [threadId]);
   useEffect(() => {
+    // A staged conversation's audience is never derived, and this effect must
+    // not "re-sync" it to an empty cast.
+    //
+    // It is not enough that the seeding marks the bar dirty: every effect in
+    // the SAME commit still sees the state from before that update, so on
+    // mount this one read `recipientsDirty` as false and wrote the empty
+    // default straight over the people who had just been staged. The bar
+    // stayed dirty — so the full editor showed — with nobody in it, and every
+    // send from a brand-new chat or group was refused for having no
+    // recipient. The store does not go stale, so the question is asked there.
+    if (isDraft && newConversationFor(contactId)) return;
     if (!recipientsDirty) setRecipients(safeDefault);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [safeDefault, recipientsDirty]);
 
   // A conversation that does not exist yet keeps itself, without being asked.
