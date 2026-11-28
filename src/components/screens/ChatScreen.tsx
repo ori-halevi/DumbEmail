@@ -1636,10 +1636,6 @@ export function ChatScreen({
     return s;
   }
 
-  function escapeHtml(s: string): string {
-    return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  }
-
   // Drop the empty block elements (<div><br></div> and friends) contentEditable
   // piles up at the edges — on touch, Enter is always a newline, so a habitual
   // return before tapping Send is routine. The text part is trimmed; without
