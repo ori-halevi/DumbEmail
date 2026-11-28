@@ -42,9 +42,19 @@ export function newConversationFor(contactId: string): NewConversation | null {
   return pending && pending.contactId === contactId ? pending.entry : null;
 }
 
-/** Keep the recipient, replace what the person has since typed. */
-export function updateNewConversation(patch: Partial<NewConversation>): void {
-  if (pending) pending.entry = { ...pending.entry, ...patch };
+/**
+ * Patch the staged conversation — but only if it is still the one meant.
+ *
+ * A draft save resolves after the person has left, and by then the staging
+ * may belong to a different conversation. Without the key, conversation A's
+ * draft coordinates landed on conversation B, and B's next save passed them
+ * as `prev` — which does not just mislabel anything: it DELETES A's draft
+ * from the mailbox.
+ */
+export function updateNewConversation(contactId: string, patch: Partial<NewConversation>): void {
+  if (pending && pending.contactId === contactId) {
+    pending.entry = { ...pending.entry, ...patch };
+  }
 }
 
 /** Sent, or abandoned. */

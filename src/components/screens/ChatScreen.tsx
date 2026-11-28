@@ -547,6 +547,20 @@ export function ChatScreen({
 
   useHeightMorph(composerPillRef, `${expandedOpen}:${previewHtml !== null}`);
 
+  /**
+   * Leave expanded editing.
+   *
+   * The preview goes with it, always. It is a MODE INSIDE the page, and the
+   * page is the only thing that can switch it off: left behind, it keeps
+   * covering the field (which is hidden while it shows) with no bar left to
+   * turn it off — a composer that cannot be typed in until the screen is
+   * rebuilt.
+   */
+  function leaveExpanded() {
+    setPreviewHtml(null);
+    setExpandedOpen(false);
+  }
+
   // Let the native browser Back walk back up the spine (this just clears any
   // stale Back-guard the screen we came from left armed — see useScreenBack).
   // Back from a chat pops to wherever it sits under: the contact's topic list,
@@ -1719,6 +1733,13 @@ export function ChatScreen({
   // The editable recipient list follows the safe default until the user edits it:
   // reset on thread switch, and re-sync whenever the cast loads/changes while the
   // user hasn't made manual edits (also resets it after a send).
+  // Switching conversations leaves the composer the way it was found: plain,
+  // and not showing a preview of a message that belonged to another chat.
+  useEffect(() => {
+    setExpandedOpen(false);
+    setPreviewHtml(null);
+  }, [threadId]);
+
   useEffect(() => {
     // A staged new conversation brings its OWN audience, and it is the only
     // one there is: nothing has been sent, so there is no cast to fall back
@@ -1750,9 +1771,16 @@ export function ChatScreen({
   // the way it is in a conversation that already exists.
   useEffect(() => {
     if (!isDraft) return;
+    const key = contactId;
     return () => {
       const snap = draftSnapshotRef.current;
-      const fresh = newConversationFor(contactId);
+      const fresh = newConversationFor(key);
+      // The staging ends with the visit. It is keyed on a placeholder that
+      // every anonymous new conversation shares, so leaving it parked meant
+      // the NEXT one — a share, a forward, somebody else entirely — inheriting
+      // these recipients and sending their mail to the wrong people. What was
+      // written is not lost by this: it is in the mailbox, as a draft.
+      clearNewConversation();
       if (!snap || !fresh || !fresh.to.length) return;
       void api
         .saveNewDraft({
@@ -1762,7 +1790,7 @@ export function ChatScreen({
           bodyHtml: buildSendHtml(stripEdgeEmptyBlocks(snap.html)),
           prev: fresh.draft ?? null,
         })
-        .then((r) => updateNewConversation({ draft: r.at }))
+        .then((r) => updateNewConversation(key, { draft: r.at }))
         .catch(() => {});
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2053,6 +2081,12 @@ export function ChatScreen({
       setFiles([]);
       // Acted on: neither the share nor the staged note may be offered again.
       clearPendingShare();
+      // The conversation is being created, so the copy parked in Drafts while
+      // it was only half-written is no longer a draft of anything — left
+      // behind it sits in the mailbox as an unsent twin of the message that
+      // just went. (ComposeSheet does the same for the draft it edits.)
+      const parked = newConversationFor(contactId)?.draft ?? null;
+      if (parked) api.discardShelfDraft(parked.mailbox, parked.uid).catch(() => {});
       clearNewConversation();
       draftSnapshotRef.current = null;
       clearDraftNote();
@@ -3852,9 +3886,9 @@ export function ChatScreen({
                   ? t("chat.expanded.previewTitle")
                   : t("chat.expanded.title")
               }
-              onClose={() => setExpandedOpen(false)}
+              onClose={() => leaveExpanded()}
               onSend={() => {
-                setExpandedOpen(false);
+                leaveExpanded();
                 void send();
               }}
               sendDisabled={composerEmpty && files.length === 0}
@@ -3913,6 +3947,14 @@ export function ChatScreen({
               onInput={(e) => {
                 const el = e.currentTarget;
                 setComposerEmpty((el.innerText ?? "").trim().length === 0);
+                // Kept up to date on every keystroke, not by the debounced
+                // save: leaving within 800ms of typing the first line — which
+                // is exactly how a quick message is written — used to find an
+                // empty snapshot and park nothing at all.
+                if (isDraft) {
+                  const text = (el.innerText ?? "").replace(/ /g, " ").trim();
+                  draftSnapshotRef.current = text ? { text, html: el.innerHTML } : null;
+                }
                 // contentEditable leaves a stray <br> / empty node behind after you
                 // type-then-delete (or after a formatting command), so the div is no
                 // longer CSS-`:empty` and the placeholder won't come back. Once there's

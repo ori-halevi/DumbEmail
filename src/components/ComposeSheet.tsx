@@ -91,8 +91,15 @@ export function ComposeSheet({
   function attemptClose() {
     if (sendingRef.current) return "keep"; // mid-send: ignore Back, stay open
     if (savingDraft) return "keep";
-    if (subject.trim() || body.trim() || attach.files.length) {
-      void saveAsDraft(); // closes itself when it lands
+    // Text is kept; files are not, because the draft route cannot carry them
+    // (the sheet says so while they are staged). Attachments alone are
+    // therefore not a reason to hold the sheet open.
+    if (subject.trim() || body.trim()) {
+      // If the save cannot happen — no valid recipient on a draft that never
+      // had one, or no network — the sheet still CLOSES. A ✕ that does
+      // nothing, with no way to find out why, is worse than losing an edit to
+      // a draft that is still sitting in the mailbox as it was.
+      void saveAsDraft().catch(() => onClose());
       return "keep";
     }
     onClose();

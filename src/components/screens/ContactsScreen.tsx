@@ -3838,7 +3838,8 @@ function ComposeOverlay({
       // Naming comes next, as its own step: the subject of the first message
       // is what the other side will see for this conversation for ever, and
       // it is the only moment it can honestly be asked (see NameConversation).
-      setNaming({ to: [{ address: a, name }], contactId: contactId ?? DRAFT_THREAD, subject: "" });
+      setInput("");
+      goToNaming({ address: a, name });
       return;
     }
     setRecipients((prev) => (prev.some((r) => r.address === a) ? prev : [...prev, { address: a, name }]));
@@ -3846,6 +3847,54 @@ function ComposeOverlay({
   function removeRecipient(addr: string) {
     setRecipients((prev) => prev.filter((r) => r.address !== addr));
   }
+  /**
+   * On to naming the conversation.
+   *
+   * It commits whatever is still sitting in the field first. Half-typed is
+   * the normal state of that field when somebody reaches for the way forward
+   * — the old form folded it in on send, and without that the address was
+   * silently dropped, or the only button on screen stayed disabled with the
+   * person looking at the name they had just typed.
+   *
+   * Direct mode reaches this too: a chat opened from the search bar arrives
+   * with its recipient already filled in, so the "picking the first person IS
+   * the step" shortcut never fires and this is the only way out of the
+   * screen.
+   */
+  function goToNaming(extra?: { address: string; name: string | null } | null) {
+    const list = [...recipients];
+    const typed = extra ?? null;
+    if (typed && !list.some((r) => r.address === typed.address)) list.push(typed);
+    if (!list.length) {
+      const a = input.trim().toLowerCase();
+      if (a && EMAIL_RE.test(a)) list.push({ address: a, name: null });
+      else if (suggestions.length) list.push({ address: suggestions[0].email, name: suggestions[0].name });
+    } else if (input.trim()) {
+      const a = input.trim().toLowerCase();
+      if (EMAIL_RE.test(a) && !list.some((r) => r.address === a)) list.push({ address: a, name: null });
+      else if (suggestions.length && !list.some((r) => r.address === suggestions[0].email))
+        list.push({ address: suggestions[0].email, name: suggestions[0].name });
+    }
+    if (!list.length) {
+      setError(t("chats.errInvalidEmail"));
+      return;
+    }
+    setInput("");
+    setNaming({
+      to: list,
+      // One person who is already a contact keeps their own place in the app;
+      // anyone else gets the placeholder the draft route stands for.
+      contactId: list.length === 1 ? (contactIdFor(list[0].address) ?? DRAFT_THREAD) : DRAFT_THREAD,
+      subject: "",
+    });
+  }
+
+  /** The contact row for an address we already know, if there is one. */
+  function contactIdFor(address: string): string | null {
+    const a = address.trim().toLowerCase();
+    return contacts.find((c) => c.email.toLowerCase() === a)?.id ?? null;
+  }
+
   // Turn the typed text into a recipient: a valid email goes in as-is, otherwise
   // the top contact suggestion (so typing a name + Enter picks that person).
   function commitTyped() {
@@ -3905,12 +3954,10 @@ function ComposeOverlay({
             waiting for you: the screen looks finished, and the way forward
             looks missing. Disabled is honest here because the reason is
             plain — there is nobody in the list yet. */}
-        {!isDirect && (
+        {(!isDirect || recipients.length > 0) && (
           <button
-            onClick={() =>
-              setNaming({ to: recipients.map((r) => ({ ...r })), contactId: DRAFT_THREAD, subject: "" })
-            }
-            disabled={recipients.length === 0}
+            onClick={() => goToNaming()}
+            disabled={recipients.length === 0 && !input.trim()}
             className="flex items-center gap-1.5 rounded-full px-4 py-1.5 text-sm font-semibold text-white disabled:opacity-40"
             style={{ background: "var(--accent)" }}
           >

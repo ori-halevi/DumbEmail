@@ -69,4 +69,17 @@ export function useHeightMorph(
       }
     };
   }, [ref, trigger, growMs, shrinkMs]);
+
+  // The height the box had BEFORE the next change, refreshed after every
+  // commit — not only when the trigger moves, because the box grows and
+  // shrinks as lines are typed into it and a height remembered from the last
+  // expand is stale by the time of the next one. AFTER the effect above, on
+  // purpose: layout effects run in source order, and recorded first it would
+  // store the height the commit had just produced, leaving the morph with
+  // nothing to animate from. Never while an animation is running, which would
+  // record a frame of it.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (el && timer.current == null) previous.current = el.offsetHeight;
+  });
 }
