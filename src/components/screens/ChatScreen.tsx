@@ -179,6 +179,9 @@ type SendPayload = {
   files?: File[];
 };
 
+/** What it takes to create a conversation — the payload of a FIRST message. */
+type ComposeInput = Parameters<typeof api.compose>[0];
+
 // Sentinel threadId for a brand-new conversation the user is composing into ("create
 // & enter"): there's no real thread yet. The chat renders a synthetic empty header
 // from the staged forward, and send() creates the real conversation (then replaces
@@ -301,6 +304,9 @@ export function ChatScreen({
   const pendingTempIdRef = useRef<string | null>(null);
   // Payloads of failed sends, kept by their bubble id so "retry" can re-fire them.
   const failedPayloadsRef = useRef<Map<string, SendPayload>>(new Map());
+  // The same, for the FIRST message of a conversation that does not exist yet: it
+  // is composed, not sent, so it cannot be retried through api.send.
+  const draftPayloadsRef = useRef<Map<string, ComposeInput>>(new Map());
   // Ids the user just deleted, so a background poll's union-merge (mergeIn) can't
   // resurrect them: a poll that captured the timeline a moment before the delete
   // would otherwise re-add the message that's no longer on the server.
@@ -739,6 +745,16 @@ export function ChatScreen({
 
   // Re-fire a failed send (its payload was stashed by id when it failed).
   function retrySend(tempId: string) {
+    // A failed FIRST message has no conversation to send into — it has to be
+    // composed again, which creates the conversation as the first attempt would.
+    const draft = draftPayloadsRef.current.get(tempId);
+    if (draft) {
+      setMessages((prev) =>
+        prev.map((m) => (m.id === tempId ? { ...m, sendState: "sending" } : m)),
+      );
+      void sendDraft(draft, tempId);
+      return;
+    }
     const payload = failedPayloadsRef.current.get(tempId);
     if (!payload) return;
     setMessages((prev) =>
@@ -1808,6 +1824,26 @@ export function ChatScreen({
     }
   }
 
+  // Create the conversation this message starts, and step into the real thread it
+  // returns. The optimistic bubble is already on screen by the time this runs — see
+  // the draft branch of `send` for why — so there is nothing to show here, only a
+  // route to change or a bubble to fail in place.
+  async function sendDraft(input: ComposeInput, tempId: string) {
+    try {
+      const res = await api.compose(input);
+      draftPayloadsRef.current.delete(tempId);
+      // Replace, not push: the draft chat is not a place to come back to.
+      router.replace(`/chats/${res.contactId}/${res.threadId}`);
+    } catch {
+      // On the bubble itself, with a retry — the same as every other failed send,
+      // and not a banner over an empty conversation.
+      draftPayloadsRef.current.set(tempId, input);
+      failOptimistic(tempId);
+    } finally {
+      sendStagingRef.current = false;
+    }
+  }
+
   async function send() {
     const el = editorRef.current;
     if (!el) return;
@@ -1857,27 +1893,36 @@ export function ChatScreen({
         sendStagingRef.current = false;
         return;
       }
-      try {
-        const res = await api.compose({
-          to,
-          subject: sharedSubjectRef.current ?? "",
-          // The text part must be non-empty; fall back to the filenames, exactly
-          // as the normal send below does.
-          body: text || files.map((f) => f.name).join(", "),
-          bodyHtml: text ? buildSendHtml(html) : null,
-          files: files.length ? files : undefined,
-        });
-        if (el) el.innerHTML = "";
-        setComposerEmpty(true);
-        setFiles([]);
-        clearPendingShare();
-        clearDraftNote(); // conversation created — the staged note is consumed
-        router.replace(`/chats/${res.contactId}/${res.threadId}`);
-      } catch (e) {
-        setError(e instanceof Error ? e.message : t("chat.sendFailedRetry"));
-      } finally {
-        sendStagingRef.current = false;
-      }
+      const input: ComposeInput = {
+        to,
+        subject: sharedSubjectRef.current ?? "",
+        // The text part must be non-empty; fall back to the filenames, exactly
+        // as the normal send below does.
+        body: text || files.map((f) => f.name).join(", "),
+        bodyHtml: text ? buildSendHtml(html) : null,
+        files: files.length ? files : undefined,
+      };
+      // The bubble goes up FIRST, with its clock, exactly as in a conversation that
+      // already exists — and the composer empties at the same moment.
+      //
+      // Waiting for the server instead left the message sitting in the composer
+      // with the send button still live: with a few files that is several seconds
+      // of a screen saying nothing happened, which invites a second tap. There is
+      // no undo hold on this one, unlike an ordinary send — the hold exists so a
+      // message can be taken back, and there is no conversation to take it out of
+      // until this call creates one.
+      const tempId = `pending:${crypto.randomUUID()}`;
+      mergeIn([
+        buildOptimistic(tempId, input.body, input.bodyHtml ?? null, null, files.length),
+      ]);
+      el.innerHTML = "";
+      setComposerEmpty(true);
+      setFiles([]);
+      // Acted on: neither the share nor the staged note may be offered again.
+      clearPendingShare();
+      clearDraftNote();
+      if (keyboardWasOpen || finePointer) el.focus();
+      await sendDraft(input, tempId);
       return;
     }
 

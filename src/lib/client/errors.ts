@@ -74,7 +74,11 @@ export class ApiError extends Error {
     const headerRetry = Number(res.headers.get("retry-after") ?? "");
     const retryAfterSec =
       wire.retryAfterSec ?? (Number.isFinite(headerRetry) && headerRetry > 0 ? headerRetry : undefined);
-    const message = wire.error || `שגיאה (${res.status})`;
+    // Only a STRING is a message. A body that nests an object under `error`
+    // (a route that wrapped it twice, a proxy with its own envelope) otherwise
+    // reached the toast as the literal text "[object Object]".
+    const message =
+      typeof wire.error === "string" && wire.error ? wire.error : `שגיאה (${res.status})`;
     return new ApiError(message, res.status, {
       code: wire.code,
       category: wire.category,
