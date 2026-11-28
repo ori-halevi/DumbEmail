@@ -123,7 +123,9 @@ import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { fontFamilyFor, dirFor } from "@/lib/prefs/prefs";
 import { SelectionFormatBar } from "@/components/ui/SelectionFormatBar";
 import { composedBodyHtml } from "@/lib/mail/outgoing";
-import { ExpandedComposer } from "@/components/screens/ExpandedComposer";
+import { ComposerTools, PAPER, PAPER_INK } from "@/components/ui/ComposerTools";
+import { useHeightMorph } from "@/components/util/useHeightMorph";
+import { sanitizeEmailHtml } from "@/lib/mail/html";
 import { HtmlBody } from "@/components/email/HtmlBody";
 import { LinkedText } from "@/components/email/LinkedText";
 import { firstUrl } from "@/lib/mail/linkify";
@@ -343,15 +345,19 @@ export function ChatScreen({
   const [sendMenuOpen, setSendMenuOpen] = useState(false);
   // The expanded composer. Transient by design: it carries no text of its own
   // (the composer holds it), so closing and reopening loses nothing.
+  // Expanded editing is a MODE OF THE COMPOSER, not another composer. The
+  // same contentEditable is used either way — it owns the draft, the reply
+  // target, the send and the undo history, and rebuilding it to show a
+  // toolbar would hand all four to a new element and lose the caret, the
+  // keyboard and the text in the handover. So nothing is swapped here: the
+  // pill grows, a bar and a toolbar appear above the field, and the field
+  // itself is painted as paper.
   const [expandedOpen, setExpandedOpen] = useState(false);
-  // True for the length of the exit animation only: the composer row is back
-  // in the layout (and focusable) while the page is still shrinking into it.
-  const [expandedLeaving, setExpandedLeaving] = useState(false);
-  // The row's height at the moment it was replaced, so the page can grow from
-  // exactly it. Measured on the tap, because the row is out of the layout by
-  // the time the page mounts and would measure zero.
-  const composerRowRef = useRef<HTMLDivElement | null>(null);
-  const [expandedFrom, setExpandedFrom] = useState(56);
+  const [previewHtml, setPreviewHtml] = useState<string | null>(null);
+  // The pill itself animates between the two sizes (see useHeightMorph). The
+  // preview is in the trigger as well: switching to it changes the height too,
+  // and without it the box would jump.
+  const composerPillRef = useRef<HTMLDivElement | null>(null);
   const [savingDraft, setSavingDraft] = useState(false);
   const sendHoldRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sendHeldRef = useRef(false);
@@ -506,6 +512,19 @@ export function ChatScreen({
 
   // The device Back button also leaves selection mode before exiting the chat.
   useBackClose(exitSelect, selectionMode);
+
+  // ...and leaves expanded editing before that: it is a mode of the composer,
+  // not a place, so Back puts the row back rather than the person out of the
+  // conversation. The preview is a mode inside it, and goes first.
+  useBackClose(() => {
+    if (previewHtml !== null) {
+      setPreviewHtml(null);
+      return "keep";
+    }
+    setExpandedOpen(false);
+  }, expandedOpen);
+
+  useHeightMorph(composerPillRef, `${expandedOpen}:${previewHtml !== null}`);
 
   // Let the native browser Back walk back up the spine (this just clears any
   // stale Back-guard the screen we came from left armed — see useScreenBack).
@@ -3664,76 +3683,8 @@ export function ChatScreen({
         </div>
       )}
 
-      {/* The expanded composer TAKES THE PLAIN ONE'S PLACE — the row below is hidden, not
-          covered, and the page rises where it stood. It edits the composer's
-          own text: it opens with whatever is written, mirrors every change
-          straight back (so the draft keeps being saved by the machinery that
-          already does it), and sends through the one send path. That is why
-          there is no second draft, no second recipient bar, and nothing to
-          reconcile when it closes.
-
-          The row is HIDDEN rather than unmounted on purpose: editorRef is the
-          composer's own element, and send(), the draft save and the forward
-          flow all read it. Taking it out of the tree would empty the ref under
-          them and the page would have nowhere to put its words. */}
-      {expandedOpen && (
-        <ExpandedComposer
-          initialHtml={editorRef.current?.innerHTML ?? ""}
-          onSync={(html) => {
-            const el = editorRef.current;
-            if (!el) return;
-            el.innerHTML = html;
-            setComposerEmpty((el.innerText ?? "").trim().length === 0);
-            scheduleDraftSave();
-          }}
-          buildPreview={(html) => buildSendHtml(html)}
-          fromHeight={expandedFrom}
-          quote={
-            !isSelf && !fwd && messages.length > 0
-              ? { on: quoteOn, onToggle: () => setQuoteOn((q) => !q) }
-              : undefined
-          }
-          onAttach={() =>
-            finePointer ? fileInputRef.current?.click() : setAttachMenuOpen(true)
-          }
-          onLeaveStart={() => {
-            // Synchronously, inside the tap: flushSync puts the row back in
-            // the DOM now rather than after React's next render, so the focus
-            // below still counts as part of the gesture and Android brings the
-            // keyboard with it. Without this the person lands in the chat with
-            // the keyboard gone and the caret nowhere.
-            flushSync(() => setExpandedLeaving(true));
-            const el = editorRef.current;
-            if (!el) return;
-            el.focus();
-            const r = document.createRange();
-            r.selectNodeContents(el);
-            r.collapse(false);
-            const sel = window.getSelection();
-            sel?.removeAllRanges();
-            sel?.addRange(r);
-          }}
-          onClose={() => {
-            setExpandedOpen(false);
-            setExpandedLeaving(false);
-          }}
-          onSend={() => {
-            setExpandedOpen(false);
-            setExpandedLeaving(false);
-            void send();
-          }}
-        />
-      )}
-
       {/* Composer */}
-      <div
-        ref={composerRowRef}
-        className={
-          expandedOpen && !expandedLeaving
-            ? "hidden"
-            : "relative flex items-end gap-2 px-2 py-2"
-        }
-      >
+      <div className="relative flex items-end gap-2 px-2 py-2">
         {/* Graduated ("progressive") blur. CSS can't ramp blur radius across an
             element, so instead a full-cover backdrop-blur layer is faded in by a
             top→bottom mask: sharp & see-through at the top, fully frosted at the
@@ -3787,14 +3738,79 @@ export function ChatScreen({
           }}
         />
         <div
-          className="flex min-w-0 flex-1 flex-col rounded-2xl px-3 py-1"
+          ref={composerPillRef}
+          className={
+            expandedOpen
+              ? "flex min-w-0 flex-1 flex-col overflow-hidden rounded-2xl"
+              : "flex min-w-0 flex-1 flex-col rounded-2xl px-3 py-1"
+          }
           style={{
             background: "var(--chat-panel)",
             border: "1px solid var(--border)",
             boxShadow: "0 1px 3px rgba(0,0,0,0.12), 0 1px 2px rgba(0,0,0,0.08)",
           }}
         >
-          <div className="flex items-end gap-2">
+          {expandedOpen && (
+            <ComposerTools
+              editorRef={editorRef}
+              onChange={() => {
+                const el = editorRef.current;
+                setComposerEmpty((el?.innerText ?? "").trim().length === 0);
+                scheduleDraftSave();
+              }}
+              title={
+                previewHtml !== null
+                  ? t("chat.expanded.previewTitle")
+                  : t("chat.expanded.title")
+              }
+              onClose={() => setExpandedOpen(false)}
+              onSend={() => {
+                setExpandedOpen(false);
+                void send();
+              }}
+              sendDisabled={composerEmpty && files.length === 0}
+              onAttach={() =>
+                finePointer ? fileInputRef.current?.click() : setAttachMenuOpen(true)
+              }
+              quote={
+                !isSelf && !fwd && messages.length > 0
+                  ? { on: quoteOn, onToggle: () => setQuoteOn((q) => !q) }
+                  : undefined
+              }
+              preview={{
+                open: previewHtml !== null,
+                onToggle: () => {
+                  const el = editorRef.current;
+                  setPreviewHtml((cur) =>
+                    cur !== null || !el
+                      ? null
+                      : sanitizeEmailHtml(buildSendHtml(stripEdgeEmptyBlocks(el.innerHTML))),
+                  );
+                },
+              }}
+            />
+          )}
+          {/* The preview sits BESIDE the field, never instead of it: the field
+              holds the message, and taking it out of the tree to show a
+              picture of the message is how the text got lost the first time
+              this was tried. */}
+          {previewHtml !== null && (
+            <div
+              className="letter-page m-fade max-h-[42vh] overflow-y-auto px-3 py-3"
+              style={{ background: PAPER, color: PAPER_INK }}
+            >
+              <HtmlBody html={previewHtml} className="email-html text-[1rem] leading-relaxed" />
+            </div>
+          )}
+          <div
+            className={
+              previewHtml !== null
+                ? "hidden"
+                : expandedOpen
+                  ? "flex items-end"
+                  : "flex items-end gap-2"
+            }
+          >
             <div
               ref={editorRef}
               contentEditable
@@ -3835,13 +3851,23 @@ export function ChatScreen({
                 // of an on-screen keyboard must still never send.
                 handleComposerSendKey(e, {
                   finePointer,
-                  enterToSend: prefs.enterToSend,
+                  // A page has paragraphs: expanded, Enter is always a newline
+                  // and the only way out is the button in the bar.
+                  enterToSend: prefs.enterToSend && !expandedOpen,
                   keyboardOpen: keyboardOpenRef.current,
                   send: () => void send(),
                 });
               }}
-              className="composer-input max-h-32 min-w-0 flex-1 overflow-y-auto py-1.5 text-sm outline-none"
-              style={composerStyle()}
+              className={
+                expandedOpen
+                  ? "composer-input letter-page max-h-[42vh] min-h-[9rem] min-w-0 flex-1 overflow-y-auto px-3 py-3 outline-none"
+                  : "composer-input max-h-32 min-w-0 flex-1 overflow-y-auto py-1.5 text-sm outline-none"
+              }
+              style={
+                expandedOpen
+                  ? { ...composerStyle(), background: PAPER, color: prefs.composeColor || PAPER_INK }
+                  : composerStyle()
+              }
             />
             {/* The chat-grade formatting bar. It has no place of its own in the
                 composer: it appears over the selection, and only while there is
@@ -3866,15 +3892,12 @@ export function ChatScreen({
                 Not offered while a forward is staged: that send goes through
                 api.forward with the original's body attached, and a second
                 surface around it would be a message pretending to be one. */}
-            {!fwd && (
+            {!expandedOpen && !fwd && (
               <button
                 type="button"
                 onPointerDown={(e) => e.preventDefault()}
                 onMouseDown={(e) => e.preventDefault()}
-                onClick={() => {
-                  setExpandedFrom(composerRowRef.current?.offsetHeight ?? 56);
-                  setExpandedOpen(true);
-                }}
+                onClick={() => setExpandedOpen(true)}
                 className="mb-2 shrink-0"
                 aria-label={t("chat.expanded.open")}
                 title={t("chat.expanded.open")}
@@ -3882,6 +3905,7 @@ export function ChatScreen({
                 <Type className="h-5 w-5" style={{ color: "var(--muted)" }} />
               </button>
             )}
+            {!expandedOpen && (
             <button
               // Desktop's OS dialog already lets you reach photos and any folder,
               // so a mouse skips the menu and opens it straight away. On touch we
@@ -3894,6 +3918,7 @@ export function ChatScreen({
             >
               <Paperclip className="h-5 w-5" style={{ color: "var(--muted)" }} />
             </button>
+            )}
             {/* Quote toggle — a reply carries a quote of the message it answers by
                 default (real email). Tap to send the next messages WITHOUT the quote;
                 the threading headers still go, so the "reply" card survives (see the
@@ -3901,7 +3926,7 @@ export function ChatScreen({
                 "ללא ציטוט" pill when off, so you never forget you turned it off. Only
                 shown where there's actually a parent to quote — not while composing a
                 forward (that goes via api.forward and ignores this). */}
-            {!isSelf && !fwd && messages.length > 0 && (
+            {!expandedOpen && !isSelf && !fwd && messages.length > 0 && (
               <button
                 type="button"
                 onMouseDown={(e) => e.preventDefault()}
@@ -3927,6 +3952,11 @@ export function ChatScreen({
             )}
           </div>
         </div>
+        {/* The send button steps aside while the composer is a page: the page
+            has its own, in the bar, and leaving this one beside it would both
+            ask the same question twice and squeeze the page into the width of
+            a row. */}
+        {!expandedOpen && (
         <div className="relative shrink-0">
           {/* Long-press menu: "שלח" / "שמור כטיוטה". Email keeps several drafts per
               conversation, so a hold parks the composer text as a draft instead of
@@ -4001,6 +4031,7 @@ export function ChatScreen({
             )}
           </button>
         </div>
+        )}
       </div>
         </>
       )}
