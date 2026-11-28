@@ -2,7 +2,7 @@
 
 import { consumeOpenedByNotification } from "@/lib/client/native-notification-route";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { useRouter } from "next/navigation";
 import { useAccount } from "@/components/screens/AccountContext";
 import {
@@ -344,6 +344,9 @@ export function ChatScreen({
   // The expanded composer. Transient by design: it carries no text of its own
   // (the composer holds it), so closing and reopening loses nothing.
   const [expandedOpen, setExpandedOpen] = useState(false);
+  // True for the length of the exit animation only: the composer row is back
+  // in the layout (and focusable) while the page is still shrinking into it.
+  const [expandedLeaving, setExpandedLeaving] = useState(false);
   const [savingDraft, setSavingDraft] = useState(false);
   const sendHoldRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sendHeldRef = useRef(false);
@@ -3682,9 +3685,30 @@ export function ChatScreen({
           onAttach={() =>
             finePointer ? fileInputRef.current?.click() : setAttachMenuOpen(true)
           }
-          onClose={() => setExpandedOpen(false)}
+          onLeaveStart={() => {
+            // Synchronously, inside the tap: flushSync puts the row back in
+            // the DOM now rather than after React's next render, so the focus
+            // below still counts as part of the gesture and Android brings the
+            // keyboard with it. Without this the person lands in the chat with
+            // the keyboard gone and the caret nowhere.
+            flushSync(() => setExpandedLeaving(true));
+            const el = editorRef.current;
+            if (!el) return;
+            el.focus();
+            const r = document.createRange();
+            r.selectNodeContents(el);
+            r.collapse(false);
+            const sel = window.getSelection();
+            sel?.removeAllRanges();
+            sel?.addRange(r);
+          }}
+          onClose={() => {
+            setExpandedOpen(false);
+            setExpandedLeaving(false);
+          }}
           onSend={() => {
             setExpandedOpen(false);
+            setExpandedLeaving(false);
             void send();
           }}
         />
@@ -3693,7 +3717,9 @@ export function ChatScreen({
       {/* Composer */}
       <div
         className={
-          expandedOpen ? "hidden" : "relative flex items-end gap-2 px-2 py-2"
+          expandedOpen && !expandedLeaving
+            ? "hidden"
+            : "relative flex items-end gap-2 px-2 py-2"
         }
       >
         {/* Graduated ("progressive") blur. CSS can't ramp blur radius across an

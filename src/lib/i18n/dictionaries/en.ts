@@ -913,6 +913,7 @@ export const en = {
   "chat.replyElsewhere": "Reply in another chat",
   "chat.replyElsewhereHint": "The message is forwarded to the chat you pick, where you write your reply.",
   // attachments / composer
+  "chat.draftNoFiles": "A draft keeps the text only — the files go when you send",
   "chat.removeFile": "Remove file",
   "chat.attachFile": "Attach file",
   "chat.dropToAttach": "Drop files to attach",

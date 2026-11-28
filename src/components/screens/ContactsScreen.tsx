@@ -4,7 +4,7 @@ import { useCallbackRef } from "@/components/util/useCallbackRef";
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { RefreshCw, Search, Loader2, Mail, MailOpen, History, AlertCircle, MessageSquare, MessagesSquare, MessageSquarePlus, Megaphone, Bot, MoreVertical, Pin, Bell, BellOff, Archive, ArchiveRestore, Clock, X, Check, MailX, Bookmark, Star, Users, Pencil, UserPlus, Send, ChevronRight, ArrowUp, Trash2, FolderClosed, Type } from "lucide-react";
+import { RefreshCw, Search, Loader2, Mail, MailOpen, History, AlertCircle, MessageSquare, MessagesSquare, MessageSquarePlus, Megaphone, Bot, MoreVertical, Pin, Bell, BellOff, Archive, ArchiveRestore, Clock, X, Check, MailX, Bookmark, Star, Users, Pencil, UserPlus, Send, ChevronRight, ArrowUp, Trash2, FolderClosed, Type, Paperclip } from "lucide-react";
 import { api } from "@/lib/client/api";
 import { openExternal } from "@/lib/client/external-links";
 import type { ContactDTO, FolderMessageBodyDTO, FolderMessageDTO, GroupThreadDTO, SearchResultDTO } from "@/lib/api/dto";
@@ -37,6 +37,7 @@ import { usePrefs, useT } from "@/components/prefs/PrefsProvider";
 import { fontFamilyFor, dirFor } from "@/lib/prefs/prefs";
 import { composedBodyHtml, htmlToText, textToHtml } from "@/lib/mail/outgoing";
 import { ExpandedComposer } from "@/components/screens/ExpandedComposer";
+import { AttachInput, AttachStrip, useAttachments } from "@/components/ui/AttachFiles";
 import type { TFunction } from "@/lib/i18n";
 import { formatListStamp } from "@/lib/client/format";
 import { dropContact, dropThread, getInbox, saveInbox } from "@/lib/client/snapshot";
@@ -3747,6 +3748,7 @@ function ComposeOverlay({
   // actually styled brings an HTML part with it.
   const [bodyHtml, setBodyHtml] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const attach = useAttachments();
   const [showSubject, setShowSubject] = useState(false);
   const [sending, setSending] = useState(false);
   // Synchronous double-submit guard: the `sending` STATE updates async, so a fast
@@ -3859,7 +3861,7 @@ function ComposeOverlay({
       setError(t("chats.errNoRecipient"));
       return;
     }
-    if (!body.trim()) {
+    if (!body.trim() && !attach.files.length) {
       setError(t("chats.errEmptyBody"));
       return;
     }
@@ -3882,6 +3884,7 @@ function ComposeOverlay({
         bodyHtml: bodyHtml
           ? composedBodyHtml(bodyHtml, composedStyle)
           : composedBodyHtml(textToHtml(finalBody), composedStyle),
+        files: attach.files.length ? attach.files : undefined,
       });
       router.push(`/chats/${res.contactId}/${res.threadId}`);
     } catch (e) {
@@ -3974,6 +3977,10 @@ function ComposeOverlay({
           </button>
         )}
 
+        <div className="px-2" style={{ background: "var(--chat-header)" }}>
+          <AttachInput inputRef={attach.inputRef} onPick={attach.pick} />
+          <AttachStrip files={attach.files} onRemove={attach.remove} />
+        </div>
         {/* The expanded surface takes the row's place here exactly as it does
             in a conversation — same component, same rules — so the first
             message of a chat can be written with the same tools as the
@@ -3993,6 +4000,7 @@ function ComposeOverlay({
               })
             }
             onClose={() => setExpanded(false)}
+            onAttach={attach.open}
             onSend={() => {
               setExpanded(false);
               void submit();
@@ -4010,6 +4018,17 @@ function ComposeOverlay({
             title={t("chat.expanded.open")}
           >
             <Type className="h-5 w-5" style={{ color: "var(--muted)" }} />
+          </button>
+          <button
+            type="button"
+            onPointerDown={(e) => e.preventDefault()}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={attach.open}
+            className="mb-2 shrink-0"
+            aria-label={t("chat.attachFile")}
+            title={t("chat.attachFile")}
+          >
+            <Paperclip className="h-5 w-5" style={{ color: "var(--muted)" }} />
           </button>
           <textarea
             value={body}
@@ -4221,6 +4240,7 @@ function ComposeOverlay({
                   })
                 }
                 onClose={() => setExpanded(false)}
+                onAttach={attach.open}
               />
             ) : (
               <div className="relative">
@@ -4236,6 +4256,16 @@ function ComposeOverlay({
                 />
                 <button
                   type="button"
+                  onClick={attach.open}
+                  aria-label={t("chat.attachFile")}
+                  title={t("chat.attachFile")}
+                  className="absolute bottom-2 end-12 flex h-8 w-8 items-center justify-center rounded-lg"
+                  style={{ color: "var(--muted)" }}
+                >
+                  <Paperclip className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
                   onClick={() => setExpanded(true)}
                   aria-label={t("chat.expanded.open")}
                   title={t("chat.expanded.open")}
@@ -4246,10 +4276,14 @@ function ComposeOverlay({
                 </button>
               </div>
             )}
+            <div className="px-3">
+              <AttachInput inputRef={attach.inputRef} onPick={attach.pick} />
+              <AttachStrip files={attach.files} onRemove={attach.remove} />
+            </div>
           </>
         )}
 
-        {error && (
+        {(error || attach.error) && (
           <div
             className="mx-3 my-2 rounded-lg px-3 py-2 text-center text-xs"
             style={{ background: "#fee2e2", color: "#b91c1c" }}

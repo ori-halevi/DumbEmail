@@ -2,7 +2,7 @@
 
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Loader2, Pencil, Plus, Type, X } from "lucide-react";
+import { Loader2, Paperclip, Pencil, Plus, Type, X } from "lucide-react";
 import { api } from "@/lib/client/api";
 import { useOnEscape } from "@/components/util/useOnEscape";
 import { useBackClose } from "@/components/util/useBackClose";
@@ -12,6 +12,7 @@ import { usePrefs, useT } from "@/components/prefs/PrefsProvider";
 import { fontFamilyFor } from "@/lib/prefs/prefs";
 import { composedBodyHtml, htmlToText, textToHtml } from "@/lib/mail/outgoing";
 import { ExpandedComposer } from "@/components/screens/ExpandedComposer";
+import { AttachInput, AttachStrip, useAttachments } from "@/components/ui/AttachFiles";
 
 // A pragmatic email shape check — good enough to stop an obviously-broken
 // address ("", "bob", "bob@") from being sent and failing opaquely at SMTP.
@@ -56,6 +57,7 @@ export function ComposeSheet({
   // actually styled brings an HTML part with it.
   const [bodyHtml, setBodyHtml] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const attach = useAttachments();
   const composedStyle = {
     fontFamily: fontFamilyFor(prefs.composeFont),
     fontSizePx: prefs.composeSize,
@@ -96,7 +98,7 @@ export function ComposeSheet({
   useBackClose(attemptClose);
 
   async function start() {
-    if (!body.trim() || sendingRef.current) return;
+    if ((!body.trim() && !attach.files.length) || sendingRef.current) return;
     const rcpt = recipient();
     if (!EMAIL_RE.test(rcpt.address)) {
       setError(t("chats.errInvalidEmail"));
@@ -116,6 +118,7 @@ export function ComposeSheet({
         bodyHtml: bodyHtml
           ? composedBodyHtml(bodyHtml, composedStyle)
           : composedBodyHtml(textToHtml(finalBody), composedStyle),
+        files: attach.files.length ? attach.files : undefined,
       });
       // If this compose was editing a saved new-conversation draft, the message is
       // now sent — remove that IMAP draft so it doesn't linger as an unsent copy.
@@ -225,6 +228,7 @@ export function ComposeSheet({
             }}
             buildPreview={(html) => composedBodyHtml(html, composedStyle)}
             onClose={() => setExpanded(false)}
+            onAttach={attach.open}
           />
         ) : (
           <div className="relative">
@@ -245,6 +249,16 @@ export function ComposeSheet({
             />
             <button
               type="button"
+              onClick={attach.open}
+              aria-label={t("chat.attachFile")}
+              title={t("chat.attachFile")}
+              className="absolute bottom-1.5 end-9 flex h-7 w-7 items-center justify-center rounded-lg"
+              style={{ color: "var(--muted)" }}
+            >
+              <Paperclip className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
               onClick={() => setExpanded(true)}
               aria-label={t("chat.expanded.open")}
               title={t("chat.expanded.open")}
@@ -256,9 +270,20 @@ export function ComposeSheet({
           </div>
         )}
 
-        {error && (
+        <AttachInput inputRef={attach.inputRef} onPick={attach.pick} />
+        <AttachStrip files={attach.files} onRemove={attach.remove} />
+
+        {(error || attach.error) && (
           <p className="mt-2 text-[0.75rem]" style={{ color: "#ef4444" }}>
-            {error}
+            {error ?? attach.error}
+          </p>
+        )}
+        {/* Said out loud rather than discovered later: a draft is a message in
+            the mailbox, and the draft route carries text only. Dropping the
+            files silently is the kind of quiet lie this app does not tell. */}
+        {attach.files.length > 0 && (
+          <p className="mt-2 text-[0.75rem]" style={{ color: "var(--muted)" }}>
+            {t("chat.draftNoFiles")}
           </p>
         )}
 
@@ -283,7 +308,7 @@ export function ComposeSheet({
           </button>
           <button
             onClick={start}
-            disabled={!body.trim() || sending || savingDraft}
+            disabled={(!body.trim() && !attach.files.length) || sending || savingDraft}
             className="flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
             style={{ background: "var(--accent)" }}
           >

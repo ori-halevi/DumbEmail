@@ -114,6 +114,7 @@ export function ExpandedComposer({
   onClose,
   onSend,
   onAttach,
+  onLeaveStart,
   buildPreview,
 }: {
   /** The composer's HTML at the moment the letter opened. */
@@ -130,6 +131,17 @@ export function ExpandedComposer({
    */
   onSend?: () => void;
   /**
+   * The moment a close STARTS, before the exit animation — not 160ms later,
+   * when onClose runs.
+   *
+   * It exists for the keyboard. Android raises it only for a focus that
+   * happens inside a user gesture, and by the time the animation has played
+   * the tap is long over: the row came back with no focus and no keyboard,
+   * and the person had to tap the field again to carry on typing. The host
+   * uses this to put focus back while the gesture is still live.
+   */
+  onLeaveStart?: () => void;
+  /**
    * Open the chat's own attachment picker. A letter with a document attached
    * to it is the most ordinary letter there is, and the paperclip went away
    * with the composer row — so it comes back here, wired to the same picker
@@ -145,7 +157,11 @@ export function ExpandedComposer({
   const [empty, setEmpty] = useState(true);
   const [palette, setPalette] = useState<"text" | "hilite" | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
-  const { closing, requestClose } = useAnimatedClose(onClose);
+  const { closing, requestClose: animateClose } = useAnimatedClose(onClose);
+  const requestClose = useCallback(() => {
+    onLeaveStart?.();
+    animateClose();
+  }, [onLeaveStart, animateClose]);
   useOnEscape(requestClose);
   // A transient mode of the chat, like multi-select: Back leaves it and puts
   // the composer row back, rather than leaving the conversation.
@@ -319,11 +335,23 @@ export function ExpandedComposer({
   );
 
   return (
-    // It rises from where the composer was and leaves the same way — the
-    // sheet of the motion vocabulary, anchored to the bottom of the chat
-    // rather than to the viewport, because that is literally where it comes
-    // from.
-    <div className="m-sheet px-2 pb-2 pt-1" data-closing={closing || undefined}>
+    // It GROWS out of the row it replaces, and shrinks back into it — the
+    // vocabulary's .m-expand, whose origin is "the control that opened this".
+    // Here that control is the composer, which sits along the bottom edge, so
+    // the origin is the bottom of this same box. A sheet rising would have
+    // been a different claim: that something new arrived from off-screen,
+    // rather than that the field you were already typing in got bigger.
+    //
+    // Slower than the vocabulary's default, and deliberately: the standard
+    // 240ms is tuned for a panel appearing, and this one has to be legible AS
+    // a transformation — too quick and the eye only registers that the screen
+    // changed. The exit keeps the default, because leaving should not keep
+    // you waiting.
+    <div
+      className="m-expand px-2 pb-2 pt-1"
+      style={{ transformOrigin: "bottom center", "--dur": "320ms" } as React.CSSProperties}
+      data-closing={closing || undefined}
+    >
       <div
         className="flex flex-col overflow-hidden rounded-2xl"
         style={{

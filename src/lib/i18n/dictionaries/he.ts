@@ -896,6 +896,7 @@ export const he: Messages = {
   "chat.replyElsewhere": "הגב בצ׳אט אחר",
   "chat.replyElsewhereHint": "ההודעה תועבר לצ׳אט שתבחר, ושם תכתוב את תגובתך.",
   // קבצים מצורפים / עורך
+  "chat.draftNoFiles": "טיוטה שומרת טקסט בלבד — הקבצים יישלחו רק כשתשלח",
   "chat.removeFile": "הסר קובץ",
   "chat.attachFile": "צירוף קובץ",
   "chat.dropToAttach": "שחרר/י קבצים כדי לצרף",
