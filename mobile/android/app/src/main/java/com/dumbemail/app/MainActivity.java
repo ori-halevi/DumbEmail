@@ -428,19 +428,33 @@ public class MainActivity extends BridgeActivity {
      * in "show original" was therefore dead, silently. The page now asks us
      * instead, over the origin-bound channel the sandbox cannot touch.
      *
-     * <p>A CUSTOM TAB, not a plain VIEW intent. Measured on the phone: a VIEW
-     * intent is handed to Chrome, which launches into OUR task and replaces
-     * DumbEmail — the user's way back is the system Back button, and the app has
-     * visibly gone. A Custom Tab floats over us with a ✕ that returns, and its ⋮
-     * menu still offers "open in Chrome" for anyone who wants the real browser.
+     * <p>A CUSTOM TAB BY DEFAULT, not a plain VIEW intent. Measured on the phone:
+     * a VIEW intent with no flags is handed to Chrome, which launches into OUR
+     * task and replaces DumbEmail — the user's way back is the system Back
+     * button, and the app has visibly gone. A Custom Tab floats over us with a ✕
+     * that returns, and its ⋮ menu still offers "open in Chrome" for anyone who
+     * wants the real browser. That is the right shape for a link in a mail.
+     *
+     * <p>{@code standalone} IS THE OTHER SHAPE, and it exists for a page the
+     * person has to work in while coming back to us between steps — Google's
+     * security settings during the connect guide. A Custom Tab is a sheet over
+     * our window, so switching back to DumbEmail to read the next step takes the
+     * page away and returning starts it over; that is precisely the trip the
+     * guide asks them to make several times. FLAG_ACTIVITY_NEW_TASK is what the
+     * old measurement above was missing: without it startActivity from an
+     * Activity stacks the browser INSIDE our task (hence "it replaced the app"),
+     * and with it the browser is its own entry in recents, so the two can be
+     * alternated for as long as the job takes and neither loses its state.
+     * CATEGORY_BROWSABLE keeps the target a browser rather than some app that
+     * claims the host.
      *
      * <p>THE SCHEME IS CHECKED HERE TOO, not only in TypeScript. This URL comes
      * from an email — a stranger's HTML — and {@code intent://} would start an
      * arbitrary component in this app's name. Same reasoning as the notification
      * route guard: the web side's check is a convenience, this one is the fence.
      */
-    private void openExternal(String url, JavaScriptReplyProxy reply) {
-        if (!openExternalNow(url)) {
+    private void openExternal(String url, boolean standalone, JavaScriptReplyProxy reply) {
+        if (!openExternalNow(url, standalone)) {
             answerOpen(reply, false);
             return;
         }
@@ -459,7 +473,7 @@ public class MainActivity extends BridgeActivity {
     }
 
     /** @return true only if something actually came up on screen. */
-    private boolean openExternalNow(String url) {
+    private boolean openExternalNow(String url, boolean standalone) {
         if (url == null || url.isEmpty()) return false;
         final Uri uri;
         try {
@@ -479,7 +493,16 @@ public class MainActivity extends BridgeActivity {
         }
 
         try {
-            if (web) {
+            if (web && standalone) {
+                // A real browser window of its own. NEW_TASK is the whole point
+                // (see above); MULTIPLE_TASK is deliberately NOT set, so a second
+                // tap reuses the browser the person already has open on this page
+                // instead of piling up windows behind the app.
+                Intent view = new Intent(Intent.ACTION_VIEW, uri);
+                view.addCategory(Intent.CATEGORY_BROWSABLE);
+                view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(view);
+            } else if (web) {
                 CustomTabsIntent tab = new CustomTabsIntent.Builder()
                         .setShowTitle(true)
                         .setDefaultColorSchemeParams(
@@ -1223,7 +1246,13 @@ public class MainActivity extends BridgeActivity {
                                 // to whatever app on the phone reads that type.
                                 viewFile(view, data.substring("view:".length()), reply);
                             } else if (data != null && data.startsWith("open:")) {
-                                openExternal(data.substring("open:".length()), reply);
+                                openExternal(data.substring("open:".length()), false, reply);
+                            } else if (data != null && data.startsWith("openbrowser:")) {
+                                // Same answer (`open:ok`/`open:fail`), different
+                                // window: the page asks for the device browser
+                                // when the person will be working on that page
+                                // and stepping back to us as they go.
+                                openExternal(data.substring("openbrowser:".length()), true, reply);
                             } else if ("textZoomOff".equals(data)) {
                                 // Sent only AFTER the page has applied the scale in
                                 // CSS. Until then WebView's own text-only zoom stays
