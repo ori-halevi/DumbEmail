@@ -34,7 +34,7 @@
 
 import { canOpenExternal, needsShellToOpen, openExternal } from "./external-links";
 import { pushToast } from "./toast";
-import { makeT } from "@/lib/i18n";
+import { clientT } from "./t";
 
 type Navigate = (path: string) => void;
 
@@ -74,7 +74,7 @@ function onClick(e: MouseEvent) {
     e.preventDefault();
     void openExternal(url.href).then((opened) => {
       if (opened) return;
-      const t = makeT(document.documentElement.lang === "en" ? "en" : "he");
+      const t = clientT();
       pushToast({ kind: "warning", message: t("link.openFailed") });
     });
     return;

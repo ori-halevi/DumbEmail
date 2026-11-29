@@ -8,6 +8,7 @@
 
 import { useSyncExternalStore } from "react";
 import { ApiError } from "./errors";
+import { clientT } from "./t";
 
 // "progress" is the one non-terminal kind: a spinner bar for an action that runs in
 // the BACKGROUND while the user keeps using the app (see toastPending).
@@ -167,12 +168,12 @@ export function toastError(err: unknown): number | null {
   if (suppressDepth > 0) return null;
   const cls = err instanceof ApiError ? err.clientClass : "unknown";
   if (cls === "network") return null; // the offline banner owns connectivity
-  const message =
-    err instanceof Error && err.message ? err.message : "אירעה שגיאה. נסו שוב.";
+  const t = clientT();
+  const message = err instanceof Error && err.message ? err.message : t("toast.genericError");
   const kind: ToastKind = cls === "validation" ? "warning" : "error";
   const action =
     cls === "auth" && typeof window !== "undefined"
-      ? { label: "התחבר מחדש", run: () => window.location.assign("/login") }
+      ? { label: t("toast.reloginAction"), run: () => window.location.assign("/login") }
       : undefined;
   // An error is something abnormal the user must actually see — don't let it
   // evaporate while they're typing/reading. It stays until they tap ✕ (or an
