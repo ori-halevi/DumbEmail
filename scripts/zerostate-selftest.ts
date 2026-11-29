@@ -13,7 +13,7 @@ import { createMemoryDb, runWithDb } from "../src/lib/db";
 import { getMessagesMissingBody, setMessageBody } from "../src/lib/db/queries";
 import { toReaderHtml } from "../src/lib/mail/reader";
 import { messageDTO } from "../src/lib/api/serialize";
-import { formatBytes } from "../src/lib/utils";
+import { formatBytes, makeSnippetFor } from "../src/lib/utils";
 import type { MessageRow } from "../src/lib/db/types";
 import { sanitizeEmailHtml } from "../src/lib/mail/html";
 import { htmlToText, stripThemeColors } from "../src/lib/mail/outgoing";
@@ -21,6 +21,9 @@ import { findLinks, firstUrl, linkifyHtml } from "../src/lib/mail/linkify";
 import { formatHebrewDateTime } from "../src/lib/mail/hebrew-date";
 import { LOCATOR_PARAMS, parseLocator, threadKeyCandidates } from "../src/lib/native/mail-locator";
 import { threadKeyFor } from "../src/lib/imap/threading";
+import { normalizeLinkUrl } from "../src/components/util/editor-range";
+import { he } from "../src/lib/i18n/dictionaries/he";
+import { en } from "../src/lib/i18n/dictionaries/en";
 import { safeWatermark } from "../src/lib/native/new-mail";
 import { dropMuted, isMutedMail } from "../src/lib/state-sync/muted";
 import {
@@ -1013,6 +1016,47 @@ function checkByteDirection() {
   });
 }
 
+function checkFilesAreAMessage() {
+  console.log("");
+  console.log("files alone are a message:");
+
+  check("a file with no caption previews as its name", () => {
+    const out = makeSnippetFor("", [{ filename: "voice.m4a" }]);
+    if (out !== "\u{1F4CE} voice.m4a") throw new Error(JSON.stringify(out));
+  });
+
+  check("more files than one are counted, inside an isolate", () => {
+    // A Hebrew filename followed by a bare "+1" is reordered into nonsense (law 5).
+    const out = makeSnippetFor(null, [{ filename: "a.m4a" }, { filename: "b.m4a" }]);
+    if (out !== "\u{1F4CE} a.m4a \u2066+1\u2069") throw new Error(JSON.stringify(out));
+  });
+
+  check("the body's own images are not files", () => {
+    const out = makeSnippetFor("", [{ filename: "logo.png", inline: true }]);
+    if (out !== "") throw new Error(JSON.stringify(out));
+  });
+
+  check("text still wins", () => {
+    const out = makeSnippetFor("hello", [{ filename: "a.m4a" }]);
+    if (out !== "hello") throw new Error(JSON.stringify(out));
+  });
+
+  check("nothing invents a body out of the filenames", () => {
+    // The relay used to demand a non-empty body, so the client joined the filenames
+    // with commas to get past it — and that invention went out inside the real mail,
+    // as if the person had typed it.
+    const hits = execSync('git grep -ln "f.name).join" -- src || true').toString().trim();
+    if (hits) throw new Error(`a filename body is back in: ${hits}`);
+  });
+
+  check("both send routes accept a files-only message", () => {
+    for (const route of ["relay-compose", "relay-send"]) {
+      const src = readFileSync(`src/app/api/sync/${route}/route.ts`, "utf8");
+      if (!src.includes("hasFiles")) throw new Error(`${route} lost its files-only path`);
+    }
+  });
+}
+
 function checkPdfWorker() {
   const copy = "public/pdf.worker.min.mjs";
   const source = "node_modules/pdfjs-dist/build/pdf.worker.min.mjs";
@@ -1362,6 +1406,395 @@ async function checkAsync(name: string, fn: () => Promise<void>) {
   }
 }
 
+// ── A dead in-app server must NOT be reported as "no connection" ──────────────
+// The app is its own server, so a fetch that cannot CONNECT means our own node
+// process stopped answering — not that the phone is offline. Saying "no stable
+// connection" there sent people to fight their Wi-Fi while the one thing that
+// helps (reopen the app) went unsaid. The split rests on one signal, so it is
+// worth a guard: could-not-connect → stalled, timed-out → offline, and in a
+// BROWSER never "stalled" at all, because "reopen the app" is nonsense advice
+// there. The log line is asserted too — it is the only place the real reason
+// is allowed to appear.
+async function checkConnectionClassifier() {
+  console.log("");
+  console.log("a dead in-app server is not an offline phone:");
+
+  // isNativeShell() reads <html data-shell>; stub just enough of the DOM, and
+  // leave `window` undefined so the module installs no listeners.
+  const dataset: { shell?: string } = {};
+  (globalThis as unknown as { document: unknown }).document = {
+    documentElement: { dataset },
+  };
+
+  const conn = await import("../src/lib/client/connection");
+
+  const refused = new TypeError("Failed to fetch");
+  const timeout = new DOMException("The operation timed out.", "TimeoutError");
+
+  function run(shell: "native" | "web", err: unknown): { state: string; log: string } {
+    dataset.shell = shell === "native" ? "native" : "web";
+    conn.reportOnline(); // start from a clean slate every time
+    const lines: string[] = [];
+    const real = console.error;
+    console.error = (...a: unknown[]) => void lines.push(a.map(String).join(" "));
+    try {
+      conn.reportRequestFailure(err, "/api/sync/relay-spike");
+    } finally {
+      console.error = real;
+    }
+    return { state: conn.getConnState(), log: lines.join("\n") };
+  }
+
+  check("in the app, a refused connection is 'stalled'", () => {
+    const { state } = run("native", refused);
+    if (state !== "stalled") throw new Error(`got ${state}`);
+  });
+
+  check("in the app, a TIMEOUT is still 'offline' (slow IMAP, not a dead server)", () => {
+    const { state } = run("native", timeout);
+    if (state !== "offline") throw new Error(`got ${state}`);
+  });
+
+  check("a DOMException keeps its name (not read through instanceof Error)", () => {
+    if (!(timeout instanceof Error)) {
+      // Exactly the runtime this guard exists for: if the name were read via
+      // `instanceof Error`, this case would misclassify as stalled.
+      const { state } = run("native", timeout);
+      if (state !== "offline") throw new Error(`name lost → ${state}`);
+    }
+    const { log } = run("native", timeout);
+    if (!log.includes("TimeoutError")) throw new Error("log lost the error name");
+  });
+
+  check("in a browser, a refused connection is NEVER 'stalled'", () => {
+    const { state } = run("web", refused);
+    if (state !== "offline") throw new Error(`got ${state}`);
+  });
+
+  check("reportStalled() in a browser degrades to offline", () => {
+    dataset.shell = "web";
+    conn.reportOnline();
+    conn.reportStalled();
+    if (conn.getConnState() !== "offline") throw new Error(`got ${conn.getConnState()}`);
+  });
+
+  check("a response clears the banner", () => {
+    run("native", refused);
+    conn.reportOnline();
+    if (conn.getConnState() !== "online") throw new Error(`got ${conn.getConnState()}`);
+  });
+
+  // The reason is for the log, never the screen.
+  check("the log names the conclusion, the url and the cause", () => {
+    const { log } = run("native", refused);
+    for (const must of ["[conn]", "STALLED", "/api/sync/relay-spike", "shell=native", "could not connect"]) {
+      if (!log.includes(must)) throw new Error(`log is missing ${must}: ${log}`);
+    }
+  });
+
+  check("the offline log says network, not a dead server", () => {
+    const { log } = run("web", refused);
+    if (!log.includes("OFFLINE (network)")) throw new Error(log);
+    if (log.includes("STALLED")) throw new Error("web failure claimed STALLED");
+  });
+
+  // Both shells need their own words, in both languages.
+  check("conn.stalled exists in both dictionaries and mentions no server", () => {
+    for (const [lang, dict] of [["he", he], ["en", en]] as const) {
+      const v = (dict as Record<string, string>)["conn.stalled"];
+      if (!v) throw new Error(`${lang} is missing conn.stalled`);
+      if (/שרת|server/i.test(v)) throw new Error(`${lang} conn.stalled leaks the server: ${v}`);
+    }
+  });
+
+  delete (globalThis as unknown as { document?: unknown }).document;
+}
+
+// ── Re-auth releases the request that raised it (no page reload) ──────────────
+// The sheet used to finish with window.location.reload(), which was the only way
+// it had to re-fire the call that failed — taking the whole screen down to
+// recover one request. Now the request awaits the prompt and retries itself. The
+// store is the contract, so it gets a guard: one shared prompt per burst, one
+// answer releasing every waiter, and a "false" answer that does NOT retry.
+async function checkReauthStore() {
+  console.log("");
+  console.log("re-auth is awaited, not reloaded:");
+
+  const ra = await import("../src/lib/client/reauth");
+
+  await checkAsync("a burst of failures shares ONE prompt", async () => {
+    const a = ra.requestReauth("bob@x.com");
+    const b = ra.requestReauth("bob@x.com");
+    const c = ra.requestReauth("OTHER@x.com"); // a second mailbox must not queue
+    ra.resolveReauth(true);
+    const got = await Promise.all([a, b, c]);
+    if (got.join(",") !== "true,true,true") throw new Error(got.join(","));
+  });
+
+  await checkAsync("closing the sheet answers false (so nothing retries)", async () => {
+    const p = ra.requestReauth("bob@x.com");
+    ra.clearReauth();
+    if ((await p) !== false) throw new Error("clearReauth did not answer false");
+  });
+
+  await checkAsync("an empty email never strands a caller", async () => {
+    if ((await ra.requestReauth("  ")) !== false) throw new Error("expected false");
+  });
+
+  await checkAsync("resolving twice does not re-release stale waiters", async () => {
+    const p = ra.requestReauth("bob@x.com");
+    ra.resolveReauth(true);
+    if ((await p) !== true) throw new Error("first answer lost");
+    // A second answer (e.g. the sheet unmounting after success) must be inert:
+    // a waiter that joined AFTER it would otherwise be freed by the wrong event.
+    ra.resolveReauth(false);
+    const later = ra.requestReauth("bob@x.com");
+    let settled = false;
+    void later.then(() => (settled = true));
+    await new Promise((r) => setTimeout(r, 10));
+    if (settled) throw new Error("a fresh waiter was released by a stale answer");
+    ra.resolveReauth(true);
+    if ((await later) !== true) throw new Error("fresh waiter never released");
+  });
+
+  // The one thing that must never happen: a retry loop. withReauthRetry is not
+  // exported, so assert the SHAPE that prevents it — exactly one nested send().
+  check("withReauthRetry retries exactly once, and never recurses", () => {
+    const src = readFileSync("src/lib/client/relay.ts", "utf8");
+    const from = src.indexOf("async function withReauthRetry");
+    if (from < 0) throw new Error("withReauthRetry is gone");
+    const body = src.slice(from, src.indexOf("\n}", from));
+    const sends = (body.match(/await send\(\)/g) ?? []).length;
+    if (sends !== 2) throw new Error(`expected 2 send() calls (try + one retry), found ${sends}`);
+    if (/withReauthRetry\s*\(/.test(body)) throw new Error("withReauthRetry calls itself");
+    // relayFailure skips the toast for AUTH_REQUIRED, so the retry path MUST
+    // toast it or the failure is silent.
+    if (!/toastError\(again\)/.test(body)) {
+      throw new Error("a second AUTH_REQUIRED would fail silently");
+    }
+  });
+
+  check("the re-auth sheet no longer reloads the page", () => {
+    const src = readFileSync("src/components/ReAuthSheet.tsx", "utf8");
+    // Comments stripped first: the file EXPLAINS the reload it replaced, and a
+    // guard that reads prose fails on its own documentation (it did).
+    const code = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+    if (/location\.reload\(/.test(code)) throw new Error("window.location.reload() is back");
+    if (!/resolveReauth\(true\)/.test(code)) throw new Error("success never releases the waiters");
+  });
+}
+
+// ── The link sheet's address normalizer ───────────────────────────────────────
+// Replacing window.prompt moved one real decision into our code: what to do
+// with what the person typed. Two of these cases are not cosmetic.
+//
+// A bare `example.com` in an href is a RELATIVE path, so the link would point
+// inside the message instead of at the web — the likeliest way to produce a dead
+// link here, and the old prompt's "https://" prefill was its only defence.
+//
+// And `javascript:`/`data:` must NEVER be built on someone's behalf: this href
+// ends up in outgoing mail, so creating one would be authoring an XSS payload
+// for the recipient. normalizeLinkUrl returns null and the sheet refuses.
+function checkLinkNormalizer() {
+  console.log("");
+  console.log("a typed address becomes a followable link:");
+
+  const cases: [string, string | null][] = [
+    // Left exactly as typed.
+    ["https://example.com/a?b=1#c", "https://example.com/a?b=1#c"],
+    ["http://example.com", "http://example.com"],
+    ["HTTPS://Example.COM", "HTTPS://Example.COM"],
+    ["mailto:bob@x.com", "mailto:bob@x.com"],
+    ["tel:+972500000000", "tel:+972500000000"],
+    // The whole point: a bare host is not a relative path.
+    ["example.com", "https://example.com"],
+    ["example.com/path", "https://example.com/path"],
+    ["  example.com  ", "https://example.com"],
+    // A bare address is obviously an email, not a host.
+    ["bob@x.com", "mailto:bob@x.com"],
+    // Refused.
+    ["", null],
+    ["   ", null],
+    ["javascript:alert(1)", null],
+    ["JavaScript:alert(1)", null],
+    ["data:text/html,<script>alert(1)</script>", null],
+    ["vbscript:msgbox(1)", null],
+    ["file:///etc/passwd", null],
+  ];
+
+  for (const [input, want] of cases) {
+    check(`${JSON.stringify(input)} → ${want === null ? "refused" : want}`, () => {
+      const got = normalizeLinkUrl(input);
+      if (got !== want) throw new Error(`got ${JSON.stringify(got)}`);
+    });
+  }
+
+  // The sheet must actually honour the refusal rather than insert a broken
+  // anchor, and it must not be the one deciding what a scheme means.
+  check("the sheet refuses what the normalizer refuses", () => {
+    const src = readFileSync("src/components/ui/LinkSheet.tsx", "utf8");
+    if (!/normalizeLinkUrl\(value\)/.test(src)) throw new Error("the sheet does not normalize");
+    if (!/if \(!url\)/.test(src)) throw new Error("the sheet does not refuse a null");
+  });
+
+  // One implementation of the save/restore, used by both entry points.
+  check("both link entry points share one range helper", () => {
+    for (const f of ["src/components/ui/SelectionFormatBar.tsx", "src/components/ui/ComposerTools.tsx"]) {
+      const src = readFileSync(f, "utf8");
+      if (/^function rangeInside/m.test(src)) throw new Error(`${f} has its own rangeInside again`);
+    }
+  });
+
+  // And the dialog it replaced is gone for good.
+  check("no window.prompt survives in the composer", () => {
+    for (const f of ["src/components/ui/SelectionFormatBar.tsx", "src/components/ui/ComposerTools.tsx"]) {
+      const code = readFileSync(f, "utf8")
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/\/\/[^\n]*/g, "");
+      if (/window\.prompt\(/.test(code)) throw new Error(`${f} still raises a system prompt`);
+    }
+  });
+}
+
+// ── No hardcoded Hebrew outside the dictionaries ──────────────────────────────
+// A Hebrew string written inline is invisible as a bug: the app is Hebrew-first,
+// so it looks right to everyone who develops it — and is simply WRONG for
+// anyone running the app in English. The stores are where it kept happening,
+// because they have no component to hang useT() on (toast.ts pushed "אירעה
+// שגיאה", relay.ts pushed "מתעדכן לאט"). lib/client/t.ts is the answer; this
+// guard is what stops the next one.
+function checkNoInlineHebrew() {
+  console.log("");
+  console.log("user-visible text comes from the dictionaries:");
+
+  const HEBREW = /[֐-׿]/;
+  // Where a Hebrew literal would reach a user. Comments are stripped first —
+  // this project comments in Hebrew on purpose, and a guard that reads prose
+  // fails on documentation (it already did once, in the re-auth guard).
+  const files = [
+    "src/lib/client/toast.ts",
+    "src/lib/client/relay.ts",
+    "src/lib/client/api.ts",
+    "src/lib/client/connection.ts",
+    "src/lib/client/in-app-links.ts",
+    "src/lib/client/t.ts",
+    "src/components/Toaster.tsx",
+    "src/components/ConnectionBanner.tsx",
+    "src/components/ui/LinkSheet.tsx",
+    "src/components/util/editor-range.ts",
+  ];
+
+  for (const f of files) {
+    check(f.replace("src/", ""), () => {
+      const code = readFileSync(f, "utf8")
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/\/\/[^\n]*/g, "");
+      // Any quoted literal containing Hebrew letters.
+      const hits = (code.match(/(["'`])(?:(?!\1)[^\\]|\\.)*\1/g) ?? []).filter((s) =>
+        HEBREW.test(s),
+      );
+      if (hits.length) throw new Error(`inline Hebrew: ${hits.join(" · ")}`);
+    });
+  }
+}
+
+// ── The Play data-safety declaration must name buttons that exist ─────────────
+// That file is what Google is told, in Google's own form, about how a person
+// deletes their data. It pointed at Settings → "Clear data", a button that does
+// not exist (it is "Wipe all my data", under "Data & storage") — so the one
+// answer a reviewer might actually try to follow led nowhere. Nothing else in
+// the repo connects a doc to a label, so renaming the button would break the
+// declaration silently. This is that connection.
+function checkPlayDocLabels() {
+  console.log("");
+  console.log("the Play declaration points at real buttons:");
+
+  const doc = readFileSync("docs/PUBLISHING-DATASAFETY.md", "utf8");
+  const dict = en as Record<string, string>;
+
+  // Each label the declaration names, and the key it must match. English,
+  // because the declaration is written in English.
+  const named: [string, string][] = [
+    ["wipe.buttonLabel", "the data-deletion button"],
+    ["settings.section.data", "the section it lives in"],
+  ];
+
+  for (const [key, what] of named) {
+    check(`${what} (${key}) is quoted verbatim`, () => {
+      const label = dict[key];
+      if (!label) throw new Error(`${key} is missing from en.ts`);
+      if (!doc.includes(label)) {
+        throw new Error(`the doc never says "${label}" — rename it there too`);
+      }
+    });
+  }
+
+  check("the old wording is gone", () => {
+    if (/"Clear data"/.test(doc)) throw new Error('the doc still names "Clear data"');
+  });
+}
+
+// ── Nothing may suggest the person's data is held anywhere but their device ───
+// Law 2: the server stores none of anyone's mail, and the app must not imply
+// otherwise. The "my data" screen is where that promise is most likely to leak,
+// and it did: `app_password_enc` holds a PLACEHOLDER, never the password, but
+// the screen printed that placeholder's ciphertext under "Password (encrypted)"
+// — telling the person we keep their password. The route had always computed
+// the truth (`passwordStored`); the UI simply never read it.
+function checkNothingHeldByUs() {
+  console.log("");
+  console.log("the data screen claims nothing we do not hold:");
+
+  const view = readFileSync("src/components/AccountDataView.tsx", "utf8");
+
+  check("the screen reads the route's passwordStored flag", () => {
+    if (!/data\.passwordStored/.test(view)) {
+      throw new Error("the honest flag is computed server-side and ignored again");
+    }
+  });
+
+  check("the ciphertext is not the default rendering", () => {
+    // passwordEnc may still appear, but only on the "a real secret IS stored"
+    // branch — never as the unconditional row.
+    const idx = view.indexOf("data.passwordEnc");
+    if (idx < 0) return; // removed entirely is fine too
+    const guarded = view.lastIndexOf("!data.passwordStored", idx);
+    if (guarded < 0) throw new Error("passwordEnc renders without checking passwordStored");
+  });
+
+  // The strings themselves must not put the person's data with us. These are the
+  // variants the APK actually shows (the hosted originals stay for the web).
+  const nativeFacing: string[] = [
+    "mydata.subtitleNative",
+    "mydata.introNative",
+    "mydata.openHintNative",
+    "mydata.passwordHashHintNative",
+    "mydata.passwordNoneHintNative",
+    "mydata.passwordNoneValue",
+    "start.weight.linkNative",
+    "login.gmailHelpNative",
+    "logout.mailboxSafeNative",
+    "logout.forgetDescNative",
+    "logout.confirmBodyNative",
+    "logout.workingNative",
+    "logout.doneBodyOutNative",
+    "logout.doneBodyKeptNative",
+  ];
+  // "with us" / "we keep" / "we hold" / "our server(s)" / "on the server".
+  const OURS_HE = /אצלנו|אנחנו שומרים|אנחנו מחזיקים|שאנחנו מחזיקים|השרתים שלנו|בשרת שלנו/;
+  const OURS_EN = /\b(with us|we keep|we hold|our servers?|on the server)\b/i;
+
+  for (const key of nativeFacing) {
+    check(`${key} puts nothing with us`, () => {
+      const h = (he as Record<string, string>)[key];
+      const e = (en as Record<string, string>)[key];
+      if (!h || !e) throw new Error(`missing from a dictionary (he=${!!h} en=${!!e})`);
+      if (OURS_HE.test(h)) throw new Error(`he: ${h}`);
+      if (OURS_EN.test(e)) throw new Error(`en: ${e}`);
+    });
+  }
+}
+
 async function main() {
   checkMuting();
   checkStateMerge();
@@ -1378,6 +1811,14 @@ async function main() {
   checkPlainTextPart();
   checkCalendarAttachment();
   checkByteDirection();
+  checkFilesAreAMessage();
+
+  await checkConnectionClassifier();
+  await checkReauthStore();
+  checkLinkNormalizer();
+  checkNoInlineHebrew();
+  checkPlayDocLabels();
+  checkNothingHeldByUs();
 
   console.log("");
   console.log("stable-id server↔client agreement:");
