@@ -20,6 +20,10 @@ export function ZeroStatePanel() {
   }, []);
 
   const wipe = async () => {
+    // No undo, and it sits in a row with two harmless buttons. window.confirm is
+    // ugly, but this is a dev panel, and a mis-tap here costs the whole local
+    // database.
+    if (!window.confirm("Wipe the local database? It repopulates on the next sync.")) return;
     setBusy(true);
     try {
       const { clientWipe } = await import("@/lib/client/db/client-db");
@@ -89,10 +93,9 @@ export function ZeroStatePanel() {
       <div style={{ maxWidth: 560, margin: "0 auto", padding: 24, direction: "ltr", lineHeight: 1.6 }}>
         <h1 style={{ fontSize: 20, fontWeight: 700 }}>Zero-state (privacy) mode</h1>
       <p style={{ color: "#555" }}>
-        The app reads and writes your mail entirely in this browser&apos;s local
-        database and uses the server only as a stateless relay that keeps nothing on
-        disk — not your mail, not your contacts, not even your password. This is now
-        the only mode.
+        The app reads and writes your mail entirely in the local database on this
+        device, and the relay keeps nothing on disk — not your mail, not your
+        contacts, not even your password. This is now the only mode.
       </p>
 
       <div
@@ -141,8 +144,10 @@ export function ZeroStatePanel() {
       )}
 
       <p style={{ marginTop: 24, fontSize: 12, color: "#999" }}>
-        Note: credentials are stored in this browser in plaintext (matching the
-        device&apos;s own trust model). Avoid zero-state mode on a shared device.
+        Note: in a browser, credentials sit in localStorage in plaintext, matching
+        the device&apos;s own trust model — avoid a shared machine. In the Android
+        build they are held in the Keystore instead, and &quot;clear stored
+        credentials&quot; above only touches the localStorage copy.
       </p>
       </div>
     </div>

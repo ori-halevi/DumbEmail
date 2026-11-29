@@ -25,7 +25,7 @@ Play's own definitions are narrower than the plain English words:
 | --- | --- | --- |
 | Does your app collect or share any of the required user data types? | **See the decision below** | Everything the app holds is on-device. The only candidate is the contact-picture lookup. |
 | Is all of the user data collected by your app encrypted in transit? | **Yes** | IMAP/SMTP over TLS; every avatar and preview request is HTTPS. |
-| Do you provide a way for users to request that their data is deleted? | **Yes** | Settings → "Clear data" erases everything on the phone; uninstalling removes the rest, including the key in the Keystore. There is no account to delete, because there is no server. |
+| Do you provide a way for users to request that their data is deleted? | **Yes** | Settings → *Data & storage* → **Wipe all my data** erases everything on the phone; uninstalling removes the rest, including the key in the Keystore. There is no account to delete, because there is no server. |
 
 **Not collected, and why each one is exempt:**
 
