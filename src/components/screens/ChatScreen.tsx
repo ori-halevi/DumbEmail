@@ -2156,9 +2156,11 @@ export function ChatScreen({
         to,
         // What the person typed above the composer, or what the share brought.
         subject: draftSubject.trim() || sharedSubjectRef.current || "",
-        // The text part must be non-empty; fall back to the filenames, exactly
-        // as the normal send below does.
-        body: text || files.map((f) => f.name).join(", "),
+        // Nothing invented when there is nothing to say: files alone are a message,
+        // and the relay now accepts an empty text part when they are there. The
+        // filenames joined with commas used to be put here to satisfy that guard,
+        // and they left in the real mail as if the person had typed them.
+        body: text,
         bodyHtml: text ? buildSendHtml(html) : null,
         files: files.length ? files : undefined,
       };
@@ -2213,10 +2215,10 @@ export function ChatScreen({
     // Carry the default text styling into the HTML so the recipient sees the
     // same. Nothing is appended: a signature is added by hand, in the expanded
     // composer, where it can be seen before it goes.
-    const sendBody = text || files.map((f) => f.name).join(", ");
+    // Empty when only files are being sent — see the compose branch above.
+    const sendBody = text;
     const sendHtml = text ? buildSendHtml(html) : null;
     pendingPayloadRef.current = {
-      // The text part must be non-empty; fall back to the filenames.
       body: sendBody,
       bodyHtml: sendHtml,
       replyToMessageId: replyTo?.messageId ?? null,

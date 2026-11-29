@@ -72,7 +72,7 @@ import {
   upsertSyncState,
   upsertThread,
 } from "../db/queries";
-import { makeSnippet, normalizeEmail, normalizeSubject } from "../utils";
+import { makeSnippet, makeSnippetFor, normalizeEmail, normalizeSubject } from "../utils";
 import { htmlReferencesCid, htmlToText, sanitizeEmailHtml } from "../mail/html";
 import { sendMdn, readReceiptsOn } from "../smtp/send";
 
@@ -1792,7 +1792,7 @@ export async function openThread(
                   m.id,
                   text || null,
                   html,
-                  makeSnippet(text),
+                  makeSnippetFor(text, metas),
                   metas.length ? JSON.stringify(metas) : null,
                   hasAttachments,
                   calendarJson,

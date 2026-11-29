@@ -58,13 +58,19 @@ export async function POST(req: NextRequest) {
   } else {
     body = (await req.json().catch(() => ({}))) as ComposeBody;
   }
-  if (!body.to?.length || !body.body) {
+  // Files alone are a message. A mail whose text part is empty and whose payload is
+  // its attachments is ordinary mail — it is what Gmail itself sends when you attach
+  // a file and type nothing — so requiring a body here only forced the CLIENT to
+  // invent one, and the filenames it joined together travelled in the real mail as
+  // if the person had typed them. What must not be empty is the message as a whole.
+  const hasFiles = uploadedFiles.length > 0 || (body.attachments?.length ?? 0) > 0;
+  if (!body.to?.length || (!body.body && !hasFiles)) {
     return NextResponse.json({ error: "to/body required" }, { status: 400 });
   }
   const limited = accountRateLimit(account.id, "compose", { limit: 20, windowMs: 60_000 });
   if (limited) return limited;
   if (
-    body.body.length > MAX_BODY ||
+    (body.body?.length ?? 0) > MAX_BODY ||
     (body.bodyHtml && body.bodyHtml.length > MAX_BODY_HTML) ||
     body.to.length > MAX_RECIPIENTS ||
     (body.cc && body.cc.length > MAX_RECIPIENTS)
@@ -103,7 +109,7 @@ export async function POST(req: NextRequest) {
         to: body.to!.map((r) => ({ address: r.address, name: r.name ?? null })),
         cc: body.cc?.map((r) => ({ address: r.address, name: r.name ?? null })),
         subject: body.subject ?? "",
-        body: body.body!,
+        body: body.body ?? "",
         bodyHtml: body.bodyHtml ?? null,
         fromAddress: body.fromAddress,
         sendAsAddresses: body.sendAsAddresses,

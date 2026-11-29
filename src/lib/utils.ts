@@ -84,6 +84,35 @@ export function makeSnippet(text: string | null | undefined, max = 140): string 
 }
 
 /**
+ * The same preview, for a message that may be nothing but its files.
+ *
+ * A photo sent with no caption has no text to show, and a blank line in the chat
+ * list says less than nothing — so name the file, the way every messenger does.
+ * (Until this existed the client INVENTED a body out of the filenames, to get past
+ * a guard that is now gone, and that invention travelled inside the real mail.)
+ *
+ * Deliberately language-free: this string is STORED on the message row and read in
+ * both locales, so it cannot carry a translated word. The count is wrapped in bidi
+ * isolates — a Hebrew filename followed by a bare "+2" is reordered into nonsense
+ * (law 5).
+ */
+export function makeSnippetFor(
+  text: string | null | undefined,
+  attachments: { filename?: string | null; inline?: boolean }[] | null | undefined,
+  max = 140,
+): string {
+  const fromText = makeSnippet(text, max);
+  if (fromText) return fromText;
+  // Inline parts are the body's own images, not files the person attached.
+  const files = (attachments ?? []).filter((a) => !a.inline);
+  if (!files.length) return "";
+  const name = (files[0]?.filename ?? "").trim();
+  const head = name || String(files.length);
+  const rest = files.length - 1;
+  return rest > 0 ? `📎 ${head} \u2066+${rest}\u2069` : `📎 ${head}`;
+}
+
+/**
  * Whether a contact matches a (already-lowercased) search needle. Matches the
  * user's custom alias, the real/derived display name, AND the address — so a
  * renamed contact is findable by either name, and the original is never lost to

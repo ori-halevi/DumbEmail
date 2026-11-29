@@ -9,7 +9,7 @@ import type { AccountRow, AttachmentMeta, MessageRow } from "../db/types";
 import { getSmtpAuth } from "../imap/auth";
 import { env } from "../env";
 import { detectSmtpServer } from "./providers";
-import { makeSnippet, normalizeEmail } from "../utils";
+import { makeSnippetFor, normalizeEmail } from "../utils";
 import { sanitizePrefs, DEFAULT_PREFS } from "../prefs/prefs";
 import { textToHtml } from "../mail/quote";
 import { formatHebrewDateTime } from "../mail/hebrew-date";
@@ -640,7 +640,7 @@ export async function sendReply(account: AccountRow, input: SendInput): Promise<
       date: now,
       bodyText: finalText,
       bodyHtml: finalHtml,
-      snippet: makeSnippet(input.body),
+      snippet: makeSnippetFor(input.body, attMetas),
       attachmentsJson: attMetas.length ? JSON.stringify(attMetas) : null,
       hasAttachments: attMetas.length > 0,
       receiptRequested: requestReceipt,
@@ -980,7 +980,7 @@ export async function composeNew(
       date: now,
       bodyText: input.body,
       bodyHtml,
-      snippet: makeSnippet(input.body),
+      snippet: makeSnippetFor(input.body, attMetas),
       attachmentsJson: attMetas.length ? JSON.stringify(attMetas) : null,
       hasAttachments: attMetas.length > 0,
       receiptRequested: requestReceipt,

@@ -69,7 +69,12 @@ export const POST = withRoute(async (req: NextRequest) => {
   } else {
     body = (await req.json().catch(() => ({}))) as SendBody;
   }
-  if (!body.threadId || !body.contactId || !body.body || !body.thread) {
+  // Files alone are a message: a mail whose text part is empty and whose payload is
+  // its attachments is ordinary mail (it is what Gmail sends when you attach a file
+  // and type nothing). Demanding a body here only made the CLIENT invent one, and
+  // the joined filenames then travelled in the real mail as if they had been typed.
+  const hasFiles = uploadedFiles.length > 0 || (body.attachments?.length ?? 0) > 0;
+  if (!body.threadId || !body.contactId || !body.thread || (!body.body && !hasFiles)) {
     throw new AppError("VALIDATION", { message: "threadId/contactId/body/thread required" });
   }
   // Same per-account SMTP throttle the non-relay /api/send applies — otherwise the
@@ -79,7 +84,7 @@ export const POST = withRoute(async (req: NextRequest) => {
   // Bound the payload so a single request can't carry an arbitrarily large body or
   // a pile of huge attachments (request OOM / DB bloat).
   if (
-    body.body.length > MAX_BODY ||
+    (body.body?.length ?? 0) > MAX_BODY ||
     (body.bodyHtml && body.bodyHtml.length > MAX_BODY_HTML) ||
     (body.toOverride && body.toOverride.length > MAX_RECIPIENTS)
   ) {
@@ -122,7 +127,7 @@ export const POST = withRoute(async (req: NextRequest) => {
       sendReply(acct, {
         threadId: body.threadId!,
         contactId: body.contactId!,
-        body: body.body!,
+        body: body.body ?? "",
         bodyHtml: body.bodyHtml ?? null,
         replyToMessageId: body.replyToMessageId ?? null,
         replyAll: body.replyAll ?? true,
