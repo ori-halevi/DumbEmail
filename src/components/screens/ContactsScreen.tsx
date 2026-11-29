@@ -267,13 +267,23 @@ export function ContactsScreen({
   // Keep selecting while the finger that armed the selection keeps moving —
   // the gallery gesture (see useDragSelect). The rows carry `data-select-id`,
   // which is how the hook knows what is under the finger.
-  const drag = useDragSelect((id, kind) => select.add(id, (kind || "contact") as SelectKind));
-  /** A long press on a row: arm the selection (or toggle, if it is already
-   *  armed) and start painting from there. */
+  const drag = useDragSelect({
+    onAdd: (id, kind) => select.add(id, (kind || "contact") as SelectKind),
+    onRemove: (id) => select.remove(id),
+  });
+  /**
+   * A long press on a row: act on it, then keep acting on whatever the finger
+   * reaches.
+   *
+   * Holding a row that is already selected CLEARS it — and the stroke that
+   * follows clears too, so undoing a big selection is the same gesture as
+   * making one.
+   */
   const pressSelect = (id: string, kind: SelectKind = "contact") => {
+    const wasSelected = selectMode && selectedIds.has(id);
     if (selectMode) toggleSelect(id, kind);
     else enterSelect(id, kind);
-    drag.begin();
+    drag.begin(id, wasSelected ? "clear" : "select");
   };
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
   // Leaving the current bucket (tab switch or a search) drops the selection — its

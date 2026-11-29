@@ -16,6 +16,8 @@ export type MultiSelect<V> = {
   toggle: (id: string, value: V) => void;
   /** Add an item, never remove it — what a drag across the list does. */
   add: (id: string, value: V) => void;
+  /** Take one out, for a drag that is clearing rather than selecting. */
+  remove: (id: string) => void;
   /** Clear the selection and leave selection mode. */
   exit: () => void;
 };
@@ -56,10 +58,23 @@ export function useMultiSelect<V = true>(): MultiSelect<V> {
     setActive(true);
   }, []);
 
+  // Like `toggle`'s removing half, including leaving selection mode when the
+  // last one goes — a stroke that clears everything should end in the same
+  // place as clearing them one by one.
+  const remove = useCallback((id: string) => {
+    setSelected((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Map(prev);
+      next.delete(id);
+      if (next.size === 0) setActive(false);
+      return next;
+    });
+  }, []);
+
   const exit = useCallback(() => {
     setActive(false);
     setSelected(new Map());
   }, []);
 
-  return { active, selected, start, enter, toggle, add, exit };
+  return { active, selected, start, enter, toggle, add, remove, exit };
 }
