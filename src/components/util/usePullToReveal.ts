@@ -29,11 +29,23 @@ export function usePullToReveal({
   scrollRef,
   height,
   enabled,
+  frozen,
   overpull,
 }: {
   scrollRef: React.RefObject<HTMLElement | null>;
   height: number;
   enabled: boolean;
+  /**
+   * Ignore the gesture, and leave whatever is showing exactly as it is.
+   *
+   * Different from `enabled: false`, which also SHUTS the drawer. While the
+   * list is being multi-selected, a downward drag belongs to the selection
+   * (see useDragSelect) — so this gesture must neither act on it nor tidy up
+   * behind it: a drawer the person opened a moment ago should still be open
+   * when they leave selection mode, and one they left shut should still be
+   * shut.
+   */
+  frozen?: boolean;
   overpull?: { max: number; threshold: number; onFire: () => void };
 }): {
   reveal: number;
@@ -47,6 +59,8 @@ export function usePullToReveal({
   const [snapping, setSnapping] = useState(false);
   const revealRef = useRef(0);
   const overRef = useRef(0);
+  const frozenRef = useRef(frozen ?? false);
+  frozenRef.current = frozen ?? false;
   const enabledRef = useRef(enabled);
   const heightRef = useRef(height);
   const overpullRef = useRef(overpull);
@@ -118,7 +132,7 @@ export function usePullToReveal({
     };
 
     const onTouchStart = (e: TouchEvent) => {
-      if (!enabledRef.current) return;
+      if (!enabledRef.current || frozenRef.current) return;
       const t = e.touches[0];
       startX = t.clientX;
       startY = t.clientY;
@@ -129,7 +143,7 @@ export function usePullToReveal({
       armed = el.scrollTop <= 0; // an overscroll only counts from the very top
     };
     const onTouchMove = (e: TouchEvent) => {
-      if (!enabledRef.current) return;
+      if (!enabledRef.current || frozenRef.current) return;
       const t = e.touches[0];
       const dy = t.clientY - startY;
       const dx = t.clientX - startX;

@@ -909,6 +909,11 @@ export function ContactsScreen({
     scrollRef: listRef,
     height: DRAWER_H,
     enabled: !booting && !search.trim(),
+    // While the list is being multi-selected, a downward drag belongs to the
+    // selection. Frozen rather than disabled on purpose: a drawer the person
+    // opened a moment ago is still open when they leave selection mode, and
+    // one they left shut is still shut.
+    frozen: selectMode,
     overpull: { max: 64, threshold: 44, onFire: () => firePullSync() },
   });
   // Remember each tab's scroll position so returning from a chat — or hopping
@@ -3137,7 +3142,11 @@ function ContactRow({
       )}
       <Link
         href={`/chats/${contact.id}`}
-        className="row-hover flex min-w-0 flex-1 items-center gap-3 py-2.5 px-3 active:bg-black/5"
+        // Not a link to be dragged — see .row-drag-none. Without this the
+        // WebView takes the touch stream away the moment the press becomes a
+        // hold, and a drag that starts on the card selects nothing.
+        draggable={false}
+        className="row-drag-none row-hover flex min-w-0 flex-1 items-center gap-3 py-2.5 px-3 active:bg-black/5"
       >
         <Avatar name={shown} color={contact.avatarColor} email={contact.email} />
         <div className="min-w-0 flex-1">
@@ -3291,7 +3300,11 @@ function GroupThreadRow({
       )}
       <Link
         href={`/chats/${group.contactId}/${group.threadId}?g=1`}
-        className="row-hover flex min-w-0 flex-1 items-center gap-3 py-2.5 px-3 active:bg-black/5"
+        // Not a link to be dragged — see .row-drag-none. Without this the
+        // WebView takes the touch stream away the moment the press becomes a
+        // hold, and a drag that starts on the card selects nothing.
+        draggable={false}
+        className="row-drag-none row-hover flex min-w-0 flex-1 items-center gap-3 py-2.5 px-3 active:bg-black/5"
       >
         <div
           className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white"

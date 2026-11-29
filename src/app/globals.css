@@ -247,6 +247,19 @@ html {
   }
 }
 
+/* A list row that is also a link, held and then dragged.
+   Android's WebView owns the long press on a LINK — it starts its own
+   drag-the-link gesture and CANCELS the page's touch stream to do it. Measured
+   on the device: touchstart, our long press fires, and ~130ms later a
+   touchcancel arrives without a single move in between, so drag-select died on
+   the card while working fine on the plain <span> of the checkbox column.
+   Saying the anchor is not draggable is what stops that gesture from being
+   claimed. */
+.row-drag-none {
+  -webkit-user-drag: none;
+  -webkit-touch-callout: none;
+}
+
 /* Resizable pane seam. The hairline is the 1px parent; this strip is the wider
    grab target laid over it. On hover (real pointer only) it lights up with the
    accent so the seam reads as draggable; while a drag is in flight the body gets
