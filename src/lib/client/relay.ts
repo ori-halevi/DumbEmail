@@ -6,9 +6,10 @@
 import { getCredsMap, credsReady } from "./creds";
 import { getActiveAccountEmail } from "./active-account";
 import { requestReauth } from "./reauth";
-import { reportOffline, reportOnline } from "./connection";
+import { reportRequestFailure, reportOnline } from "./connection";
 import { ApiError } from "./errors";
 import { toastError, toastsSuppressed, pushToast, dismissToast } from "./toast";
+import { clientT } from "./t";
 
 // Relay ops open real IMAP/SMTP connections, so they're slower than plain JSON
 // calls. Bound them so a stalled upstream eventually rejects instead of leaving
@@ -28,7 +29,7 @@ function armSlowWarning(): () => void {
   if (toastsSuppressed()) return () => {};
   let toastId: number | null = null;
   const timer = setTimeout(() => {
-    toastId = pushToast({ kind: "warning", message: "מתעדכן לאט… עוד רגע" });
+    toastId = pushToast({ kind: "warning", message: clientT()("toast.relaySlow") });
   }, SLOW_WARN_MS);
   return () => {
     clearTimeout(timer);
@@ -47,19 +48,59 @@ function relayFailure(r: Response, data: unknown): ApiError {
   // /retryAfter), so callers can branch and `withRetry` can honor it — instead of
   // a bare Error that classifies as "unknown".
   const err = ApiError.fromResponse(r, data);
-  if (err.code === "AUTH_REQUIRED") {
-    const email = getActiveAccountEmail();
-    if (email) {
-      requestReauth(email); // the re-auth sheet is the surface — don't also toast
-      return err;
-    }
-  }
+  // AUTH_REQUIRED with a nameable account is handled by withReauthRetry: the
+  // sheet is the surface, so no toast. Without a name there is no prompt to
+  // show, so it stays an ordinary toast.
+  if (err.code === "AUTH_REQUIRED" && getActiveAccountEmail()) return err;
   toastError(err); // surface it app-wide (no-op when a caller opted out)
   return err;
 }
 
+/**
+ * Re-authenticate and re-fire, ONCE.
+ *
+ * This is why relay.ts is the right place for it: it is the single network
+ * boundary, so the call that failed is right here to be retried. The sheet used
+ * to end in `window.location.reload()` instead — the only lever it had to make
+ * the failed request happen again. That took the entire screen down with it,
+ * which in the app (no tab, no refresh button) reads as a crash, and it
+ * discarded whatever the person was in the middle of.
+ *
+ * Exactly one retry, and never recursively: if the second attempt still says
+ * AUTH_REQUIRED, the password did not help and we toast it rather than loop or —
+ * worse — fail silently, since relayFailure deliberately skipped the toast on
+ * the way in.
+ */
+async function withReauthRetry<T>(send: () => Promise<T>): Promise<T> {
+  try {
+    return await send();
+  } catch (e) {
+    if (!(e instanceof ApiError) || e.code !== "AUTH_REQUIRED") throw e;
+    const email = getActiveAccountEmail();
+    if (!email) throw e; // already toasted by relayFailure
+    const ok = await requestReauth(email);
+    if (!ok) throw e; // the person closed the sheet; they know why it failed
+    try {
+      return await send();
+    } catch (again) {
+      if (again instanceof ApiError && again.code === "AUTH_REQUIRED") toastError(again);
+      throw again;
+    }
+  }
+}
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export async function relayPost<T = any>(
+  url: string,
+  payload: Record<string, unknown>,
+): Promise<T> {
+  return withReauthRetry(() => relayPostOnce<T>(url, payload));
+}
+
+// One attempt. `getCredsMap()` is read HERE rather than captured by the caller,
+// so a retry after re-auth picks up the freshly stored password.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function relayPostOnce<T = any>(
   url: string,
   payload: Record<string, unknown>,
 ): Promise<T> {
@@ -79,9 +120,11 @@ export async function relayPost<T = any>(
       signal: AbortSignal.timeout(RELAY_TIMEOUT_MS),
     });
   } catch (e) {
-    // Network-layer failure / timeout — flag it so the UI shows the offline
-    // banner, then propagate so the real error surfaces (never swallowed).
-    reportOffline();
+    // Network-layer failure / timeout — classify it (a refused connection in the
+    // app means OUR in-app server died, not the network) so the banner gives
+    // advice that helps, then propagate so the real error surfaces (never
+    // swallowed).
+    reportRequestFailure(e, url);
     throw e;
   } finally {
     clearSlow();
@@ -108,6 +151,17 @@ export async function relayPostForm<T = any>(
   fields: Record<string, unknown>,
   files: File[],
 ): Promise<T> {
+  return withReauthRetry(() => relayPostFormOnce<T>(url, fields, files));
+}
+
+// One attempt. The File objects are re-read from the same array on a retry; they
+// are not consumed by a failed send, so the second attempt carries the same bytes.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function relayPostFormOnce<T = any>(
+  url: string,
+  fields: Record<string, unknown>,
+  files: File[],
+): Promise<T> {
   await credsReady(); // see relayPost
   const fd = new FormData();
   // creds travel inside the json part (same as relayPost adds them to the body).
@@ -119,7 +173,7 @@ export async function relayPostForm<T = any>(
     // No explicit content-type: the browser sets multipart/form-data + boundary.
     r = await fetch(url, { method: "POST", body: fd, signal: AbortSignal.timeout(RELAY_TIMEOUT_MS) });
   } catch (e) {
-    reportOffline();
+    reportRequestFailure(e, url);
     throw e;
   } finally {
     clearSlow();

@@ -5,7 +5,7 @@ import { KeyRound, Loader2 } from "lucide-react";
 import { BottomSheet } from "@/components/ui/BottomSheet";
 import { usePrefs } from "@/components/prefs/PrefsProvider";
 import { api } from "@/lib/client/api";
-import { useReauthEmail, clearReauth } from "@/lib/client/reauth";
+import { useReauthEmail, clearReauth, resolveReauth } from "@/lib/client/reauth";
 import { isNativeShell } from "@/lib/client/shell";
 
 // Targeted re-authentication. When a relay call fails because THIS browser is
@@ -42,10 +42,12 @@ export function ReAuthSheet() {
       // Verifies the password against IMAP and re-stores it in the email-keyed creds
       // map; the account is already in the session, so this just refreshes it.
       await api.login(email!, pw);
-      clearReauth();
-      // Reload the current screen so the relay call that failed re-fires, now with
-      // the credentials in place.
-      window.location.reload();
+      // Release the request that raised this sheet — it retries itself with the
+      // new password (see withReauthRetry in relay.ts). This used to be a
+      // `window.location.reload()`, which was the only way the sheet had to make
+      // the failed call happen again: it took the whole screen down to recover
+      // one request, and in the app that reads as a crash.
+      resolveReauth(true);
     } catch (e2) {
       setErr(e2 instanceof Error ? e2.message : t("reauth.missingPassword"));
       setBusy(false);
