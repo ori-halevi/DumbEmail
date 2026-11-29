@@ -22,6 +22,7 @@ import { SyncBurst, type Burst } from "@/components/SyncBurst";
 import { ContactTooltip } from "@/components/ContactTooltip";
 import { useOnEscape } from "@/components/util/useOnEscape";
 import { useLongPress } from "@/components/util/useLongPress";
+import { useDragSelect } from "@/components/util/useDragSelect";
 import { useBackClose } from "@/components/util/useBackClose";
 import { useKeyboardViewport } from "@/components/util/useKeyboardViewport";
 import { handleComposerSendKey } from "@/components/util/composerSendKeys";
@@ -263,6 +264,17 @@ export function ContactsScreen({
   const exitSelect = select.exit;
   const enterSelect = (id: string, kind: SelectKind = "contact") => select.enter(id, kind);
   const toggleSelect = (id: string, kind: SelectKind = "contact") => select.toggle(id, kind);
+  // Keep selecting while the finger that armed the selection keeps moving —
+  // the gallery gesture (see useDragSelect). The rows carry `data-select-id`,
+  // which is how the hook knows what is under the finger.
+  const drag = useDragSelect((id, kind) => select.add(id, (kind || "contact") as SelectKind));
+  /** A long press on a row: arm the selection (or toggle, if it is already
+   *  armed) and start painting from there. */
+  const pressSelect = (id: string, kind: SelectKind = "contact") => {
+    if (selectMode) toggleSelect(id, kind);
+    else enterSelect(id, kind);
+    drag.begin();
+  };
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
   // Leaving the current bucket (tab switch or a search) drops the selection — its
   // ids belong to the list we're leaving, so carrying them over would be wrong.
@@ -1786,11 +1798,7 @@ export function ContactsScreen({
                         selected={selectedIds.has(g.threadId)}
                         onToggle={() => toggleSelect(g.threadId, "group")}
                         onLongPress={() =>
-                          search.trim()
-                            ? setMenuGroup(g)
-                            : selectMode
-                              ? toggleSelect(g.threadId, "group")
-                              : enterSelect(g.threadId, "group")
+                          search.trim() ? setMenuGroup(g) : pressSelect(g.threadId, "group")
                         }
                       />
                     ))}
@@ -1809,11 +1817,7 @@ export function ContactsScreen({
                             selectionMode={selectMode}
                             selected={selectedIds.has(item.g.threadId)}
                             onToggle={() => toggleSelect(item.g.threadId, "group")}
-                            onLongPress={() =>
-                              selectMode
-                                ? toggleSelect(item.g.threadId, "group")
-                                : enterSelect(item.g.threadId, "group")
-                            }
+                            onLongPress={() => pressSelect(item.g.threadId, "group")}
                           />
                         ) : (
                           <ContactRow
@@ -1824,9 +1828,7 @@ export function ContactsScreen({
                             selectionMode={selectMode}
                             selected={selectedIds.has(item.c.id)}
                             onToggle={() => toggleSelect(item.c.id)}
-                            onLongPress={() =>
-                              selectMode ? toggleSelect(item.c.id) : enterSelect(item.c.id)
-                            }
+                            onLongPress={() => pressSelect(item.c.id)}
                           />
                         ),
                       )}
@@ -1848,11 +1850,7 @@ export function ContactsScreen({
                           selected={selectedIds.has(c.id)}
                           onToggle={() => toggleSelect(c.id)}
                           onLongPress={() =>
-                            search.trim()
-                              ? setMenuContact(c)
-                              : selectMode
-                                ? toggleSelect(c.id)
-                                : enterSelect(c.id)
+                            search.trim() ? setMenuContact(c) : pressSelect(c.id)
                           }
                         />
                       ))}
@@ -3110,6 +3108,9 @@ function ContactRow({
   const press = useLongPress(onLongPress, { onTap: selectionMode ? onToggle : undefined });
   return (
     <li
+      // What a finger dragging across the list finds here (useDragSelect).
+      data-select-id={contact.id}
+      data-select-kind="contact"
       className={`flex select-none items-stretch [-webkit-touch-callout:none]${active && !selectionMode ? " nav-active" : ""}`}
       style={{
         borderBottom: "1px solid var(--border)",
@@ -3261,6 +3262,9 @@ function GroupThreadRow({
   const press = useLongPress(onLongPress, { onTap: selectionMode ? onToggle : undefined });
   return (
     <li
+      // What a finger dragging across the list finds here (useDragSelect).
+      data-select-id={group.threadId}
+      data-select-kind="group"
       className={`flex select-none items-stretch [-webkit-touch-callout:none]${active && !selectionMode ? " nav-active" : ""}`}
       style={{
         borderBottom: "1px solid var(--border)",

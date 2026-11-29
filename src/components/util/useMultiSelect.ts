@@ -14,6 +14,8 @@ export type MultiSelect<V> = {
   enter: (id: string, value: V) => void;
   /** Add or remove an item; auto-leaves selection mode when the last is removed. */
   toggle: (id: string, value: V) => void;
+  /** Add an item, never remove it — what a drag across the list does. */
+  add: (id: string, value: V) => void;
   /** Clear the selection and leave selection mode. */
   exit: () => void;
 };
@@ -42,10 +44,22 @@ export function useMultiSelect<V = true>(): MultiSelect<V> {
     });
   }, []);
 
+  // Separate from `toggle` on purpose: a finger sliding over the same row
+  // twice (which happens constantly) must not take it back off.
+  const add = useCallback((id: string, value: V) => {
+    setSelected((prev) => {
+      if (prev.has(id)) return prev;
+      const next = new Map(prev);
+      next.set(id, value);
+      return next;
+    });
+    setActive(true);
+  }, []);
+
   const exit = useCallback(() => {
     setActive(false);
     setSelected(new Map());
   }, []);
 
-  return { active, selected, start, enter, toggle, exit };
+  return { active, selected, start, enter, toggle, add, exit };
 }
