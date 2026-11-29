@@ -12,6 +12,8 @@ import {
   Underline,
 } from "lucide-react";
 import { useT } from "@/components/prefs/PrefsProvider";
+import { LinkSheet } from "@/components/ui/LinkSheet";
+import { rangeInside, restoreRange } from "@/components/util/editor-range";
 import { hasNativeChannel } from "@/lib/client/native-channel";
 
 // The chat-grade formatting bar: it appears when text inside the composer is
@@ -109,13 +111,6 @@ function closestTag(node: Node | null, tag: string, within: HTMLElement): HTMLEl
  * received bubble would really wrap text React owns, and React would later
  * throw trying to remove a node that had moved.
  */
-function rangeInside(editor: HTMLElement | null): Range | null {
-  const sel = typeof window === "undefined" ? null : window.getSelection();
-  if (!editor || !sel || sel.rangeCount === 0 || sel.isCollapsed) return null;
-  const range = sel.getRangeAt(0);
-  return editor.contains(range.commonAncestorContainer) ? range : null;
-}
-
 /** Replace an element with its own children, keeping them selected. */
 function unwrap(el: HTMLElement): void {
   const parent = el.parentNode;
@@ -378,32 +373,46 @@ export function SelectionFormatBar({
     [editorRef, settle],
   );
 
+  // The selection is saved BEFORE the sheet opens and put back before the
+  // command runs.
+  //
+  // In the APK this is reached from Android's own selection menu, and whatever
+  // opens next takes window focus — which ends the action mode and, as
+  // FormatWebView's own comment records, collapses the selection and drops the
+  // editor's focus. The command would then have nothing to link: either nothing
+  // happens, or the anchor lands on the caret instead of the words. That was
+  // true of window.prompt and is equally true of our own sheet's autofocused
+  // field, so the range is still kept by hand — the difference is that the
+  // interruption is now ours, and the restore sits on a path we control.
+  const [linkOpen, setLinkOpen] = useState(false);
+  const [linkText, setLinkText] = useState("");
+  // The href already on the selection, so EDITING a link starts from the
+  // address it has rather than from an empty field (null = adding a new one).
+  const [linkUrl, setLinkUrl] = useState<string | null>(null);
+  const linkRange = useRef<Range | null>(null);
   const addLink = useCallback(() => {
-    if (marks.link) {
-      exec("unlink");
-      return;
-    }
-    // The selection is saved BEFORE the prompt and put back after it.
-    //
-    // In the APK this runs from Android's own selection menu, and the dialog
-    // the prompt raises takes window focus — which ends the action mode and,
-    // as FormatWebView's own comment records, collapses the selection and
-    // drops the editor's focus. The command then had nothing to link: either
-    // nothing happened at all, or the anchor landed on the caret instead of
-    // the words. A system dialog cannot be prevented from taking focus the
-    // way a button can, so the range is kept by hand.
     const editor = editorRef.current;
-    const before = rangeInside(editor)?.cloneRange() ?? null;
-    const url = window.prompt(t("chat.linkPrompt"), "https://");
-    if (!url || !url.trim()) return;
-    if (editor && before) {
-      editor.focus();
-      const sel = window.getSelection();
-      sel?.removeAllRanges();
-      sel?.addRange(before);
-    }
-    exec("createLink", url.trim());
-  }, [marks.link, exec, editorRef, t]);
+    const range = rangeInside(editor);
+    linkRange.current = range?.cloneRange() ?? null;
+    setLinkText(range?.toString() ?? "");
+    const sel = window.getSelection();
+    const anchor = editor ? closestTag(sel?.focusNode ?? null, "A", editor) : null;
+    setLinkUrl(anchor ? anchor.getAttribute("href") ?? "" : null);
+    setLinkOpen(true);
+  }, [editorRef]);
+  const applyLink = useCallback(
+    (url: string) => {
+      restoreRange(editorRef.current, linkRange.current);
+      exec("createLink", url);
+      linkRange.current = null;
+    },
+    [exec, editorRef],
+  );
+  const dropLink = useCallback(() => {
+    restoreRange(editorRef.current, linkRange.current);
+    exec("unlink");
+    linkRange.current = null;
+  }, [exec, editorRef]);
 
   // "Regular" means plain, so it has to undo the structure too — removeFormat
   // knows about bold/italic/colour but leaves a link, a <code> and a quote
@@ -463,7 +472,25 @@ export function SelectionFormatBar({
     };
   }, [native, editorRef, exec, toggleWrap, addLink, clearFormatting]);
 
-  if (commandsOnly || !mounted || !anchor || native) return null;
+  // The link sheet is raised BY a command, so it has to survive the early
+  // return below: in the APK this component draws nothing at all (Android draws
+  // the selection menu and the commands arrive over __deFormat), and a sheet
+  // that only rendered alongside the web toolbar would never appear on the
+  // phone — which is the shell that matters most.
+  const linkSheet = linkOpen ? (
+    <LinkSheet
+      selectedText={linkText}
+      initialUrl={linkUrl}
+      onSubmit={applyLink}
+      onRemove={marks.link ? dropLink : undefined}
+      onClose={() => {
+        setLinkOpen(false);
+        linkRange.current = null;
+      }}
+    />
+  ) : null;
+
+  if (commandsOnly || !mounted || !anchor || native) return linkSheet;
 
   const item = (
     key: string,
@@ -494,7 +521,7 @@ export function SelectionFormatBar({
     </button>
   );
 
-  return createPortal(
+  const bar = createPortal(
     <div
       ref={barRef}
       role="toolbar"
@@ -527,5 +554,12 @@ export function SelectionFormatBar({
       {item("x", t("chat.fmt.clear"), false, clearFormatting, <RemoveFormatting className="h-4 w-4" />)}
     </div>,
     document.body,
+  );
+
+  return (
+    <>
+      {bar}
+      {linkSheet}
+    </>
   );
 }

@@ -60,7 +60,7 @@ export function OpfsLockBanner() {
         onClick={() => window.location.reload()}
         className="shrink-0 rounded-md bg-white/20 px-3 py-1.5 text-xs font-medium hover:bg-white/30"
       >
-        {t("opfsLock.reload")}
+        {t(isNativeShell() ? "opfsLock.reloadNative" : "opfsLock.reload")}
       </button>
     </div>
   );

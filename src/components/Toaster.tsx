@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { AlertCircle, AlertTriangle, CheckCircle, Info, Loader2, X } from "lucide-react";
 import { useToasts, dismissToast, type Toast, type ToastKind } from "@/lib/client/toast";
+import { useT } from "@/components/prefs/PrefsProvider";
 
 // The app-wide toast stack — slim bars under the header (like the ConnectionBanner),
 // one per active toast. Errors (something abnormal) are red, warnings (a mistake the
@@ -32,6 +33,7 @@ export function Toaster() {
 
 // One bar — slides + fades down into place on mount (a small, satisfying entrance).
 function ToastBar({ toast }: { toast: Toast }) {
+  const t = useT();
   const { bg, Icon, spin } = STYLE[toast.kind];
   const [shown, setShown] = useState(false);
   useEffect(() => {
@@ -69,7 +71,7 @@ function ToastBar({ toast }: { toast: Toast }) {
       <button
         type="button"
         onClick={() => dismissToast(toast.id)}
-        aria-label="סגור"
+        aria-label={t("common.close")}
         className="shrink-0 opacity-80 hover:opacity-100"
       >
         <X className="h-3.5 w-3.5" />

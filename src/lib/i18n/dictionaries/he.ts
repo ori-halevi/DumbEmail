@@ -9,6 +9,11 @@ export const he: Messages = {
   "common.loading": "טוען…",
   "common.retry": "נסה שוב",
   "common.loadFailed": "טעינה נכשלה",
+  // Pushed from the stores (toast.ts / relay.ts), which have no hook to call —
+  // see lib/client/t.ts. They used to be inline Hebrew, i.e. wrong in English.
+  "toast.genericError": "אירעה שגיאה. נסו שוב.",
+  "toast.reloginAction": "התחבר מחדש",
+  "toast.relaySlow": "מתעדכן לאט… עוד רגע",
   "common.close": "סגירה",
   "common.more": "עוד",
   "common.logout": "התנתקות",
@@ -20,11 +25,15 @@ export const he: Messages = {
 
   // ── connection / offline ──
   "conn.offline": "אין חיבור יציב — מציג צ'אטים שמורים",
+  // Not a connection problem at all: the app's own insides stopped answering.
+  // Says the one thing that helps and nothing about why — the reason goes to
+  // the log, not to the person.
+  "conn.stalled": "האפליקציה נתקעה — סגרו ופתחו אותה מחדש",
   "offline.notSaved": "לא שמור לצפייה ללא חיבור — התחבר כדי לטעון.",
 
   // ── route boundaries (404 / error / loading) ──
-  "notFound.title": "הדף לא נמצא",
-  "notFound.body": "הדף הזה לא קיים או הועבר.",
+  "notFound.title": "המסך לא נמצא",
+  "notFound.body": "המסך הזה לא קיים או הועבר.",
   "error.title": "משהו השתבש",
   "error.body": "אירעה שגיאה לא צפויה. אפשר לנסות שוב או לחזור לצ'אטים.",
   "error.home": "חזרה לצ'אטים",
@@ -94,7 +103,7 @@ export const he: Messages = {
   "guide.onScreen": "מה לחפש על המסך של גוגל:",
   "guide.step1.title": "הפעלת אימות דו-שלבי",
   "guide.step1.body":
-    "אפשר לייצר סיסמה לאפליקציה רק כשהאימות הדו-שלבי מופעל. אם הוא כבר מופעל אצלך — אפשר לדלג לשלב 2. אחרת פתח/י את עמוד האבטחה של [[google]], וחפש/י בו את אלה:",
+    "אפשר לייצר סיסמה לאפליקציה רק כשהאימות הדו-שלבי מופעל (אם הוא כבר מופעל אצלך - אפשר לדלג לשלב 2). אחרת פתח/י את עמוד האבטחה של [[google]], וחפש/י בו את אלה:",
   "guide.step1.after": "ההפעלה עצמה קצרה — מספר טלפון מספיק. בסיום חזור/י לכאן.",
   "guide.step1.open": "פתיחת הגדרות האבטחה בגוגל",
   "guide.step2.title": "יצירת הסיסמה לאפליקציה",
@@ -114,12 +123,11 @@ export const he: Messages = {
   "guide.step3.title": "התחברות אל [[app]]",
   "guide.step3.body":
     "חזור/י לכאן והתחבר/י עם כתובת ה-Gmail שלך והסיסמה בת 16 התווים שהעתקת — לא עם סיסמת [[google]] הרגילה שלך.",
-  "guide.step3.siteLabel": "הכתובת של [[app]] (לשיתוף):",
   "guide.step3.done": "הבנתי, בוא/י נתחבר",
   "guide.copy": "העתק",
   "guide.copied": "הועתק!",
   // נכון בשתי המעטפות: כרטיסייה בדפדפן, ודפדפן מעל האפליקציה באנדרואיד.
-  "guide.openHint": "נפתח מחוץ לאפליקציה",
+  "guide.openHint": "נפתח בדפדפן של המכשיר",
 
   // ── start screen (המסך הנקי והמזמין לפני הסנכרון הראשון) ──
   "start.title": "ברוך/ה הבא/ה, {name} 👋",
@@ -128,11 +136,7 @@ export const he: Messages = {
   "start.cta": "להתחיל — להביא את הדואר שלי",
   "start.starting": "מכינים הכל…",
   "start.failed": "משהו השתבש. נסה/י שוב.",
-  "start.weight.local": "אצלך במכשיר",
-  "start.weight.server": "אצלנו בשרת",
   // גרסאות לאפליקציה: שם אין לנו שרת בכלל.
-  "start.weight.localNative": "מטמון הדואר",
-  "start.weight.serverNative": "נתוני האפליקציה",
   "start.weight.linkNative": "בדיוק מה האפליקציה שומרת",
   "start.weight.link": "לראות בדיוק מה אנחנו שומרים עליך",
   "start.theme.title": "בחרו מראה",
@@ -148,9 +152,6 @@ export const he: Messages = {
   "suspended.body": "הגישה לחשבון הזה הושעתה על ידי מנהל המערכת.",
 
   // ── admin ──
-  "admin.title": "ניהול משתמשים",
-  "admin.pendingCount": "{count} חשבונות ממתינים לאישור.",
-  "admin.nonePending": "אין חשבונות שממתינים לאישור.",
   "admin.gateHint": "חשבון מאושר יכול לסנכרן ולשלוח; ממתין/מושעה — חסום.",
   "admin.approve": "אשר",
   "admin.suspend": "השעה",
@@ -306,12 +307,12 @@ export const he: Messages = {
   "chats.section.groups": "קבוצות",
   "chats.noMessagesMatch": "לא נמצאו הודעות תואמות",
   "chats.noContactsMatch": "לא נמצאו אנשי קשר תואמים",
-  "chats.searchServer": "חפש בכל התיבה בשרת",
+  "chats.searchServer": "חפש בכל התיבה אצל הספק",
   "chats.searchServerAll": "טען את כל ההתאמות (עלול לקחת זמן)",
   "chats.searchServerAllWarn":
-    "פעולה זו מחפשת בכל תיבת הדואר שלך בשרת ועלולה למשוך הרבה הודעות — זה עלול לקחת זמן. להמשיך?",
-  "chats.searchServerDone": "נוספו {count} תוצאות מהשרת",
-  "chats.searchServerNone": "לא נמצאו תוצאות נוספות בשרת",
+    "פעולה זו מחפשת בכל תיבת הדואר שלך אצל הספק ועלולה למשוך הרבה הודעות — זה עלול לקחת זמן. להמשיך?",
+  "chats.searchServerDone": "נוספו {count} תוצאות מהתיבה",
+  "chats.searchServerNone": "לא נמצאו תוצאות נוספות בתיבה",
   "chats.groupChat": "שיחה קבוצתית",
   "chats.participants": "{count} משתתפים",
   "chats.topicCount": "{count} נושאי שיחה",
@@ -433,6 +434,9 @@ export const he: Messages = {
   "opfsLock.bodyNative":
     "המידע השמור בטלפון יכול לשמש חלון אחד בלבד בכל רגע. סגרו את האפליקציה לגמרי (החלקה מרשימת האפליקציות האחרונות) ופתחו אותה מחדש.",
   "opfsLock.reload": "טען מחדש",
+  // The native banner tells the user to close the app completely, so "reload"
+  // (a browser word, and a contradiction) becomes a plain retry.
+  "opfsLock.reloadNative": "נסה שוב",
 
   // ── profile menu ──
   "profile.title": "הפרופיל שלי",
@@ -496,7 +500,7 @@ export const he: Messages = {
   "reauth.bodyNative":
     "בטלפון הזה כבר אין את הסיסמה השמורה של {email}, ולכן אי אפשר להגיע לתיבת הדואר. הזן שוב את ה-App Password כדי להתחבר מחדש — רק החשבון הזה מושפע, השאר נשארים מחוברים.",
   "reauth.submit": "התחבר מחדש",
-  "reauth.fullLogin": "פתח במקום זאת את עמוד ההתחברות המלא",
+  "reauth.fullLogin": "פתח במקום זאת את מסך ההתחברות המלא",
   "reauth.missingPassword": "הזן את ה-App Password.",
 
   // ── ריקון / התחלה מחדש ──
@@ -542,14 +546,17 @@ export const he: Messages = {
   "settings.sync.burst": "אנימציית סנכרון",
   "settings.sync.burstHint": "מבול של מעטפות שנופלות ונערמות כשמגיע דואר חדש",
   "settings.sync.reconnect": "התחבר מחדש ואפס סנכרון",
-  "settings.sync.reconnectHint": "אם השיחות נתקעו או נראות ריקות — זה מאפס את מצב הסנכרון ומושך הכול מחדש מהשרת. הדואר השמור נשמר.",
+  "settings.sync.reconnectHint": "אם השיחות נתקעו או נראות ריקות — זה מאפס את מצב הסנכרון ומושך הכול מחדש מהתיבה אצל הספק. הדואר השמור נשמר.",
   "settings.sync.reconnectBtn": "התחבר מחדש",
-  "settings.sync.reconnectThrottled": "העדכון מהשרת מתעכב כרגע (ייתכן צינון אצל הספק) — הדואר השמור זמין כרגיל. נסה שוב בעוד מספר דקות.",
+  "settings.sync.reconnectThrottled": "העדכון מהתיבה מתעכב כרגע (ייתכן צינון אצל הספק) — הדואר השמור זמין כרגיל. נסה שוב בעוד מספר דקות.",
   "settings.sync.reconnecting": "מתחבר מחדש…",
   "settings.sync.reconnectDone": "הסנכרון אופס — מושך הכול מחדש",
   "settings.section.chats": "שיחות וכתיבה",
   "settings.chats.enterToSend": "Enter שולח את ההודעה",
   "settings.chats.enterToSendHint": "עם מקלדת פיזית (מחשב). כשכבוי — Enter יורד שורה, ושולחים בכפתור. במובייל Enter תמיד יורד שורה ושולחים בכפתור",
+  // In the app there is no "desktop" to speak of; the toggle only bites when a
+  // real keyboard+pointer is attached, so the native hint says that instead.
+  "settings.chats.enterToSendHintNative": "עם מקלדת חיצונית מחוברת. כשכבוי — Enter יורד שורה, ושולחים בכפתור. עם מקלדת המסך Enter תמיד יורד שורה ושולחים בכפתור",
   "settings.chats.loadImages": "תמיד טען תמונות",
   "settings.chats.loadImagesHint": "דלוק כברירת מחדל, כדי שמייל מעוצב ייראה כפי שנשלח. שים לב: תמונה נטענת מהשרת של השולח, ולכן היא מסגירה לו שפתחת את ההודעה, מתי, ומאיזה IP — אותו סוג סימן כמו אישור קריאה. כשכבוי, התמונות נחסמות ואפשר להציג אותן בכל הודעה בנפרד",
   "settings.chats.signature": "חתימה",
@@ -579,8 +586,6 @@ export const he: Messages = {
   "settings.sig.active": "נבחרה",
   "settings.sig.empty": "אין עדיין חתימות.",
   "settings.section.privacy": "פרטיות",
-  "settings.privacy.remoteImages": "תמונות מרוחקות חסומות",
-  "settings.privacy.remoteImagesHint": "תמונות חיצוניות אינן נטענות אוטומטית, מה שמונע מעקב פתיחה. נאכף בצד השרת.",
   "settings.section.data": "נתונים ואחסון",
   "settings.data.hint": "הדואר שלך נמצא אצל הספק. האפליקציה שומרת מטמון מקומי למהירות; ניקויו רק יגרום לסנכרון מחדש.",
   "settings.data.syncNow": "סנכרן עכשיו",
@@ -712,10 +717,7 @@ export const he: Messages = {
   "mydata.subtitleNative": "כל מה שהאפליקציה שומרת בטלפון הזה",
   "mydata.openHintNative": "בדיוק מה האפליקציה שומרת — ומה לעולם לא.",
   "mydata.introNative":
-    "לאפליקציה הזו אין שרת משלה. כל מה שלמטה יושב בטלפון הזה — וזה הכול.",
-  "mydata.section.notStoredNative": "מה לעולם לא נשמר",
-  "mydata.techHintNative":
-    "שאר מה שהאפליקציה מחזיקה עבור התיבה הזו. בעיקר צנרת — כאן לשקיפות מלאה.",
+    "כל מה שלמטה יושב בטלפון הזה — וזה הכול.",
   "mydata.open": "צפייה במידע שלי",
   "mydata.openHint": "ראה/י בדיוק מה אנחנו מחזיקים עליך — ומה לעולם לא.",
   "mydata.intro": "בגלל האופן שבו האפליקציה עובדת, אנחנו מחזיקים עליך כמעט כלום — וכאן תוכל/י לראות הכל.",
@@ -725,9 +727,7 @@ export const he: Messages = {
   "mydata.section.prefs": "ההגדרות שלך",
   "mydata.section.avatar": "תמונות פרופיל",
   "mydata.section.sessions": "תיבות מחוברות",
-  "mydata.section.notStored": "מה שאנחנו לעולם לא שומרים",
   "mydata.section.tech": "פרטים טכניים",
-  "mydata.techHint": "כל שאר מה שאנחנו מחזיקים על החשבון שלך. בעיקר ענייני תשתית — מופיע כאן לשקיפות מלאה.",
   "mydata.id": "מזהה חשבון",
   "mydata.email": "אימייל",
   "mydata.displayName": "שם תצוגה",
@@ -736,21 +736,26 @@ export const he: Messages = {
   "mydata.created": "נפתח בתאריך",
   "mydata.lastSync": "סנכרון אחרון",
   "mydata.started": "התחלת סנכרון ראשון",
-  "mydata.connection": "שרת",
+  "mydata.connection": "שרת הדואר",
   "mydata.password": "סיסמה",
-  "mydata.passwordNotStored": "לא בשרת — רק בדפדפן הזה",
-  "mydata.passwordStored": "מאוחסנת מוצפנת בשרת",
   "mydata.passwordHash": "סיסמה (מוצפנת)",
+  // The honest row, for the only mode there is: that column holds a PLACEHOLDER,
+  // not the password. Showing the placeholder's ciphertext under "your password,
+  // encrypted" claimed we hold something we have never held.
+  "mydata.passwordNone": "הסיסמה שלך",
+  "mydata.passwordNoneValue": "לא נשמרת כאן",
+  "mydata.passwordNoneHintNative":
+    "הסיסמה שמורה במאגר המפתחות של הטלפון, ומשמשת רק לחיבור לתיבת הדואר שלך.",
+  "mydata.passwordNoneHint":
+    "הסיסמה שמורה בדפדפן הזה בלבד, ומשמשת רק לחיבור לתיבת הדואר שלך.",
   "mydata.passwordHashHint": "זה הערך המוצפן שאנחנו מחזיקים — לא הסיסמה שלך. אי אפשר להתחבר איתו לשום מקום.",
   "mydata.passwordHashHintNative": "זה הערך המוצפן ששמור בטלפון הזה — לא הסיסמה שלך. אי אפשר להתחבר איתו לשום מקום.",
   "mydata.prefsEmpty": "הכל בברירת מחדל — עדיין לא שינית כלום.",
-  "mydata.prefsCount": "ההעדפות שבחרת באפליקציה, שמורות כדי שתמצא אותן בכל מכשיר.",
+  "mydata.prefsCount": "ההעדפות שבחרת באפליקציה.",
   "mydata.rawJson": "הצג JSON גולמי",
   "mydata.hideJson": "הסתר JSON גולמי",
-  "mydata.avatarServerless": "השרת לא שומר שום תמונה שלך. תמונות של אנשי קשר נפתרות בזמן אמת ונשמרות רק במכשיר שלך — לעולם לא אצלנו.",
   "mydata.sessionsIntro": "תיבות הדואר המחוברות כעת בדפדפן הזה.",
   "mydata.sessionsIntroNative": "תיבות הדואר המחוברות כעת בטלפון הזה.",
-  "mydata.notStoredIntro": "הדואר האמיתי שלך אף פעם לא מגיע אלינו. הוא נטען ישירות למכשיר שלך, ואנחנו שוכחים אותו.",
   "mydata.ns.mail": "ההודעות והמיילים שלך",
   "mydata.ns.contacts": "אנשי קשר ושיחות",
   "mydata.ns.attachments": "קבצים מצורפים",
@@ -785,6 +790,7 @@ export const he: Messages = {
   "chat.loadingContent": "טוען תוכן…",
   "chat.loadingMessages": "טוען הודעות…",
   "chat.jumpToLatest": "ירידה להודעות האחרונות",
+  "chat.download": "הורדה",
   "chat.downloadAll": "הורדת כל הקבצים",
   "chat.downloadingAll": "מוריד…",
   "chats.scrollToTop": "חזרה למעלה",
@@ -942,7 +948,18 @@ export const he: Messages = {
   "chat.palette.none": "ללא הדגשה",
   "chat.palette.hilite": "הדגשה",
   "chat.swatch": "צבע {color}",
-  "chat.linkPrompt": "כתובת קישור (URL):",
+  // The link sheet (replaced window.prompt). The label sits ABOVE its ltr field,
+  // never beside it — a URL inlined into a Hebrew line is the bidi trap.
+  "chat.link.title": "הוספת קישור",
+  "chat.link.editTitle": "עריכת הקישור",
+  "chat.link.urlLabel": "כתובת",
+  "chat.link.placeholder": "example.com",
+  "chat.link.textLabel": "הטקסט",
+  "chat.link.hint": "אפשר להדביק כתובת מלאה או רק את שם האתר.",
+  "chat.link.apply": "הוספה",
+  "chat.link.update": "עדכון",
+  "chat.link.remove": "הסרת הקישור",
+  "chat.link.invalid": "כתובת לא תקינה",
   // כרטיסים עשירים
   "chat.rsvp.accept": "אישור",
   "chat.rsvp.maybe": "אולי",

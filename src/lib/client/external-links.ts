@@ -64,13 +64,30 @@ export function canOpenExternal(url: string): boolean {
 }
 
 /**
+ * WHERE the page should land.
+ *
+ * `"over"` is the default and the right answer for a link in a mail: a Custom
+ * Tab floats over the app with a ✕ that comes straight back, so reading a
+ * newsletter's link never costs you your place in the chat.
+ *
+ * `"browser"` is for a page the person has to WORK in, going back and forth to
+ * us while they do it — Google's security settings, during the connect guide.
+ * A Custom Tab is the wrong shape for that: it is a sheet over our app, not a
+ * window of its own, so switching back to DumbEmail to re-read the next step
+ * takes the page away, and returning starts it over. In the real browser the
+ * page is a separate task in the recents list, and the two can be alternated
+ * for as long as the job takes without either one losing its state.
+ */
+export type OpenStyle = "over" | "browser";
+
+/**
  * Open `url` outside the app, and report whether it actually opened.
  *
  * False means nothing appeared — a refused scheme, no app that handles it, or
  * a shell that could not start the activity. Callers must treat it as a real
  * failure and say so; that is the whole point of the return value.
  */
-export async function openExternal(url: string): Promise<boolean> {
+export async function openExternal(url: string, style: OpenStyle = "over"): Promise<boolean> {
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -82,7 +99,10 @@ export async function openExternal(url: string): Promise<boolean> {
   if (hasNativeChannel()) {
     // Null when the shell never answered — which is a failure, not a success
     // we failed to hear about.
-    return (await nativeRequest(`open:${parsed.href}`, "open:", REPLY_MS)) === "ok";
+    // Two verbs, one answer: the shell replies `open:ok`/`open:fail` either
+    // way, so only the request says which window it wants.
+    const verb = style === "browser" ? "openbrowser:" : "open:";
+    return (await nativeRequest(`${verb}${parsed.href}`, "open:", REPLY_MS)) === "ok";
   }
 
   // The browser. NOTE the missing `noopener` in the features string: with it,

@@ -13,6 +13,8 @@ import {
 import { BottomSheet } from "@/components/ui/BottomSheet";
 import { useT, useLocale } from "@/components/prefs/PrefsProvider";
 import { useCopyToClipboard } from "@/components/util/useCopyToClipboard";
+import { needsShellToOpen, openExternal } from "@/lib/client/external-links";
+import { pushToast } from "@/lib/client/toast";
 
 // Friendly, step-by-step onboarding for a brand-new user: how to get a Google
 // App Password and sign in. Every external page has an "open in a new tab"
@@ -38,10 +40,6 @@ const GOOGLE_LABELS = {
 
 export function ConnectGuide({ onClose, lead }: { onClose: () => void; lead?: string }) {
   const t = useT();
-  // The live origin, so the shareable address always matches the real domain
-  // even if it changes in the future.
-  const site = typeof window !== "undefined" ? window.location.origin : "";
-
   return (
     <BottomSheet onClose={onClose} title={t("guide.title")}>
       <div className="px-4 pb-4 pt-1 text-[0.875rem] leading-relaxed">
@@ -116,11 +114,6 @@ export function ConnectGuide({ onClose, lead }: { onClose: () => void; lead?: st
           <p>
             <Rich text={t("guide.step3.body")} />
           </p>
-          {site && (
-            <Labeled label={<Rich text={t("guide.step3.siteLabel")} />}>
-              <CopyChip text={site} />
-            </Labeled>
-          )}
         </Step>
 
         <button
@@ -310,6 +303,32 @@ function Tip({ title, children }: { title: string; children: React.ReactNode }) 
   );
 }
 
+/**
+ * "Go do this bit at Google."
+ *
+ * THE DEVICE BROWSER, NOT A CUSTOM TAB — the one place in the app that asks for
+ * it. Everywhere else a link leaving the app is a thing you glance at and come
+ * back from, so it floats over us in a Custom Tab with a ✕. This is the
+ * opposite: the person is going to Google to DO something (turn on 2-Step
+ * Verification, create an app password), and the guide expects them to come
+ * back here mid-flow to read the next step and copy the app name. A Custom Tab
+ * is a sheet over our window, so every trip back to DumbEmail takes Google's
+ * page away and the return starts it over — on a page where they may be partway
+ * through a verification. A real browser window is its own entry in recents and
+ * survives the round trip, however many times they make it.
+ *
+ * On the web the anchor already does exactly that, so the click is left alone
+ * (see in-app-links.ts: taking over external links in a browser opened them
+ * twice).
+ *
+ * WALL TO WALL, not hugging its label. It is the one thing to DO in the step, and
+ * a full-width bar with its content centred is the shape a phone user already
+ * knows for that — it is also the geometry of this sheet's own "done" button and
+ * of the <CopyChip> row above it, so the step reads as a column of actions
+ * rather than three different kinds of control. Centred (not start-aligned)
+ * because a stretched bar whose label clings to one edge looks like a mistake,
+ * and `justify-center` mirrors for free.
+ */
 function OpenLink({
   href,
   label,
@@ -321,13 +340,25 @@ function OpenLink({
   hint: string;
   subtle?: boolean;
 }) {
+  const t = useT();
   return (
     <a
       href={href}
       target="_blank"
       rel="noopener noreferrer"
       title={hint}
-      className="mt-2.5 inline-flex items-center gap-2 rounded-lg px-3 py-2 text-[0.8125rem] font-semibold active:opacity-80"
+      onClick={(e) => {
+        // In a browser: nothing to do, and doing something is worse.
+        if (!needsShellToOpen()) return;
+        // The shell has to open it either way (a WebView has no second window),
+        // so swallow the click before the answer arrives — and if nothing came
+        // up, say so rather than leave a dead button.
+        e.preventDefault();
+        void openExternal(href, "browser").then((opened) => {
+          if (!opened) pushToast({ kind: "warning", message: t("link.openFailed") });
+        });
+      }}
+      className="mt-2.5 flex min-h-11 w-full items-center justify-center gap-2 rounded-xl px-3 py-2 text-center text-[0.8125rem] font-semibold active:opacity-80"
       style={
         subtle
           ? { background: "var(--chat-panel)", border: "1px solid var(--border)" }

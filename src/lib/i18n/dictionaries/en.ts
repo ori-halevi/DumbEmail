@@ -10,6 +10,11 @@ export const en = {
   "common.loading": "Loading…",
   "common.retry": "Try again",
   "common.loadFailed": "Failed to load",
+  // Pushed from the stores (toast.ts / relay.ts), which have no hook to call —
+  // see lib/client/t.ts. They used to be inline Hebrew, i.e. wrong in English.
+  "toast.genericError": "Something went wrong. Please try again.",
+  "toast.reloginAction": "Sign in again",
+  "toast.relaySlow": "Updating slowly… one moment",
   "common.close": "Close",
   "common.more": "More",
   "common.logout": "Log out",
@@ -21,11 +26,15 @@ export const en = {
 
   // ── connection / offline ──
   "conn.offline": "No stable connection — showing saved chats",
+  // Not a connection problem at all: the app's own insides stopped answering.
+  // Says the one thing that helps and nothing about why — the reason goes to
+  // the log, not to the person.
+  "conn.stalled": "The app got stuck — close it and open it again",
   "offline.notSaved": "Not saved for offline — reconnect to load it.",
 
   // ── route boundaries (404 / error / loading) ──
-  "notFound.title": "Page not found",
-  "notFound.body": "This page doesn't exist or has moved.",
+  "notFound.title": "Screen not found",
+  "notFound.body": "This screen doesn't exist or has moved.",
   "error.title": "Something went wrong",
   "error.body": "An unexpected error occurred. You can try again or go back to your chats.",
   "error.home": "Back to chats",
@@ -97,7 +106,7 @@ export const en = {
   "guide.onScreen": "What to look for on Google's screen:",
   "guide.step1.title": "Turn on 2-Step Verification",
   "guide.step1.body":
-    "An app password can only be created once 2-Step Verification is on. If it's already on, skip to step 2. Otherwise open the [[google]] security page and look for these:",
+    "An app password can only be created once 2-Step Verification is on (If it's already on, skip to step 2). Otherwise open the [[google]] security page and look for these:",
   "guide.step1.after": "Turning it on is quick — a phone number is enough. Then come back here.",
   "guide.step1.open": "Open Google security settings",
   "guide.step2.title": "Create the app password",
@@ -117,14 +126,13 @@ export const en = {
   "guide.step3.title": "Sign in to [[app]]",
   "guide.step3.body":
     "Come back here and sign in with your Gmail address plus the 16-character password you copied — not your usual [[google]] password.",
-  "guide.step3.siteLabel": "The [[app]] address (to share):",
   "guide.step3.done": "Got it — let's sign in",
   "guide.copy": "Copy",
   "guide.copied": "Copied!",
   // True in both shells: a browser tab on the web, a browser over the app on
   // Android. "A new tab" stopped being true the day external links started
   // opening in a Custom Tab.
-  "guide.openHint": "Opens outside the app",
+  "guide.openHint": "Opens in the device browser",
 
   // ── start screen (the clean, inviting empty state before the first sync) ──
   "start.title": "Welcome, {name} 👋",
@@ -139,15 +147,11 @@ export const en = {
   "start.cta": "Start — bring in my mail",
   "start.starting": "Getting things ready…",
   "start.failed": "Something went wrong. Try again.",
-  "start.weight.local": "On your device",
-  "start.weight.server": "On our server",
   // NATIVE variants. The app build has no server of ours at all — the second
   // number is the in-APK server's own database, sitting on this phone. Saying
   // "on our server" on the first screen a new user sees contradicts the
   // product, the privacy policy and the Data safety form at once. The web build
   // is served from a real machine, so it keeps the original wording.
-  "start.weight.localNative": "Mail cache",
-  "start.weight.serverNative": "App data",
   "start.weight.linkNative": "See exactly what the app keeps",
   "start.weight.link": "See exactly what we keep about you",
   "start.theme.title": "Pick your look",
@@ -163,9 +167,6 @@ export const en = {
   "suspended.body": "Access to this account has been suspended by the administrator.",
 
   // ── admin ──
-  "admin.title": "User management",
-  "admin.pendingCount": "{count} accounts awaiting approval.",
-  "admin.nonePending": "No accounts are awaiting approval.",
   "admin.gateHint":
     "An approved account can sync and send; pending/suspended is blocked.",
   "admin.approve": "Approve",
@@ -322,12 +323,12 @@ export const en = {
   "chats.section.groups": "Groups",
   "chats.noMessagesMatch": "No matching messages",
   "chats.noContactsMatch": "No matching contacts",
-  "chats.searchServer": "Search the whole mailbox on the server",
+  "chats.searchServer": "Search the whole mailbox at your provider",
   "chats.searchServerAll": "Load all matches (may be slow)",
   "chats.searchServerAllWarn":
-    "This searches your entire mailbox on the server and may pull in many messages — it can take a while. Continue?",
-  "chats.searchServerDone": "Added {count} results from the server",
-  "chats.searchServerNone": "Nothing more found on the server",
+    "This searches your entire mailbox at your provider and may pull in many messages — it can take a while. Continue?",
+  "chats.searchServerDone": "Added {count} results from your mailbox",
+  "chats.searchServerNone": "Nothing more found in your mailbox",
   "chats.groupChat": "Group chat",
   "chats.participants": "{count} participants",
   "chats.topicCount": "{count} topics",
@@ -446,6 +447,9 @@ export const en = {
   "opfsLock.bodyNative":
     "Your data on this phone can only be used by one window at a time. Close the app completely (swipe it away from recents) and open it again.",
   "opfsLock.reload": "Reload",
+  // The native banner tells the user to close the app completely, so "reload"
+  // (a browser word, and a contradiction) becomes a plain retry.
+  "opfsLock.reloadNative": "Try again",
 
   // ── profile menu (avatar bottom-sheet) ──
   "profile.title": "My profile",
@@ -514,7 +518,7 @@ export const en = {
   "reauth.bodyNative":
     "This phone no longer has the saved password for {email}, so it can't reach the mailbox. Enter the app password again to reconnect — only this account is affected, the others stay signed in.",
   "reauth.submit": "Reconnect",
-  "reauth.fullLogin": "Open the full sign-in page instead",
+  "reauth.fullLogin": "Open the full sign-in screen instead",
   "reauth.missingPassword": "Enter the app password.",
 
   // ── wipe / fresh start ──
@@ -560,14 +564,17 @@ export const en = {
   "settings.sync.burst": "Sync animation",
   "settings.sync.burstHint": "A downpour of envelopes that heaps up when new mail arrives",
   "settings.sync.reconnect": "Reconnect & reset sync",
-  "settings.sync.reconnectHint": "If chats are stuck or look empty — this resets the sync state and re-pulls everything from the server. Cached mail is kept.",
+  "settings.sync.reconnectHint": "If chats are stuck or look empty — this resets the sync state and re-pulls everything from your mailbox at your provider. Cached mail is kept.",
   "settings.sync.reconnectBtn": "Reconnect",
-  "settings.sync.reconnectThrottled": "Updates from the server are delayed right now (the provider may be throttling) — your cached mail is available as usual. Try again in a few minutes.",
+  "settings.sync.reconnectThrottled": "Updates from your mailbox are delayed right now (the provider may be throttling) — your cached mail is available as usual. Try again in a few minutes.",
   "settings.sync.reconnecting": "Reconnecting…",
   "settings.sync.reconnectDone": "Sync reset — re-pulling everything",
   "settings.section.chats": "Chats & composing",
   "settings.chats.enterToSend": "Enter sends the message",
   "settings.chats.enterToSendHint": "With a physical keyboard (desktop). When off, Enter adds a newline and the button sends. On mobile, Enter always adds a newline — the button sends",
+  // In the app there is no "desktop" to speak of; the toggle only bites when a
+  // real keyboard+pointer is attached, so the native hint says that instead.
+  "settings.chats.enterToSendHintNative": "With an external keyboard connected. When off, Enter adds a newline and the button sends. With the on-screen keyboard, Enter always adds a newline — the button sends",
   "settings.chats.loadImages": "Always load images",
   "settings.chats.loadImagesHint": "On by default, so designed mail looks the way it was sent. Note: an image is fetched from the sender's server, which tells them you opened the message, when, and from which IP — the same kind of signal as a read receipt. Off blocks them, and you can still reveal them per message",
   "settings.chats.signature": "Signature",
@@ -597,8 +604,6 @@ export const en = {
   "settings.sig.active": "Selected",
   "settings.sig.empty": "No signatures yet.",
   "settings.section.privacy": "Privacy",
-  "settings.privacy.remoteImages": "Remote images are blocked",
-  "settings.privacy.remoteImagesHint": "External images aren't loaded automatically, which blocks open-tracking. Enforced server-side.",
   "settings.section.data": "Data & storage",
   "settings.data.hint": "Your mail lives on your provider. This app keeps a local cache for speed; clearing it just re-syncs.",
   "settings.data.syncNow": "Sync now",
@@ -730,10 +735,7 @@ export const en = {
   "mydata.subtitleNative": "Everything the app keeps on this phone",
   "mydata.openHintNative": "See exactly what the app keeps — and what it never does.",
   "mydata.introNative":
-    "This app has no server of its own. Everything below sits on this phone — and this is all of it.",
-  "mydata.section.notStoredNative": "What is never kept",
-  "mydata.techHintNative":
-    "The rest of what the app holds for this mailbox. Mostly plumbing — here for full transparency.",
+    "Everything below sits on this phone — and this is all of it.",
   "mydata.open": "View my data",
   "mydata.openHint": "See exactly what we keep about you — and what we never do.",
   "mydata.intro": "Because of how this app works, we keep almost nothing about you — and here you can see all of it.",
@@ -743,9 +745,7 @@ export const en = {
   "mydata.section.prefs": "Your settings",
   "mydata.section.avatar": "Profile photos",
   "mydata.section.sessions": "Signed-in mailboxes",
-  "mydata.section.notStored": "What we never keep",
   "mydata.section.tech": "Technical details",
-  "mydata.techHint": "The rest of what we hold for your account. Mostly plumbing — here for full transparency.",
   "mydata.id": "Account ID",
   "mydata.email": "Email",
   "mydata.displayName": "Display name",
@@ -754,21 +754,26 @@ export const en = {
   "mydata.created": "Opened on",
   "mydata.lastSync": "Last sync",
   "mydata.started": "First sync started",
-  "mydata.connection": "Server",
+  "mydata.connection": "Mail server",
   "mydata.password": "Password",
-  "mydata.passwordNotStored": "Not on the server — only in this browser",
-  "mydata.passwordStored": "Stored encrypted on the server",
   "mydata.passwordHash": "Password (encrypted)",
+  // The honest row, for the only mode there is: that column holds a PLACEHOLDER,
+  // not the password. Showing the placeholder's ciphertext under "your password,
+  // encrypted" claimed we hold something we have never held.
+  "mydata.passwordNone": "Your password",
+  "mydata.passwordNoneValue": "Not kept here",
+  "mydata.passwordNoneHintNative":
+    "It is held in this phone's keystore, and is used only to connect to your mailbox.",
+  "mydata.passwordNoneHint":
+    "It is held in this browser only, and is used only to connect to your mailbox.",
   "mydata.passwordHashHint": "This is the encrypted value we hold — not your password. It can't be used to sign in anywhere.",
   "mydata.passwordHashHintNative": "This is the encrypted value stored on this phone — not your password. It can't be used to sign in anywhere.",
   "mydata.prefsEmpty": "All defaults — you haven't changed anything yet.",
-  "mydata.prefsCount": "The preferences you picked in the app, saved so they follow you to any device.",
+  "mydata.prefsCount": "The preferences you picked in the app.",
   "mydata.rawJson": "Show raw JSON",
   "mydata.hideJson": "Hide raw JSON",
-  "mydata.avatarServerless": "The server keeps no photo of you. Contact photos are resolved on the fly and cached only on your device — never with us.",
   "mydata.sessionsIntro": "Mailboxes currently signed in on this browser.",
   "mydata.sessionsIntroNative": "Mailboxes currently signed in on this phone.",
-  "mydata.notStoredIntro": "Your real mail never reaches us. It loads straight onto your device, and we forget it.",
   "mydata.ns.mail": "Your emails & messages",
   "mydata.ns.contacts": "Contacts & conversations",
   "mydata.ns.attachments": "Attachments & files",
@@ -803,6 +808,7 @@ export const en = {
   "chat.loadingContent": "Loading content…",
   "chat.loadingMessages": "Loading messages…",
   "chat.jumpToLatest": "Jump to latest",
+  "chat.download": "Download",
   "chat.downloadAll": "Download all files",
   "chat.downloadingAll": "Downloading…",
   "chats.scrollToTop": "Scroll to top",
@@ -959,7 +965,18 @@ export const en = {
   "chat.palette.none": "No highlight",
   "chat.palette.hilite": "Highlight",
   "chat.swatch": "Color {color}",
-  "chat.linkPrompt": "Link address (URL):",
+  // The link sheet (replaced window.prompt). The label sits ABOVE its ltr field,
+  // never beside it — a URL inlined into a Hebrew line is the bidi trap.
+  "chat.link.title": "Add link",
+  "chat.link.editTitle": "Edit link",
+  "chat.link.urlLabel": "Address",
+  "chat.link.placeholder": "example.com",
+  "chat.link.textLabel": "Text",
+  "chat.link.hint": "Paste a full address, or just the site name.",
+  "chat.link.apply": "Add",
+  "chat.link.update": "Update",
+  "chat.link.remove": "Remove link",
+  "chat.link.invalid": "That address isn't valid",
   // rich cards
   "chat.rsvp.accept": "Accept",
   "chat.rsvp.maybe": "Maybe",

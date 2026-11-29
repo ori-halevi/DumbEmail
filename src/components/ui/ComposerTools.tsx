@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { usePrefs } from "@/components/prefs/PrefsProvider";
 import { useAnimatedClose } from "@/components/util/useAnimatedClose";
+import { LinkSheet } from "@/components/ui/LinkSheet";
 import { activeSignatureBody, activeSignatureHtml, fontFamilyFor } from "@/lib/prefs/prefs";
 import type { ComposeFont } from "@/lib/prefs/prefs";
 
@@ -182,10 +183,20 @@ export function ComposerTools({
   // the text you want to link", which is deduced instantly from the field, so
   // the control is disabled instead.
   const [hasSelection, setHasSelection] = useState(false);
+  // The sheet's autofocused field takes focus, which collapses the selection —
+  // so the range is saved on the way in and put back before the command runs.
+  // Same discipline the system prompt needed; the difference is that this time
+  // the interruption is ours and happens when we say.
+  const [linkOpen, setLinkOpen] = useState(false);
+  const [linkText, setLinkText] = useState("");
   const addLink = useCallback(() => {
-    const url = window.prompt(t("chat.linkPrompt"), "https://");
-    if (url && url.trim()) run("createLink", url.trim());
-  }, [run, t]);
+    // `savedRange` is already tracking the last selection inside the editor for
+    // exactly this reason (the selects steal focus too), and `run` puts it back
+    // before every command — so opening a focus-stealing sheet needs no special
+    // handling here. Only the words are needed, to show what is being linked.
+    setLinkText(savedRange.current?.toString() ?? "");
+    setLinkOpen(true);
+  }, []);
 
   // Signing is a thing the person DOES, at the moment they mean it — nothing
   // in the app appends a signature any more. insertHTML, not insertText,
@@ -514,6 +525,14 @@ export function ComposerTools({
             </div>
           )}
         </div>
+      )}
+
+      {linkOpen && (
+        <LinkSheet
+          selectedText={linkText}
+          onSubmit={(url) => run("createLink", url)}
+          onClose={() => setLinkOpen(false)}
+        />
       )}
     </>
   );

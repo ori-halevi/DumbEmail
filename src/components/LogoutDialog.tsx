@@ -191,7 +191,7 @@ export function LogoutDialog({
               <SheetRow
                 icon={<LogOut className="h-5 w-5" />}
                 label={t("logout.justLogout")}
-                sub={t("logout.justLogoutDesc")}
+                sub={t(native ? "logout.justLogoutDescNative" : "logout.justLogoutDesc")}
                 subWrap
                 onClick={justLogout}
               />
@@ -200,7 +200,7 @@ export function LogoutDialog({
               <SheetRow
                 icon={<Trash2 className="h-5 w-5" />}
                 label={t("logout.forget")}
-                sub={t("logout.forgetDesc")}
+                sub={t(native ? "logout.forgetDescNative" : "logout.forgetDesc")}
                 danger
                 subWrap
                 onClick={() => setStep("confirm")}
@@ -220,7 +220,7 @@ export function LogoutDialog({
             {t("logout.confirmTitle")}
           </div>
           <p className="text-[0.875rem] leading-relaxed" style={{ color: "var(--muted)" }}>
-            {t("logout.confirmBody", { email })}
+            {t(native ? "logout.confirmBodyNative" : "logout.confirmBody", { email })}
           </p>
           {/* The single most reassuring fact, pulled out of the warning paragraph into
               its own callout: this only erases OUR cached copy — the real mailbox at the
@@ -230,7 +230,7 @@ export function LogoutDialog({
             style={{ borderColor: "var(--border)", color: "var(--muted)" }}
           >
             <Inbox className="mt-0.5 h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
-            <span className="min-w-0 flex-1 break-words">{t("logout.mailboxSafe")}</span>
+            <span className="min-w-0 flex-1 break-words">{t(native ? "logout.mailboxSafeNative" : "logout.mailboxSafe")}</span>
           </div>
           <div className="mt-4 flex flex-col gap-2">
             <button
@@ -255,7 +255,7 @@ export function LogoutDialog({
         <div className="flex flex-col items-center gap-3 px-6 py-12 text-center">
           <Loader2 className="h-8 w-8 animate-spin" style={{ color: "#ef4444" }} />
           <p className="text-[0.9375rem] font-medium">
-            {flow === "forget" ? t("logout.working") : t("logout.loggingOut")}
+            {flow === "forget" ? t(native ? "logout.workingNative" : "logout.working") : t("logout.loggingOut")}
           </p>
         </div>
       )}
@@ -265,7 +265,7 @@ export function LogoutDialog({
           <CheckCircle2 className="h-12 w-12" style={{ color: "var(--accent)" }} />
           <p className="text-[1.125rem] font-bold">{t("logout.doneTitle")}</p>
           <p className="text-[0.875rem] leading-relaxed" style={{ color: "var(--muted)" }}>
-            {stillIn ? t("logout.doneBodyKept", { email }) : t("logout.doneBodyOut")}
+            {stillIn ? t(native ? "logout.doneBodyKeptNative" : "logout.doneBodyKept", { email }) : t(native ? "logout.doneBodyOutNative" : "logout.doneBodyOut")}
           </p>
           <button
             onClick={() => leave(stillIn)}

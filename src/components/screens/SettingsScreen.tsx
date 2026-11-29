@@ -426,7 +426,7 @@ export function SettingsScreen({
         <Section icon={<MessageSquare className="h-4 w-4" />} title={t("settings.section.chats")}>
           <ToggleRow
             label={t("settings.chats.enterToSend")}
-            hint={t("settings.chats.enterToSendHint")}
+            hint={t(isNativeShell() ? "settings.chats.enterToSendHintNative" : "settings.chats.enterToSendHint")}
             on={prefs.enterToSend}
             onChange={(v) => update({ enterToSend: v })}
           />
@@ -758,8 +758,13 @@ export function SettingsScreen({
             <p className="mt-2 text-[0.75rem]" style={{ color: "var(--muted)" }}>
               {t("settings.about.version")} {APP_VERSION}
             </p>
-            {/* The app's own link, read live from the browser (domain-agnostic). */}
-            <AppLink />
+            {/* The app's own link, read live from the browser (domain-agnostic).
+                WEB ONLY: in the APK window.location.origin is the in-APK server's
+                loopback address, so this would hand the user http://127.0.0.1:48291
+                to "copy" — useless, and the one fact about the app we never want to
+                put on screen. The web half is the author's own back door, so nobody
+                else needs a shareable address either. */}
+            {!isNativeShell() && <AppLink />}
           </div>
         </Section>
 
