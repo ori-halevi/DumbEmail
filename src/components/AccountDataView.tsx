@@ -122,9 +122,32 @@ export function AccountDataView({ data, simple }: { data: AccountDataDTO; simple
   const friendlyPrefs = PREF_ORDER.filter((k) => k in data.prefs);
   const prefEntries = Object.entries(data.prefs);
 
-  // The exact encrypted credential we hold, shown verbatim (it's ciphertext, not
-  // the password — in zero-state it decrypts to a harmless placeholder).
-  const passwordHashRow = (
+  // WHAT IS ACTUALLY HELD — and the route already knows.
+  //
+  // `app_password_enc` does not contain the person's password: login stores a
+  // placeholder there (ZERO_STATE_PLACEHOLDER) and the real secret never leaves
+  // the device. The route computes `passwordStored` from exactly that, and the
+  // screen ignored it — printing the placeholder's ciphertext under "Password
+  // (encrypted)", which told the person we keep their password when we never
+  // have. Nothing here may suggest their data sits anywhere but their own
+  // device, so the normal case states the plain fact and names where the
+  // password really lives.
+  const passwordHashRow = !data.passwordStored ? (
+    <div className="px-4 py-3">
+      <div className="flex items-center gap-3">
+        <KeyRound className="h-4 w-4" style={{ color: "var(--muted)" }} />
+        <span className="min-w-0 flex-1 text-[0.875rem]">{t("mydata.passwordNone")}</span>
+        <span className="text-[0.875rem]" style={{ color: "var(--muted)" }}>
+          {t("mydata.passwordNoneValue")}
+        </span>
+      </div>
+      <p className="mt-1 ps-7 text-[0.6875rem]" style={{ color: "var(--muted)" }}>
+        {t(isNativeShell() ? "mydata.passwordNoneHintNative" : "mydata.passwordNoneHint")}
+      </p>
+    </div>
+  ) : (
+    // A real secret at rest. Not reachable in the current design; kept so that
+    // if one ever IS stored, this screen shows it rather than hiding it.
     <div className="px-4 py-3">
       <div className="flex items-center gap-3">
         <KeyRound className="h-4 w-4" style={{ color: "var(--muted)" }} />
@@ -149,7 +172,16 @@ export function AccountDataView({ data, simple }: { data: AccountDataDTO; simple
         <DataSection icon={<ShieldCheck className="h-4 w-4" />} title={t("mydata.section.identity")}>
           <DataRow icon={<Mail className="h-4 w-4" />} label={t("mydata.email")} value={<span dir="ltr">{data.email}</span>} />
           {data.displayName && <DataRow label={t("mydata.displayName")} value={data.displayName} />}
-          <DataRow icon={<Hash className="h-4 w-4" />} label={t("mydata.id")} value={<span dir="ltr">{data.id}</span>} mono />
+          {/* Internal columns of the accounts row — a local bookkeeping id and
+              which sign-in path was used. NOT a record of the person's data:
+              none of that is ever held anywhere but their own device (Law 2),
+              and nothing on this screen may suggest otherwise. Shown on the web
+              only because the author reads it while debugging his own mailbox;
+              in the app a row reading "f3a9c1…" just asks the person a question
+              they cannot answer. */}
+          {!isNativeShell() && (
+            <DataRow icon={<Hash className="h-4 w-4" />} label={t("mydata.id")} value={<span dir="ltr">{data.id}</span>} mono />
+          )}
           <DataRow icon={<Calendar className="h-4 w-4" />} label={t("mydata.created")} value={when(data.createdAt)} last={!lastIdentityIsStarted} />
           {lastIdentityIsStarted && (
             <DataRow icon={<Calendar className="h-4 w-4" />} label={t("mydata.started")} value={when(data.startedAt)} last />
@@ -160,7 +192,9 @@ export function AccountDataView({ data, simple }: { data: AccountDataDTO; simple
             credential we hold (the password itself is never kept). */}
         <DataSection icon={<Database className="h-4 w-4" />} title={t("mydata.section.connection")}>
           <DataRow label={t("mydata.connection")} value={<span dir="ltr">{data.imapHost}:{data.imapPort}</span>} />
-          <DataRow icon={<KeyRound className="h-4 w-4" />} label={t("mydata.authType")} value={data.authType} />
+          {!isNativeShell() && (
+            <DataRow icon={<KeyRound className="h-4 w-4" />} label={t("mydata.authType")} value={data.authType} />
+          )}
           {/* Same dead concept as the settings row: the approval gate does
               not exist in the app, so this can only ever read "Approved". */}
           {!isNativeShell() && <DataRow label={t("mydata.status")} value={statusBadge} />}
