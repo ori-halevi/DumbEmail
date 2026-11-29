@@ -3040,6 +3040,17 @@ function SectionHeader({ children }: { children: React.ReactNode }) {
   );
 }
 
+/**
+ * A single message hit in the search results.
+ *
+ * NO drag-select here, on purpose, for now: search is due a rework of its own,
+ * and the day it gets one this list should get the gesture too — a hit list is
+ * exactly where someone wants to pick ten things at once. The spec and the
+ * six-step checklist are the header of `useDragSelect.ts`; the row needs
+ * `data-select-id`, `draggable={false}` + `row-drag-none` (it is a link), and a
+ * press handler that reads its direction from the held row. Multi-select does
+ * not exist in this list at all yet, which is the real reason it waits.
+ */
 function MessageResultRow({
   result,
   alias,
