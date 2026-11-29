@@ -24,7 +24,7 @@ import type {
   ProviderSnapshot as ProviderHealthSnapshot,
   ProviderEvent as ProviderHealthEvent,
 } from "../imap/provider-health";
-import { reportOffline, reportOnline } from "./connection";
+import { reportRequestFailure, reportOnline } from "./connection";
 import { relayPost } from "./relay";
 import { ApiError } from "./errors";
 import { toastError, suppressErrorToasts } from "./toast";
@@ -72,10 +72,11 @@ async function req<T>(
       headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
     });
   } catch (e) {
-    // Network-layer failure (offline / weak connection / timeout) — flag it so
-    // the UI can fall back to cached data with an offline banner instead of a
-    // hard error.
-    reportOffline();
+    // Network-layer failure (offline / weak connection / timeout) — classify it
+    // so the UI can fall back to cached data behind a banner that tells the
+    // truth: in the app a refused connection means our own in-app server
+    // stopped answering, which no amount of checking the Wi-Fi will fix.
+    reportRequestFailure(e, url);
     throw e;
   }
   reportOnline(); // got a response → the connection works
