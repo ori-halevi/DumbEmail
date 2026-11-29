@@ -128,3 +128,30 @@ cat mobile/android/app/src/main/assets/nodeapp/.next/BUILD_ID
 `Object.defineProperty(inp,'files',{value:dt.files,configurable:true})` ואז
 `dispatchEvent(new Event('change',{bubbles:true}))` — bubbles חובה, כי React
 מאזין בשורש.
+
+## 8. "האפליקציה מתה" — לשאול קודם מה השתנה *מחוץ* לקוד
+
+האפליקציה נתקעה על "השרת המקומי לא עלה", שעות אחרי שהקוד האחרון עבד ובלי
+ששום דבר בו השתנה. היומן אמר `✓ Ready in 325ms`, ו-`curl` דרך `adb forward`
+קיבל `200` ב-0.3 שניות. כלומר השרת רץ ונגיש — ובכל זאת האפליקציה לא ראתה
+אותו.
+
+מה שהכריע היה לבקש מה-WebView עצמו לבצע את אותה בקשה, דרך CDP על **דף
+האתחול** (ש-`de` מדלג עליו בכוונה, כי הוא מחפש דף שכתובתו `127.0.0.1:48291`):
+
+```
+Page.navigate → {"errorText":"net::ERR_CLEARTEXT_NOT_PERMITTED"}
+```
+
+הטלפון עבר לאנדרואיד 16. עד אז לולאת ההחזרה (`127.0.0.1`) הייתה פטורה
+מברירת המחדל שאוסרת HTTP; שם היא כבר לא. האפליקציה היא השרת של עצמה, אז זה
+חסם אותה מלדבר עם עצמה. התיקון:
+`res/xml/network_security_config.xml` שמתיר cleartext ל-127.0.0.1 בלבד,
+ו-`android:networkSecurityConfig` במניפסט. יש על זה שמירה ב-`npm test`.
+
+**מה לקחת מזה:** כשכלום בקוד לא השתנה והתסמין חדש, הנחשד הראשון הוא המכשיר —
+עדכון מערכת, הרשאה, מדיניות. ושלוש המדידות שחסכו שעה: `adb logcat` (השרת
+עלה), `curl` דרך forward (הוא נגיש מבחוץ), ו-`toybox nc` מתוך
+`run-as com.dumbemail.app` (הוא נגיש גם מה-UID של האפליקציה — ולכן הבעיה היא
+ב-WebView, לא ברשת).
+

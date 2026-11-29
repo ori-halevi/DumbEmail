@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Cleartext HTTP, for the loopback address and nothing else.
+
+  This app IS its own server: a Node runtime inside the process serves the
+  whole UI on http://127.0.0.1:48291, and the WebView loads it from there.
+  That hop never leaves the device — there is no network in it to protect,
+  and no certificate to give it.
+
+  Android used to exempt loopback from the "no cleartext" default, so this
+  file was not needed. On Android 16 (targetSdk 36) that exemption is gone:
+  the WebView refuses the page with net::ERR_CLEARTEXT_NOT_PERMITTED, the
+  bootstrap page's health probe fails instantly, and the app sits for ever on
+  "the local server did not come up" — which is what happened the morning
+  after this phone took the OS update, with nothing in the app having
+  changed.
+
+  Deliberately narrow: only 127.0.0.1 and the name that resolves to it. Every
+  other host keeps the platform default, so nothing this app sends to a real
+  mail server can fall back to cleartext.
+-->
+<network-security-config>
+  <domain-config cleartextTrafficPermitted="true">
+    <domain includeSubdomains="false">127.0.0.1</domain>
+    <domain includeSubdomains="false">localhost</domain>
+  </domain-config>
+</network-security-config>

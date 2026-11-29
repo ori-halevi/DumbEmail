@@ -1080,6 +1080,47 @@ function checkNativeAlignment() {
   }
 }
 
+// The app is its own server, over plain HTTP on loopback — and Android 16 no
+// longer exempts loopback from the "no cleartext" default.
+//
+// Without the network security config below, the WebView refuses the page with
+// net::ERR_CLEARTEXT_NOT_PERMITTED and the app sits for ever on "the local
+// server did not come up". It happened for real, the morning after the test
+// phone took the OS update, with nothing in the app having changed — so the
+// file is load-bearing in a way nothing else points at.
+function checkCleartextLoopback() {
+  console.log("");
+  console.log("the APK may talk to its own server:");
+
+  const manifest = "mobile/android/app/src/main/AndroidManifest.xml";
+  const config = "mobile/android/app/src/main/res/xml/network_security_config.xml";
+
+  check("the manifest points at a network security config", () => {
+    const xml = readFileSync(manifest, "utf8");
+    if (!/android:networkSecurityConfig="@xml\/network_security_config"/.test(xml)) {
+      throw new Error(
+        "AndroidManifest has no networkSecurityConfig: on Android 16 the WebView " +
+          "then refuses http://127.0.0.1 and the app never leaves its boot screen",
+      );
+    }
+  });
+
+  check("it permits cleartext to loopback, and only loopback", () => {
+    const xml = readFileSync(config, "utf8");
+    if (!/cleartextTrafficPermitted="true"/.test(xml)) {
+      throw new Error("the config no longer permits cleartext at all");
+    }
+    if (!/<domain[^>]*>127\.0\.0\.1<\/domain>/.test(xml)) {
+      throw new Error("127.0.0.1 is not in the config; that is the address the server listens on");
+    }
+    // A base-config (or a wildcard domain) would open cleartext to the whole
+    // internet, which is a different thing entirely from talking to yourself.
+    if (/<base-config[^>]*cleartextTrafficPermitted="true"/.test(xml)) {
+      throw new Error("base-config permits cleartext globally — narrow it to loopback");
+    }
+  });
+}
+
 // ── Hebrew notifications: the folder MUST be values-iw ──────────────────
 // Android packs a Hebrew locale as the LEGACY code "iw" when it matches
 // resources, so a `values-he` folder is never consulted — the strings sit in the
@@ -1329,6 +1370,7 @@ async function main() {
   checkPrefScopes();
   checkLocators();
   checkHebrewResources();
+  checkCleartextLoopback();
   checkNativeAlignment();
   checkPdfWorker();
   checkLegacyFontTag();
