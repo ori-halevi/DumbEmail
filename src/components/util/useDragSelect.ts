@@ -33,6 +33,64 @@ import { useCallback, useEffect, useRef } from "react";
  * (right-click → the row menu), and a click-drag over a list is how people
  * expect to scroll it on a trackpad.
  *
+ * ---------------------------------------------------------------------------
+ * THE WHOLE GESTURE, IN THE ORDER IT WAS ASKED FOR
+ *
+ * This list is the specification, not a summary of the code. It took several
+ * rounds on a real phone to arrive at, and every line of it is something that
+ * was missing once and had to be reported. A new list that gets this gesture
+ * (search results are the obvious next one) owes the person ALL of it — half
+ * of it reads as a broken version of a gesture they already know.
+ *
+ *  1. A long press selects the row it landed on AND arms selection mode. The
+ *     stroke then continues from the finger that is already down — there is
+ *     no second gesture to learn and nothing to discover.
+ *  2. It works on THE WHOLE ROW, not only on the selection circle. This was
+ *     the first thing reported twice, and on Android it needs
+ *     `draggable={false}` + `.row-drag-none` on a row that is a link (see
+ *     the checklist below) or the WebView takes the touch away.
+ *  3. The stroke is a RANGE from the held row to the row under the finger,
+ *     so bringing the finger BACK takes rows off again — the correction for
+ *     overshooting, made without lifting.
+ *  4. The stroke has a DIRECTION, read from the held row: hold an unselected
+ *     row and the stroke selects; hold a SELECTED one and the same stroke
+ *     clears. Undoing twenty is the same gesture as picking twenty.
+ *  5. Rows that were already selected before the press are left alone. A
+ *     stroke can only undo its own work.
+ *  6. Near either edge of the list it SCROLLS, gently at the edge's outer
+ *     limit and at full speed on it, and it keeps scrolling while the finger
+ *     is held still — otherwise the gesture ends at one screenful, which is
+ *     the case it exists for.
+ *  7. Every competing pull gesture on that screen FREEZES while selection is
+ *     on — and freezes as it is: a drawer the person opened stays open, one
+ *     they left shut stays shut (`usePullToReveal`'s `frozen`, which is why
+ *     that is a separate flag from `enabled`). A downward drag belongs to the
+ *     selection now.
+ *  8. One list at a time. The range is read inside the held row's own
+ *     scrolling box, so the desktop's side-by-side panes can never form a
+ *     range between them.
+ *  9. Touch only (above).
+ *
+ * ADDING IT TO A NEW LIST
+ *
+ *  a. `const drag = useDragSelect({ onAdd, onRemove })` — onRemove must also
+ *     leave selection mode when the last row goes, exactly as a tap-to-
+ *     deselect would (`useMultiSelect.remove` already does).
+ *  b. One handler for the press, used by every row:
+ *       const wasSelected = selectMode && selected.has(id);
+ *       if (selectMode) toggle(id); else enter(id);
+ *       drag.begin(id, wasSelected ? "clear" : "select");
+ *  c. `data-select-id={id}` on the ROW element (and `data-select-kind` where
+ *     the host needs to tell row types apart), outermost — the finger lands
+ *     on the whole row, not on the part that draws the text.
+ *  d. If the row is a link or anything else Android can drag:
+ *     `draggable={false}` and `className="row-drag-none …"`.
+ *  e. Freeze the screen's other pull gestures on `selectMode`.
+ *  f. Then ask the author to try it on the phone. Injected touches prove
+ *     nothing about this gesture — all four of the defects above were found
+ *     by a finger and none by a test.
+ * ---------------------------------------------------------------------------
+ *
  * The host marks each row with `data-select-id` (and optionally
  * `data-select-kind`), and calls `begin(id)` with the row the press landed on,
  * the moment selection is armed.
@@ -59,6 +117,16 @@ export function useDragSelect({
   const at = useRef<{ x: number; y: number } | null>(null);
   const scroller = useRef<HTMLElement | null>(null);
   const frame = useRef(0);
+  /**
+   * The list this stroke belongs to — the scrolling box the held row lives in.
+   *
+   * There can be more than one selectable list in the document at once (the
+   * desktop shell shows the chats, the topics and the messages side by side),
+   * and a range spanning two of them would be nonsense. Rows are therefore
+   * read from inside this box rather than from the whole page.
+   */
+  const root = useRef<ParentNode | null>(null);
+  const scopeFor = useRef<(id: string) => ParentNode>(() => document);
 
   useEffect(() => {
     // A short trace of the gesture, on debuggable builds only. A drag that
@@ -78,7 +146,7 @@ export function useDragSelect({
     traceRef.current = trace;
 
     const rowsNow = (): HTMLElement[] =>
-      Array.from(document.querySelectorAll<HTMLElement>("[data-select-id]"));
+      Array.from((root.current ?? document).querySelectorAll<HTMLElement>("[data-select-id]"));
 
     const rowAt = (x: number, y: number): HTMLElement | null => {
       const el = document.elementFromPoint(x, y);
@@ -234,6 +302,13 @@ export function useDragSelect({
       window.setTimeout(() => document.removeEventListener("click", swallow, true), 400);
     };
 
+    // `begin` runs from a React handler, outside this effect, and needs the
+    // same notion of "which list is this" that the edge scroll uses.
+    scopeFor.current = (id: string) => {
+      const row = document.querySelector<HTMLElement>(`[data-select-id="${CSS.escape(id)}"]`);
+      return (row && scrollerOf(row)) ?? document;
+    };
+
     const startTrace = (e: TouchEvent) =>
       trace(`touchstart y=${Math.round(e.touches[0]?.clientY ?? -1)}`);
     document.addEventListener("touchstart", startTrace, { passive: true });
@@ -259,6 +334,7 @@ export function useDragSelect({
     painting.current = true;
     anchor.current = id;
     mode.current = how;
+    root.current = scopeFor.current(id);
     // The held row counts as this gesture's own, so coming back to it leaves
     // the selection exactly as the press made it.
     mine.current = new Set([id]);

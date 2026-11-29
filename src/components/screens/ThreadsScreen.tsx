@@ -38,6 +38,7 @@ import { LinkPending } from "@/components/util/LinkPending";
 import { SelectionBar, SelectionAction } from "@/components/ui/SelectionBar";
 import { useMultiSelect } from "@/components/util/useMultiSelect";
 import { useLongPress } from "@/components/util/useLongPress";
+import { useDragSelect } from "@/components/util/useDragSelect";
 import { useBackClose, useScreenBack } from "@/components/util/useBackClose";
 import { useScrollRestore } from "@/components/util/useScrollRestore";
 import { dropContact, dropThread, getThreads, saveThreads } from "@/lib/client/snapshot";
@@ -111,6 +112,22 @@ export function ThreadsScreen({
 
   const enterSelect = useCallback((id: string) => select.enter(id, true), [select.enter]);
   const toggleSelect = useCallback((id: string) => select.toggle(id, true), [select.toggle]);
+  // The same stroke the chat list has: hold a topic and keep going. See
+  // useDragSelect — the rows carry `data-select-id`, and the direction comes
+  // from whether the held row was already selected.
+  const drag = useDragSelect({
+    onAdd: (id) => select.add(id, true),
+    onRemove: (id) => select.remove(id),
+  });
+  const pressSelect = useCallback(
+    (id: string) => {
+      const wasSelected = selectionMode && select.selected.has(id);
+      if (selectionMode) toggleSelect(id);
+      else enterSelect(id);
+      drag.begin(id, wasSelected ? "clear" : "select");
+    },
+    [selectionMode, select.selected, toggleSelect, enterSelect, drag],
+  );
   const exitSelect = select.exit;
 
   // Pull older history for this contact via a targeted remote IMAP search on their
@@ -502,7 +519,7 @@ export function ThreadsScreen({
                     selected={selectedIds.has(t.id)}
                     active={t.id === selectedThreadId}
                     onToggle={() => toggleSelect(t.id)}
-                    onLongPress={() => (selectionMode ? toggleSelect(t.id) : enterSelect(t.id))}
+                    onLongPress={() => pressSelect(t.id)}
                   />
                 ))}
               </ul>
@@ -753,12 +770,16 @@ function TopicRow({
   // selection mode the hook's onTap toggles this row (capture phase) instead of
   // letting the Link navigate.
   return (
-    <li className="mb-2">
+    <li className="mb-2" data-select-id={t.id}>
       <Link
         href={`/chats/${contactId}/${t.id}`}
         {...longPress}
+        // Not a link to be dragged: Android's WebView answers a long press on
+        // a link by taking the touch stream for its own drag gesture, which
+        // ends the selection stroke before it starts (see .row-drag-none).
+        draggable={false}
         aria-pressed={selectionMode ? selected : undefined}
-        className="row-hover flex select-none items-center gap-3 rounded-xl px-3 py-3 active:scale-[0.99] [-webkit-touch-callout:none] [-webkit-user-select:none]"
+        className="row-drag-none row-hover flex select-none items-center gap-3 rounded-xl px-3 py-3 active:scale-[0.99] [-webkit-touch-callout:none] [-webkit-user-select:none]"
         style={{
           background:
             (selectionMode && selected) || (!selectionMode && active)

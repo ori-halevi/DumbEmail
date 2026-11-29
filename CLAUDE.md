@@ -178,6 +178,13 @@ be updated again.
   what a person expects to find, and the merge would have bought us a little
   symmetry at the cost of the one thing this app is selling.
 
+- **Drag-select is specified in `src/components/util/useDragSelect.ts`.**
+  Long-press then smear — in the chat list, the topic list and the messages.
+  Its header comment is the spec the author asked for, line by line, plus the
+  checklist for giving it to a new list (search results next). Read it before
+  adding the gesture anywhere: shipping half of it reads as a broken version of
+  a gesture people already know.
+
 - **Errors** go through the registry in `docs/error-handling.md`. Add a failure
   mode there, not ad hoc.
 - **Both dictionaries** (`he`, `en`) stay in sync. A missing key is a visible bug.

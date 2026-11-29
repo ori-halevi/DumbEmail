@@ -130,6 +130,7 @@ import {
   updateNewConversation,
 } from "@/lib/client/pending-new";
 import { useHeightMorph } from "@/components/util/useHeightMorph";
+import { useDragSelect } from "@/components/util/useDragSelect";
 import { sanitizeEmailHtml } from "@/lib/mail/html";
 import { HtmlBody } from "@/components/email/HtmlBody";
 import { LinkedText } from "@/components/email/LinkedText";
@@ -447,6 +448,30 @@ export function ChatScreen({
     setSelectionMode(false);
     setSelectedIds(new Set());
   }, []);
+  // The same stroke the chat and topic lists have: hold one message and keep
+  // going (see useDragSelect). The rows carry `data-select-id`, and the
+  // direction comes from whether the held message was already selected — so
+  // taking twenty back off is the same gesture as picking twenty.
+  const drag = useDragSelect({
+    onAdd: (id) => setSelectedIds((prev) => (prev.has(id) ? prev : new Set(prev).add(id))),
+    onRemove: (id) =>
+      setSelectedIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        if (next.size === 0) setSelectionMode(false);
+        return next;
+      }),
+  });
+  const pressSelect = useCallback(
+    (id: string) => {
+      const wasSelected = selectionMode && selectedIds.has(id);
+      if (selectionMode) toggleSelect(id);
+      else enterSelect(id);
+      drag.begin(id, wasSelected ? "clear" : "select");
+    },
+    [selectionMode, selectedIds, toggleSelect, enterSelect, drag],
+  );
 
   const scrollRef = useRef<HTMLDivElement>(null);
   // The topmost bubble + its viewport position, captured just before older messages
@@ -3398,6 +3423,7 @@ export function ChatScreen({
                     selected={selectedIds.has(m.id)}
                     onToggleSelect={() => toggleSelect(m.id)}
                     onEnterSelect={() => enterSelect(m.id)}
+                    onPressSelect={() => pressSelect(m.id)}
                     onCopyOne={() => {
                       navigator.clipboard
                         .writeText(buildCopyText([m], t))
@@ -6412,6 +6438,7 @@ function Bubble({
   selected,
   onToggleSelect,
   onEnterSelect,
+  onPressSelect,
   onCopyOne,
   onForwardOne,
   onDeleteOne,
@@ -6451,6 +6478,8 @@ function Bubble({
   selected: boolean;
   onToggleSelect: () => void;
   onEnterSelect: () => void;
+  /** The long press itself: act on this message, then keep painting. */
+  onPressSelect: () => void;
   // Desktop right-click / ⋮ menu actions on a single bubble. Copy formats the
   // one message directly; forward/delete seed the selection then open the
   // existing sheet/dialog (which read the selection). All no-ops on touch paths.
@@ -6530,6 +6559,13 @@ function Bubble({
   // re-rendered, detached or claimed, and the gesture still ends.
   const release = useRef<(() => void) | null>(null);
   useEffect(() => () => release.current?.(), []);
+  // Selection mode can be entered BY this very gesture (the long press below),
+  // and the pointer handlers are closed over the value it had when the finger
+  // went down — so a drag that began as a plain touch went on arming
+  // swipe-to-reply while the finger was in fact painting a selection. A ref is
+  // read as it is now.
+  const selModeRef = useRef(selectionMode);
+  selModeRef.current = selectionMode;
 
   const resetSwipe = () => {
     swipeXRef.current = 0;
@@ -6552,7 +6588,7 @@ function Bubble({
     const start = touchRef.current;
     touchRef.current = null;
     if (start?.mode === "swipe") {
-      if (swipeXRef.current >= SWIPE_TRIGGER && !selectionMode) onReply();
+      if (swipeXRef.current >= SWIPE_TRIGGER && !selModeRef.current) onReply();
       suppressClickRef.current = true;
     }
     resetSwipe();
@@ -6569,7 +6605,7 @@ function Bubble({
         cancelPress(); // any travel cancels the long-press
         startPoint.mode = Math.abs(dx) > Math.abs(dy) ? "swipe" : "scroll";
       }
-      if (startPoint.mode === "swipe" && !selectionMode) {
+      if (startPoint.mode === "swipe" && !selModeRef.current) {
         // Only a swipe in the conventional (rightward) direction arms reply, so
         // scrolling wide content the other way never pops a stray reply chip.
         const clamped = Math.max(0, Math.min(90, dx));
@@ -6617,19 +6653,24 @@ function Bubble({
     suppressClickRef.current = false;
     touchRef.current = { x: e.clientX, y: e.clientY, mode: "none" };
     trackPointer(e.pointerId);
-    if (!selectionMode) {
-      pressTimer.current = setTimeout(() => {
-        // If the long-press already produced a text selection, the user is
-        // selecting text (common in an email app) — defer to that rather than
-        // hijacking into multi-select (and don't wipe their selection). A
-        // long-press on the row's empty space, where no text gets selected,
-        // still enters selection mode.
+    // The press arms IN selection mode as well: holding a message that is
+    // already picked is how the CLEARING stroke starts, and holding one that
+    // is not adds it and carries on from there. Outside selection mode it is
+    // still the press that arms the mode in the first place.
+    pressTimer.current = setTimeout(() => {
+      // If the long-press already produced a text selection, the user is
+      // selecting text (common in an email app) — defer to that rather than
+      // hijacking into multi-select (and don't wipe their selection). A
+      // long-press on the row's empty space, where no text gets selected,
+      // still enters selection mode. In selection mode the bubble's text is
+      // not selectable at all, so there is nothing there to defer to.
+      if (!selModeRef.current) {
         const sel = window.getSelection();
         if (sel && !sel.isCollapsed && sel.toString().trim()) return;
-        suppressClickRef.current = true;
-        onEnterSelect();
-      }, 500);
-    }
+      }
+      suppressClickRef.current = true;
+      onPressSelect();
+    }, 500);
   };
 
   const onClickCapture = (e: React.MouseEvent) => {
@@ -6705,6 +6746,7 @@ function Bubble({
     <div
       className={`relative flex items-start gap-1.5 ${out ? "justify-end" : "justify-start"}`}
       dir="rtl"
+      data-select-id={message.id}
       // Vertical scrolling stays the browser's; the horizontal axis is ours.
       // Without this it keeps the right to claim a sideways drag mid-way —
       // which is the other half of why a swipe could end up stranded.
