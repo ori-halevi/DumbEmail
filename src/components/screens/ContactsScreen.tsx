@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallbackRef } from "@/components/util/useCallbackRef";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { RefreshCw, Search, Loader2, Mail, MailOpen, History, AlertCircle, MessageSquare, MessagesSquare, MessageSquarePlus, Megaphone, Bot, MoreVertical, Pin, Bell, BellOff, Archive, ArchiveRestore, Clock, X, Check, MailX, Bookmark, Star, Users, Pencil, UserPlus, Send, ChevronRight, ArrowUp, Trash2, FolderClosed, Type, Paperclip } from "lucide-react";
@@ -27,6 +27,7 @@ import { useBackClose } from "@/components/util/useBackClose";
 import { useKeyboardViewport } from "@/components/util/useKeyboardViewport";
 import { handleComposerSendKey } from "@/components/util/composerSendKeys";
 import { usePullToReveal } from "@/components/util/usePullToReveal";
+import { useDocumentScroll } from "@/components/util/useDocumentScroll";
 import { useHasFinePointer } from "@/components/util/useIsDesktop";
 import { ContextMenu, type ContextMenuItem } from "@/components/ui/ContextMenu";
 import { UnreadBadge } from "@/components/ui/UnreadBadge";
@@ -406,6 +407,20 @@ export function ContactsScreen({
   // while searching (the list then spans every bucket, so tabs don't apply).
   const isRTL = dirFor(locale) === "rtl";
   const listRef = useRef<HTMLDivElement>(null);
+  /*
+   * In the app the PAGE scrolls this list, not the box — the same shape the
+   * chat screen uses, and for the same single reason: the phone's long
+   * screenshot can only photograph a document that really scrolls
+   * (useDocumentScroll). listRef stays the element — it is what the finger
+   * touches and what holds the rows — while scroller() is whatever actually
+   * holds the position.
+   */
+  const docScroll = useDocumentScroll();
+  const scroller = useCallback(
+    (): HTMLElement | null =>
+      docScroll ? (document.scrollingElement as HTMLElement | null) : listRef.current,
+    [docScroll],
+  );
   const swipeRef = useRef<{ x: number; y: number; mode: "none" | "swipe" | "scroll" } | null>(null);
   const dragXRef = useRef(0);
   const [dragX, setDragX] = useState(0);
@@ -917,6 +932,7 @@ export function ContactsScreen({
     overArmed: syncArmed,
   } = usePullToReveal({
     scrollRef: listRef,
+    scroller,
     height: DRAWER_H,
     enabled: !booting && !search.trim(),
     // While the list is being multi-selected, a downward drag belongs to the
@@ -946,12 +962,12 @@ export function ContactsScreen({
 
     let saveFrame = 0;
     const onScroll = () => {
-      const v = el.scrollTop > 600;
+      const v = (scroller()?.scrollTop ?? 0) > 600;
       setShowScrollTop((prev) => (prev === v ? prev : v));
       cancelAnimationFrame(saveFrame);
       saveFrame = requestAnimationFrame(() => {
         try {
-          sessionStorage.setItem(storeKey, String(el.scrollTop));
+          sessionStorage.setItem(storeKey, String(scroller()?.scrollTop ?? 0));
         } catch {
           /* ignore */
         }
@@ -965,7 +981,7 @@ export function ContactsScreen({
     const attachSave = () => {
       if (saveAttached) return;
       saveAttached = true;
-      el.addEventListener("scroll", onScroll, { passive: true });
+      (docScroll ? window : el).addEventListener("scroll", onScroll, { passive: true });
     };
 
     // Restore the saved position — but the list paints in two waves (a 5-row
@@ -982,7 +998,7 @@ export function ContactsScreen({
       const MAX_TRIES = 90; // ~1.5s at 60fps — covers a slow full-list fetch
       const tryRestore = () => {
         if (cancelled) return;
-        const node = listRef.current;
+        const node = scroller();
         if (!node) return;
         const maxTop = node.scrollHeight - node.clientHeight;
         node.scrollTop = Math.min(saved, Math.max(0, maxTop));
@@ -1000,9 +1016,9 @@ export function ContactsScreen({
       cancelled = true;
       cancelAnimationFrame(restoreFrame);
       cancelAnimationFrame(saveFrame);
-      if (saveAttached) el.removeEventListener("scroll", onScroll);
+      if (saveAttached) (docScroll ? window : el).removeEventListener("scroll", onScroll);
     };
-  }, [tab, booting, listHydrated]);
+  }, [tab, booting, listHydrated, docScroll, scroller]);
 
   // Re-collapse when switching tabs (a revealed drawer shouldn't bleed across
   // tabs). Opening a folder overlay deliberately does NOT collapse it — returning
@@ -1500,7 +1516,7 @@ export function ContactsScreen({
           is done picking rows and wants to look something up, so a tap drops the
           selection and hands them a plain search box (the effect below would clear
           it on the first keystroke anyway — this just makes the box usable at all). */}
-      <div className="px-3 py-2" style={{ background: "var(--chat-header)" }}>
+      <div data-doc-bar className="px-3 py-2" style={{ background: "var(--chat-header)" }}>
         <div
           className="flex items-center gap-2 rounded-full px-3"
           onPointerDown={() => {
@@ -1540,6 +1556,7 @@ export function ContactsScreen({
           gestures, which already stand down during selection. */}
       <div
         ref={tabRowRef}
+        data-doc-bar
         className="no-scrollbar flex gap-1.5 overflow-x-auto px-2.5 pb-2 pt-0.5"
         style={{ background: "var(--chat-header)", borderBottom: "1px solid var(--border)" }}
       >
@@ -1591,7 +1608,7 @@ export function ContactsScreen({
       <div className="relative flex min-h-0 flex-1 flex-col">
       <div
         ref={listRef}
-        className="scroll-area swipe-grab flex-1 overflow-y-auto"
+        className="scroll-area doc-scroll swipe-grab flex-1 overflow-y-auto"
         onTouchStart={onSwipeStart}
         onTouchMove={onSwipeMove}
         onTouchEnd={onSwipeEnd}
@@ -2198,9 +2215,9 @@ export function ContactsScreen({
       {!selectMode && showScrollTop && (
         <button
           onClick={() =>
-            listRef.current?.scrollTo({ top: 0, behavior: "smooth" })
+            scroller()?.scrollTo({ top: 0, behavior: "smooth" })
           }
-          className="bubble-enter absolute bottom-5 z-30 flex h-11 w-11 items-center justify-center rounded-full shadow-lg active:scale-95"
+          className="bubble-enter doc-fixed absolute bottom-5 z-30 flex h-11 w-11 items-center justify-center rounded-full shadow-lg active:scale-95"
           style={{
             insetInlineStart: 20,
             background: "var(--bubble-in)",
@@ -2220,7 +2237,7 @@ export function ContactsScreen({
       {!selectMode && (
         <button
           onClick={() => setCompose((c) => (c ? null : "menu"))}
-          className="absolute bottom-5 z-30 flex h-14 w-14 items-center justify-center rounded-full text-white shadow-lg active:scale-95"
+          className="doc-fixed absolute bottom-5 z-30 flex h-14 w-14 items-center justify-center rounded-full text-white shadow-lg active:scale-95"
           style={{ background: "var(--accent)", insetInlineEnd: 20, boxShadow: "0 4px 14px rgba(0,0,0,0.35)" }}
           aria-label={t("chats.newConversation")}
           title={t("chats.newConversation")}
@@ -2230,9 +2247,9 @@ export function ContactsScreen({
       )}
 
       {compose === "menu" && (
-        <div className="absolute inset-0 z-30" onClick={() => setCompose(null)}>
+        <div className="doc-fixed absolute inset-0 z-30" onClick={() => setCompose(null)}>
           <div
-            className="absolute bottom-24 flex flex-col items-end gap-2"
+            className="doc-fixed absolute bottom-24 flex flex-col items-end gap-2"
             style={{ insetInlineEnd: 20 }}
             onClick={(e) => e.stopPropagation()}
           >

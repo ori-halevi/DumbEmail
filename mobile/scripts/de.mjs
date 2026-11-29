@@ -43,7 +43,7 @@
 // `npm run de -- <command>` from mobile/ is the short form.
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const PKG = "com.dumbemail.app";
@@ -226,6 +226,21 @@ const COMMANDS = {
   async eval([expression]) {
     if (!expression) die("eval '<javascript>'");
     show(await evaluate(await target(), expression));
+  },
+
+  /**
+   * Run a FILE in the page, and then one expression against what it left behind.
+   *
+   * Windows caps a command line at a few thousand characters, so anything the
+   * size of a real script (the scroll-capture helper the APK injects, say)
+   * cannot be passed to `eval` at all — it goes down the WebSocket instead,
+   * where there is no such limit. This is how a native-only script can be tried
+   * on the phone without a build, an install and a guess.
+   */
+  async evalfile([file, expression = "undefined"]) {
+    if (!file) die("evalfile <path> ['<javascript>']");
+    const source = readFileSync(file, "utf8");
+    show(await evaluate(await target(), `${source}\n;${expression}`));
   },
 
   async shot([name = "shot"]) {

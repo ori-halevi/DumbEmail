@@ -947,3 +947,71 @@ body.dragging-x * {
     animation-name: m-fade-out;
   }
 }
+
+/* ===========================================================================
+   DOCUMENT SCROLLING — the Android app, on a screen that asked for it.
+
+   Switched on by useDocumentScroll (read its comment for the why: the phone's
+   long screenshot can only photograph a page that really scrolls). The rules
+   below turn a fixed-height screen with a scrolling box inside it into a tall
+   page with its bars floating over it, WITHOUT the component having to render
+   anything differently — the shapes are the same DOM, laid out two ways.
+
+   Scoped to `html.de-doc`, which only ever exists in the APK.
+   =========================================================================== */
+html.de-doc,
+html.de-doc body {
+  height: auto;
+  min-height: 100%;
+  overflow: visible;
+}
+
+html.de-doc .app-screen {
+  height: auto;
+  min-height: 100svh;
+  /* A transform, a filter or `contain` on an ancestor would make the bars below
+     fixed to THIS box instead of to the window, which is the usual way a layout
+     like this breaks. Nothing here does that today; the reset keeps it true. */
+  transform: none;
+  filter: none;
+  contain: none;
+}
+
+/* The list stops being a scroller and becomes the page's content. */
+html.de-doc .doc-scroll {
+  flex: none;
+  height: auto;
+  min-height: 0;
+  overflow: visible;
+  /* Room for the fixed header, measured live by the hook. */
+  padding-top: calc(var(--de-doc-head, 0px) + 0.75rem);
+  /* The browser's own scroll anchoring moves the page under a capture that is
+     scrolling it deliberately. */
+  overflow-anchor: none;
+}
+
+/* The bars: fixed to the window, above the page, stacked in DOM order by the
+   hook (which sets each one's `top` — see useDocumentScroll). */
+html.de-doc .app-screen > header,
+html.de-doc .app-screen [data-doc-bar] {
+  position: fixed;
+  inset-inline: 0;
+  z-index: 40;
+  background: var(--chat-header);
+}
+
+/* Everything that floated over the list — the composer, a FAB, a back-to-top
+   button — was positioned against the screen box. The box is now as tall as the
+   whole conversation, so "bottom" in it means the end of history. These belong
+   to the WINDOW. */
+html.de-doc .chat-footer,
+html.de-doc .doc-fixed {
+  position: fixed;
+}
+
+/* Anything the code brings into view (a search hit, the unread line) must land
+   below the header rather than behind it. */
+html.de-doc .doc-scroll [data-mid],
+html.de-doc .doc-scroll [data-unread-line] {
+  scroll-margin-top: calc(var(--de-doc-head, 0px) + 0.5rem);
+}

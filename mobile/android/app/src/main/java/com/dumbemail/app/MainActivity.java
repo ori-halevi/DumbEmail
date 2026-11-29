@@ -528,7 +528,7 @@ public class MainActivity extends BridgeActivity {
                     startActivity(new Intent(Intent.ACTION_VIEW, uri));
                 }
             }
-            Log.i(TAG, "opened an external link (" + scheme + ")");
+            Log.i(TAG, "opened an external link (" + scheme + (standalone ? ", own window)" : ")"));
             return true;
         } catch (ActivityNotFoundException e) {
             // No browser at all, or nothing that handles this scheme. The PAGE
@@ -1143,6 +1143,15 @@ public class MainActivity extends BridgeActivity {
         // The WebView paints its own background before any page does. Capacitor
         // leaves it white, which is the last white frame in the launch sequence.
         if (webView != null) webView.setBackgroundColor(getColor(R.color.brand));
+
+        // NOTHING here answers the system's long screenshot ("צילום גלילה"), and
+        // that is deliberate. A ScrollCaptureCallback of our own was written and
+        // worked — and One UI still ran its own engine first, failed to stitch,
+        // and told the person the feature was not supported. The screens that can
+        // be captured let the DOCUMENT scroll instead (useDocumentScroll), which
+        // is the shape BOTH engines are built to measure, and the platform's own
+        // WebView support then does the work. An explicit callback on the view
+        // REPLACES that support, so there must not be one.
 
         // JS -> native. Origin-scoped on purpose: addJavascriptInterface would
         // expose this object to EVERY frame in the WebView, including the sandboxed

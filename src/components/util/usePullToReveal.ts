@@ -27,12 +27,23 @@ import { flushSync } from "react-dom";
 // whatever else handles them (e.g. a swipe-between-tabs gesture).
 export function usePullToReveal({
   scrollRef,
+  scroller,
   height,
   enabled,
   frozen,
   overpull,
 }: {
   scrollRef: React.RefObject<HTMLElement | null>;
+  /**
+   * Where the scroll POSITION lives, when it is not the element itself.
+   *
+   * In the Android app a list screen lets the document scroll (the phone's long
+   * screenshot can only photograph a page that really scrolls — see
+   * useDocumentScroll). The touches still land on the element, but its scrollTop
+   * is frozen at 0, and an overscroll pull that trusted it would fire the drawer
+   * from the middle of the list.
+   */
+  scroller?: () => HTMLElement | null;
   height: number;
   enabled: boolean;
   /**
@@ -96,6 +107,9 @@ export function usePullToReveal({
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
+    // Touches land on the element; the position may belong to the page.
+    const pos = (): HTMLElement => scroller?.() ?? el;
+    const scrollTarget: HTMLElement | Window = pos() === el ? el : window;
     const RESIST = 0.5;
     const OVER_RESIST = 0.55; // the second detent is stiffer than the drawer pull
     const THRESH = 0.4; // fraction of `height` past which a release snaps open
@@ -140,7 +154,7 @@ export function usePullToReveal({
       // un-resisted so it tracks 1:1 as the finger moves on).
       startReveal = revealRef.current + (overRef.current > 0 ? overRef.current / OVER_RESIST : 0);
       pulling = false;
-      armed = el.scrollTop <= 0; // an overscroll only counts from the very top
+      armed = pos().scrollTop <= 0; // an overscroll only counts from the very top
     };
     const onTouchMove = (e: TouchEvent) => {
       if (!enabledRef.current || frozenRef.current) return;
@@ -148,7 +162,7 @@ export function usePullToReveal({
       const dy = t.clientY - startY;
       const dx = t.clientX - startX;
       if (!pulling) {
-        if (armed && el.scrollTop <= 0 && dy > PULL_START_PX && Math.abs(dy) > Math.abs(dx)) {
+        if (armed && pos().scrollTop <= 0 && dy > PULL_START_PX && Math.abs(dy) > Math.abs(dx)) {
           pulling = true;
         } else if (dy < 0 || Math.abs(dx) > Math.abs(dy)) {
           armed = false; // scrolling down or a horizontal swipe — not our gesture
@@ -168,7 +182,7 @@ export function usePullToReveal({
     const onWheel = (e: WheelEvent) => {
       if (!enabledRef.current) return;
       // Only at the very top, and only an overscroll-up (or collapsing a reveal).
-      if (el.scrollTop > 0 || (e.deltaY >= 0 && revealRef.current === 0 && overRef.current === 0))
+      if (pos().scrollTop > 0 || (e.deltaY >= 0 && revealRef.current === 0 && overRef.current === 0))
         return;
       e.preventDefault();
       // Reconstruct a pre-resistance distance, nudge it, re-split through drive().
@@ -186,10 +200,11 @@ export function usePullToReveal({
     const onScroll = () => {
       if (!enabledRef.current) return;
       const h = heightRef.current;
-      if (revealRef.current !== h || el.scrollTop < h) return;
-      const before = el.scrollTop;
+      const sc = pos();
+      if (revealRef.current !== h || sc.scrollTop < h) return;
+      const before = sc.scrollTop;
       flushSync(() => set(0, false));
-      if (el.scrollTop > before - h + 1) el.scrollTop = before - h;
+      if (sc.scrollTop > before - h + 1) sc.scrollTop = before - h;
     };
 
     el.addEventListener("touchstart", onTouchStart, { passive: true });
@@ -197,17 +212,17 @@ export function usePullToReveal({
     el.addEventListener("touchend", onTouchEnd, { passive: true });
     el.addEventListener("touchcancel", onTouchEnd, { passive: true });
     el.addEventListener("wheel", onWheel, { passive: false });
-    el.addEventListener("scroll", onScroll, { passive: true });
+    scrollTarget.addEventListener("scroll", onScroll, { passive: true });
     return () => {
+      scrollTarget.removeEventListener("scroll", onScroll);
       el.removeEventListener("touchstart", onTouchStart);
       el.removeEventListener("touchmove", onTouchMove);
       el.removeEventListener("touchend", onTouchEnd);
       el.removeEventListener("touchcancel", onTouchEnd);
       el.removeEventListener("wheel", onWheel);
-      el.removeEventListener("scroll", onScroll);
       if (wheelTimer) clearTimeout(wheelTimer);
     };
-  }, [scrollRef, set, setOver]);
+  }, [scrollRef, scroller, set, setOver]);
 
   return { reveal, snapping, collapse, over, overArmed };
 }

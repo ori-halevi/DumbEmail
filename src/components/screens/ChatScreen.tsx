@@ -114,6 +114,7 @@ import { useBackClose, useScreenBack } from "@/components/util/useBackClose";
 import { useAnimatedClose } from "@/components/util/useAnimatedClose";
 import { useHasFinePointer } from "@/components/util/useIsDesktop";
 import { useKeyboardViewport } from "@/components/util/useKeyboardViewport";
+import { useDocumentScroll } from "@/components/util/useDocumentScroll";
 import { handleComposerSendKey } from "@/components/util/composerSendKeys";
 import { avatarColor, contactMatchesQuery, displayNameFor, emailDomainSuggestions, groupMatchesQuery, normalizeSubject } from "@/lib/utils";
 import { formatTime, formatDaySeparator, formatListStamp, intlLocale, sameDay } from "@/lib/client/format";
@@ -474,6 +475,27 @@ export function ChatScreen({
   );
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  /*
+   * WHO SCROLLS THIS CHAT: the box, or the page?
+   *
+   * In a browser it is the box — a fixed-height screen with the messages
+   * scrolling inside it, which is what the desktop three-pane shell is built
+   * on. In the Android app the PAGE scrolls instead and the bars float over it,
+   * because that is the only shape the phone's long screenshot can photograph
+   * (useDocumentScroll says why, at length). The DOM is the same either way;
+   * only the layout differs — so everything below that reads or moves the
+   * scroll asks scroller() instead of naming the box, and the two shapes share
+   * one piece of code.
+   *
+   * scrollRef is still the right thing to ASK FOR ELEMENTS (the bubbles are
+   * inside it in both shapes). It is the wrong thing to ask for scrollTop.
+   */
+  const docScroll = useDocumentScroll();
+  const scroller = useCallback(
+    (): HTMLElement | null =>
+      docScroll ? (document.scrollingElement as HTMLElement | null) : scrollRef.current,
+    [docScroll],
+  );
   // The topmost bubble + its viewport position, captured just before older messages
   // prepend, so the view stays anchored on that exact bubble (applied in a layout
   // effect). Element-anchored (not a scrollHeight delta) so it survives the button
@@ -625,7 +647,7 @@ export function ChatScreen({
     // Scrolling to scrollHeight consumes that reserved padding, so the last
     // message settles flush just above the composer.
     requestAnimationFrame(() => {
-      const el = scrollRef.current;
+      const el = scroller();
       if (el) el.scrollTo({ top: el.scrollHeight, behavior });
     });
   }
@@ -682,8 +704,8 @@ export function ChatScreen({
     const anchor = olderAnchorRef.current;
     if (!anchor) return;
     olderAnchorRef.current = null;
-    const el = scrollRef.current;
-    const target = el?.querySelector<HTMLElement>(`[data-mid="${CSS.escape(anchor.mid)}"]`);
+    const el = scroller();
+    const target = scrollRef.current?.querySelector<HTMLElement>(`[data-mid="${CSS.escape(anchor.mid)}"]`);
     if (el && target) el.scrollTop += target.getBoundingClientRect().top - anchor.top;
   }, [messages]);
 
@@ -703,7 +725,7 @@ export function ChatScreen({
     if (!node || typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(() => {
       if (atBottomRef.current && !suppressAutoScrollRef.current) {
-        const el = scrollRef.current;
+        const el = scroller();
         if (el) el.scrollTop = el.scrollHeight;
       }
     });
@@ -770,8 +792,42 @@ export function ChatScreen({
     }
   }, [firstUnreadId, loading, fetchingBodies, messages]);
 
+  /*
+   * The thread moved. Who moved it — a finger, a keyboard, or the system taking
+   * a long screenshot — does not matter here; where it now sits does.
+   *
+   * Hoisted out of the element because in document-scroll mode the box does not
+   * fire this at all: the PAGE does, and the listener below hands it the same
+   * work.
+   */
+  const onScrolled = useCallback(() => {
+    const el = scroller();
+    if (!el) return;
+    const st = el.scrollTop;
+    // Only a genuine upward drag (scrollTop shrinks) releases the foot-pin;
+    // returning near the foot re-arms it. A pure content growth leaves
+    // scrollTop unchanged, so the flag — and the pin — survive it.
+    if (st < lastScrollTopRef.current - 4) {
+      atBottomRef.current = false;
+    } else if (el.scrollHeight - st - el.clientHeight < 120) {
+      atBottomRef.current = true;
+    }
+    lastScrollTopRef.current = st;
+    // Reveal the "jump to latest" pill once the foot is well out of view
+    // (a generous margin so it doesn't flicker near the bottom).
+    const farUp = el.scrollHeight - st - el.clientHeight > 400;
+    setShowJumpDown((prev) => (prev === farUp ? prev : farUp));
+  }, [scroller]);
+
+  // In document-scroll mode the scroll event belongs to the page, not the box.
+  useEffect(() => {
+    if (!docScroll) return;
+    window.addEventListener("scroll", onScrolled, { passive: true });
+    return () => window.removeEventListener("scroll", onScrolled);
+  }, [docScroll, onScrolled]);
+
   function isNearBottom(): boolean {
-    const el = scrollRef.current;
+    const el = scroller();
     if (!el) return true;
     return el.scrollHeight - el.scrollTop - el.clientHeight < 120;
   }
@@ -3217,25 +3273,8 @@ export function ChatScreen({
           composer, like a real chat, and stays put when the keyboard opens. */}
       <div
         ref={scrollRef}
-        onScroll={() => {
-          const el = scrollRef.current;
-          if (!el) return;
-          const st = el.scrollTop;
-          // Only a genuine upward drag (scrollTop shrinks) releases the foot-pin;
-          // returning near the foot re-arms it. A pure content growth leaves
-          // scrollTop unchanged, so the flag — and the pin — survive it.
-          if (st < lastScrollTopRef.current - 4) {
-            atBottomRef.current = false;
-          } else if (isNearBottom()) {
-            atBottomRef.current = true;
-          }
-          lastScrollTopRef.current = st;
-          // Reveal the "jump to latest" pill once the foot is well out of view
-          // (a generous margin so it doesn't flicker near the bottom).
-          const farUp = el.scrollHeight - st - el.clientHeight > 400;
-          setShowJumpDown((prev) => (prev === farUp ? prev : farUp));
-        }}
-        className="scroll-area flex flex-1 flex-col overflow-y-auto px-3 py-3"
+        onScroll={onScrolled}
+        className="scroll-area doc-scroll flex flex-1 flex-col overflow-y-auto px-3 py-3"
         // Reserve room for the floating composer so the last bubble settles just
         // above it; while scrolling, earlier bubbles pass behind the glass bar.
         style={{ paddingBottom: footerHeight }}
@@ -3479,7 +3518,7 @@ export function ChatScreen({
             // re-pins the foot so later growth keeps following the bottom.
             suppressAutoScrollRef.current = false;
             atBottomRef.current = true;
-            const el = scrollRef.current;
+            const el = scroller();
             if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
             setShowJumpDown(false);
           }}
@@ -3503,7 +3542,7 @@ export function ChatScreen({
           (absolute), not below it, so bubbles slide behind the translucent glass
           bar while scrolling. The scroll area reserves footerHeight as padding so
           nothing is permanently hidden. */}
-      <div ref={footerRef} className="absolute inset-x-0 bottom-0 z-10">
+      <div ref={footerRef} className="chat-footer absolute inset-x-0 bottom-0 z-10">
       {bodiesError && (
         <div className="flex items-center justify-center gap-2 px-3 py-1.5 text-xs" style={{ color: "var(--muted)" }}>
           <span>{t("chat.bodiesError")}</span>
@@ -4794,6 +4833,7 @@ function LinkPreview({ url }: { url: string }) {
 // so the periodic poll's blob churn can't yank it out from under a not-yet-loaded
 // <audio>. Server path (no imapUid) uses the inline download endpoint directly.
 function AudioPlayer({ att, messageId }: { att: AttachmentDTO; messageId: string }) {
+  const t = useT();
   // The bytes the user just sent are cached locally → instant, no IMAP fetch (and it
   // works before this message's Sent UID is reconciled). Falls back to the lazy
   // relay fetch (download from someone else / after a refresh).
@@ -4911,7 +4951,7 @@ function AudioPlayer({ att, messageId }: { att: AttachmentDTO; messageId: string
         download={att.filename ?? "audio"}
         className={`shrink-0 ${downloadHref ? "" : "pointer-events-none opacity-40"}`}
         style={{ color: "var(--muted)" }}
-        aria-label="Download"
+        aria-label={t("chat.download")}
       >
         <Download className="h-4 w-4" />
       </a>
@@ -5276,6 +5316,7 @@ function Lightbox({
   startIndex: number;
   onClose: () => void;
 }) {
+  const t = useT();
   const [index, setIndex] = useState(startIndex);
   const [shown, setShown] = useState(false);
   const [dragY, setDragY] = useState(0);
@@ -5410,7 +5451,7 @@ function Lightbox({
             onClick={(e) => e.stopPropagation()}
             className="flex h-10 w-10 items-center justify-center rounded-full text-white"
             style={{ background: "rgba(0,0,0,0.5)" }}
-            aria-label="Download"
+            aria-label={t("chat.download")}
           >
             <Download className="h-5 w-5" />
           </a>

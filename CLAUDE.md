@@ -185,6 +185,18 @@ be updated again.
   adding the gesture anywhere: shipping half of it reads as a broken version of
   a gesture people already know.
 
+- **In the APK, a capturable screen lets the DOCUMENT scroll.** `useDocumentScroll`
+  turns the chat and the chat list from a fixed-height box with a scrolling div
+  inside it into a tall page with its bars fixed over it (`html.de-doc` in
+  `globals.css`; the bars are stacked by the hook, since CSS cannot add up its
+  siblings' heights). The ONLY reason is the phone's long screenshot: both
+  Android's own WebView support and Samsung's engine measure a WebView by how
+  far its document is scrolled, so a shell whose lists scroll inside a div is
+  invisible to both. Anything that reads or moves the scroll on such a screen
+  asks `scroller()`, never the div — and a `ScrollCaptureCallback` of our own is
+  NOT the answer: it replaces the platform's support instead of joining it, and
+  One UI runs its own engine first anyway. `docs/long-screenshot.md` is the
+  recipe for giving it to another screen, and the record of what was tried.
 - **Errors** go through the registry in `docs/error-handling.md`. Add a failure
   mode there, not ad hoc.
 - **Both dictionaries** (`he`, `en`) stay in sync. A missing key is a visible bug.
