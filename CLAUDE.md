@@ -136,8 +136,20 @@ Gradle refuses it:
 
 ## Working on the native half
 
-The phone is attached and is the only honest test. `adb logcat -s DumbEmailNode`
-is the app's own channel.
+The phone is attached and is the only honest test for how the app FEELS.
+`adb logcat -s DumbEmailNode` is the app's own channel. It is not the only
+Android, though — see below.
+
+**An emulator is the only other Android in the house, and it is x86_64.** The
+debug build carries an x86_64 `libnode.so` in `src/debug/jniLibs` (a source set
+the release cannot see); nothing else changes, and the release bundle is still
+arm64-only. `DE_DEVICE=emulator npm run de -- <cmd>` addresses it when the phone
+is attached too, and `avdmanager`'s AVDs are `DE_API24` (Android 7) and
+`DE_API30` (Android 11). The first run of this found that below WebView 88 the
+whole page-to-Android bridge is dead in silence, which one phone could never
+have shown. C: has no room for an AVD, so `DE_API24` lives on `L:\de-avd`.
+Anything that branches on `Build.VERSION.SDK_INT` is unverified until it has
+run on one of these.
 
 **The WebView is ours.** `mobile/.../FormatWebView.java` subclasses Capacitor's,
 and `res/layout/capacitor_bridge_layout_main.xml` overrides the library's layout
