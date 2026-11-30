@@ -32,9 +32,13 @@ android {
         versionCode 1
         versionName "1.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
-        // arm64 only for now: libnode.so is ~84MB per ABI, so shipping all three
-        // would triple the APK for no benefit while we are iterating on one phone.
-        // Real releases split per ABI so a user downloads only their own.
+        // arm64 only for anything that ships: libnode.so is ~84MB per ABI, so
+        // carrying all three would triple the download for no benefit. Real
+        // releases split per ABI so a user downloads only their own.
+        //
+        // The DEBUG type adds x86_64 on top of this (see buildTypes), because an
+        // emulator is x86_64 and the emulator is the only machine here that can
+        // run an Android version other than the one test phone's.
         ndk {
             abiFilters "arm64-v8a"
         }
@@ -75,6 +79,23 @@ android {
     }
 
     buildTypes {
+        debug {
+            // x86_64 ON TOP OF arm64, for the emulator — and ONLY here.
+            //
+            // Every Android version this app has ever actually run on is one:
+            // the test phone's. Everything below API 35 takes a different path
+            // through paintSystemBars (the window is inset and the SYSTEM paints
+            // the strips), and that path has only ever been read, never run. An
+            // emulator is the only way to run it, an emulator on this machine is
+            // x86_64, and without a matching libnode.so the app has no server
+            // inside it at all, so it cannot start.
+            //
+            // Scoped to debug so the release bundle is untouched: the x86_64
+            // runtime is ~67MB and is of no use to any real device.
+            ndk {
+                abiFilters "arm64-v8a", "x86_64"
+            }
+        }
         release {
             // NOT minified, and that is a considered choice rather than a to-do.
             // This APK is ~84MB of libnode.so plus ~38MB of packaged Next server;
@@ -100,10 +121,11 @@ android {
     // slice, with no build configuration at all. Doing both would be two
     // mechanisms for one problem.
     //
-    // And today there is only one slice to ship: arm64-v8a is the only ABI we
-    // have a libnode.so for. Adding another means building that runtime from
-    // digidem's recipe first (see mobile/.gitignore), then adding it to the
-    // abiFilters above — the bundle picks it up from there.
+    // And today there is only one slice to ship: arm64-v8a. An x86_64 runtime
+    // exists and is used by the debug build for the emulator, but it is not in
+    // the bundle on purpose — no device needs it. Adding a real third ABI means
+    // building that runtime from digidem's recipe first (see mobile/.gitignore),
+    // then adding it to the defaultConfig abiFilters above.
     bundle {
         language {
             // Keep every language in the bundle. The app's own he/en switch is a

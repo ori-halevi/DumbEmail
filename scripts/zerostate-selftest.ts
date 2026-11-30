@@ -1090,6 +1090,11 @@ function checkNativeAlignment() {
   const libs = [
     "mobile/android/app/src/main/jniLibs/arm64-v8a/libnode.so",
     "mobile/android/app/src/main/jniLibs/x86_64/libnode.so",
+    // The emulator's runtime. It ships in no release, but it IS what the
+    // Android-8-to-14 paths get verified on, so a 4 KB-aligned copy of it would
+    // quietly stop the API 37 emulator (which runs 16 KB pages for real) from
+    // starting the app at all — and that failure would look like our bug.
+    "mobile/android/app/src/debug/jniLibs/x86_64/libnode.so",
   ].filter((f) => existsSync(f));
 
   if (libs.length === 0) return; // nothing built here; nothing to say
