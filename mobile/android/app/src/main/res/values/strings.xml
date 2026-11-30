@@ -25,4 +25,15 @@
     <string name="format_mono">Monospace</string>
     <string name="format_link">Link</string>
     <string name="format_plain">Regular</string>
+
+    <!-- Shown when this device's WebView is too old for WebMessageListener
+         (WebView 88, January 2021). Everything the page asks Android to do goes
+         through that one channel, so below it the app still draws but every
+         native action is silently dead. The device locale is used, not the app's
+         own language switch, because the switch is told to us over the very
+         channel that is missing. -->
+    <string name="webview_old_title">Your Android browser component is out of date</string>
+    <string name="webview_old_body">DumbEmail draws its screens with Android\'s built-in browser component, and the copy on this device is too old to connect them to the phone. The app will open, but opening links, saving files, sharing and the matching bar colours will not work. Updating it from the app store takes a minute.</string>
+    <string name="webview_old_update">Update</string>
+    <string name="webview_old_continue">Continue anyway</string>
 </resources>

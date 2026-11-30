@@ -26,4 +26,9 @@
     <string name="format_mono">מונו</string>
     <string name="format_link">קישור</string>
     <string name="format_plain">רגיל</string>
+
+    <string name="webview_old_title">רכיב הדפדפן של אנדרואיד אינו מעודכן</string>
+    <string name="webview_old_body">דאמבאימייל מצייר את המסכים שלו ברכיב הדפדפן המובנה של אנדרואיד, והעותק שבמכשיר הזה ישן מכדי לחבר אותם לטלפון. האפליקציה תיפתח, אבל פתיחת קישורים, שמירת קבצים, שיתוף וצבע הפסים של המערכת לא יעבדו. העדכון מחנות האפליקציות לוקח דקה.</string>
+    <string name="webview_old_update">עדכון</string>
+    <string name="webview_old_continue">להמשיך בכל זאת</string>
 </resources>

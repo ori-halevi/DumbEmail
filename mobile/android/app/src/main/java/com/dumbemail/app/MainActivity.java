@@ -348,6 +348,64 @@ public class MainActivity extends BridgeActivity {
     }
 
     /**
+     * The one channel is missing, so SAY so.
+     *
+     * <p>Everything the page asks Android to do — open a link, save a file, take
+     * a share, colour the system bars, hand back the font scale, handle Back —
+     * goes through WebMessageListener, which arrived in WebView 88 (January
+     * 2021). Below it the app still draws perfectly and every one of those
+     * actions is dead, with nothing on screen to say why. Measured on an
+     * Android 7 emulator carrying WebView 53: the bars stayed the launcher's
+     * blue under a cream theme and no link could be opened, and the only sign
+     * of it anywhere was one line in logcat.
+     *
+     * <p>The WebView updates independently of the OS, so this is not a question
+     * of how old the phone is and raising minSdk would not answer it. The person
+     * can fix it in a minute, and until they are told, they cannot.
+     *
+     * <p>DEVICE LOCALE, not the app's own language switch: the switch is sent to
+     * us over the very channel that is missing. Hebrew therefore lives in
+     * values-iw — Android resolves Hebrew by the legacy code, and a values-he
+     * folder is never looked at.
+     */
+    private void warnAboutAnOldWebView() {
+        runOnUiThread(() -> {
+            try {
+                new android.app.AlertDialog.Builder(this)
+                        .setTitle(R.string.webview_old_title)
+                        .setMessage(R.string.webview_old_body)
+                        .setCancelable(true)
+                        .setNegativeButton(R.string.webview_old_continue, null)
+                        .setPositiveButton(R.string.webview_old_update, (d, w) -> openWebViewInStore())
+                        .show();
+            } catch (Exception e) {
+                // A warning must never be the thing that takes the app down.
+                Log.w(TAG, "could not show the WebView warning: " + e.getClass().getSimpleName());
+            }
+        });
+    }
+
+    /** The store page for Android's WebView, falling back to the web one. */
+    private void openWebViewInStore() {
+        final String id = "com.google.android.webview";
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + id))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (ActivityNotFoundException noStore) {
+            // No Play app — a browser is the next best thing, and NEW_TASK keeps
+            // it out of our own task (openExternalNow says why at length).
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW,
+                        Uri.parse("https://play.google.com/store/apps/details?id=" + id))
+                        .addCategory(Intent.CATEGORY_BROWSABLE)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (ActivityNotFoundException noBrowser) {
+                Log.w(TAG, "nothing on this device can open the store");
+            }
+        }
+    }
+
+    /**
      * Paint the strips, on EVERY Android version.
      *
      * <p>Two mechanisms, because there are two. From API 35 the platform forces
@@ -1277,6 +1335,7 @@ public class MainActivity extends BridgeActivity {
                     });
         } else {
             Log.e(TAG, "WEB_MESSAGE_LISTENER unsupported; the page cannot ask to exit");
+            warnAboutAnOldWebView();
         }
 
         // native -> JS. Added after Capacitor's own callbacks, so it runs first.
