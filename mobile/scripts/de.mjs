@@ -51,7 +51,48 @@ const PORT = 9222;
 
 const sh = (cmd, args, opts = {}) =>
   execFileSync(cmd, args, { encoding: "utf8", ...opts }).trim();
-const adb = (...args) => sh("adb", args);
+/**
+ * WHICH DEVICE. There is more than one now.
+ *
+ * The phone used to be the only thing attached, so every adb call here went
+ * unaddressed. Then an emulator joined it — the only machine here that can run
+ * an Android version other than the phone's — and an unaddressed `adb shell`
+ * stops with "more than one device", which reads like the app is broken rather
+ * than like a question nobody answered.
+ *
+ * One attached device is still used without being asked about. Beyond that
+ * DE_DEVICE picks one (a serial, or any part of it: `DE_DEVICE=emulator`), and
+ * with neither we print what is attached instead of guessing — these commands
+ * send real mail, and must never land on the wrong machine.
+ */
+let chosen = null;
+const adbRaw = (...args) => sh("adb", args);
+function serial() {
+  if (chosen) return chosen;
+  const attached = adbRaw("devices")
+    .split("\n")
+    .slice(1)
+    .map((l) => l.trim())
+    .filter((l) => l.endsWith("device"))
+    .map((l) => l.split(/\s+/)[0]);
+  if (attached.length === 0) die("no device attached (adb devices is empty)");
+  const want = process.env.DE_DEVICE;
+  if (want) {
+    const hit = attached.filter((d) => d === want || d.includes(want));
+    if (hit.length === 0) die(`DE_DEVICE="${want}" matches nothing. Attached: ${attached.join(", ")}`);
+    if (hit.length > 1) die(`DE_DEVICE="${want}" matches ${hit.join(", ")} — be more specific.`);
+    chosen = hit[0];
+  } else if (attached.length === 1) {
+    chosen = attached[0];
+  } else {
+    die(
+      `${attached.length} devices attached: ${attached.join(", ")}` +
+        `\nSay which: DE_DEVICE=<serial or part of it> npm run de -- <cmd>`,
+    );
+  }
+  return chosen;
+}
+const adb = (...args) => sh("adb", ["-s", serial(), ...args]);
 
 function die(message) {
   console.error(message);
@@ -73,19 +114,13 @@ async function target({ quiet = false } = {}) {
     if (quiet) throw new Error(message);
     die(message);
   };
-  const devices = adb("devices")
-    .split("\n")
-    .slice(1)
-    .filter((l) => l.trim().endsWith("device"));
-  if (devices.length === 0) stop("no phone attached (adb devices is empty)");
-
   const pid = adb("shell", "pidof", PKG).trim();
   if (!pid) stop(`${PKG} is not running — start it, or: de restart`);
 
   try {
     // stderr swallowed: with nothing forwarded yet — the normal first run —
     // adb prints "listener not found", which is noise, not news.
-    execFileSync("adb", ["forward", "--remove", `tcp:${PORT}`], { stdio: "ignore" });
+    execFileSync("adb", ["-s", serial(), "forward", "--remove", `tcp:${PORT}`], { stdio: "ignore" });
   } catch {
     /* nothing was forwarded; that is the normal case */
   }
